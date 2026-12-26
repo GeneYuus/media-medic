@@ -34,9 +34,44 @@ from .db import db_session, db_write_session, init_db
 from .scanner import parse_configured_roots
 from .writer import is_mount_writable
 
-JellyfinScope = Literal["music", "movies", "tv"]
+JellyfinScope = Literal["music", "movies", "tv", "video", "all"]
 
 CONTROL4_SMB_PATH = r"\\192.168.10.178\Music"
+
+JELLYFIN_AUTH_ERROR_MSG = (
+    "Jellyfin rejected the API key (HTTP 401) — verify JELLYFIN_API_KEY in .env."
+)
+JELLYFIN_UNAVAILABLE_ERROR_MSG = (
+    "Jellyfin is busy or unreachable (HTTP 503) — confirm the Jellyfin container is running."
+)
+
+
+class JellyfinSyncError(RuntimeError):
+    """Typed Jellyfin refresh error carrying an HTTP status code and plain-spoken diagnostic."""
+
+    def __init__(self, detail: str, *, status_code: int = 502) -> None:
+        super().__init__(detail)
+        self.detail = detail
+        self.status_code = status_code
+
+
+def _jellyfin_http_error(status_code: int) -> JellyfinSyncError:
+    if status_code in {401, 403}:
+        return JellyfinSyncError(JELLYFIN_AUTH_ERROR_MSG, status_code=401)
+    if status_code == 503:
+        return JellyfinSyncError(JELLYFIN_UNAVAILABLE_ERROR_MSG, status_code=503)
+    return JellyfinSyncError(
+        f"Jellyfin refresh returned HTTP {status_code}.",
+        status_code=502,
+    )
+
+
+def _format_jellyfin_poll_http_error(status_code: int) -> tuple[str, str]:
+    if status_code in {401, 403}:
+        return "Unauthorized", JELLYFIN_AUTH_ERROR_MSG
+    if status_code == 503:
+        return "Unreachable", JELLYFIN_UNAVAILABLE_ERROR_MSG
+    return "Unknown", f"ScheduledTasks returned HTTP {status_code}"
 
 
 def _utc_now() -> str:
@@ -274,14 +309,16 @@ def poll_jellyfin_scan_status(
             try:
                 resp = http.get(f"{base_url}/ScheduledTasks", headers=headers)
                 if resp.status_code != 200:
+                    poll_state, poll_err = _format_jellyfin_poll_http_error(resp.status_code)
                     return {
                         "configured": True,
                         "reachable": False,
-                        "state": "Unknown",
+                        "state": poll_state,
                         "progress_pct": None,
                         "task_name": "Scan Media Library",
                         "last_execution_end_utc": None,
-                        "error": f"ScheduledTasks returned HTTP {resp.status_code}",
+                        "http_status": int(resp.status_code),
+                        "error": poll_err,
                     }
                 tasks_payload = resp.json()
             finally:
@@ -292,17 +329,19 @@ def poll_jellyfin_scan_status(
                 "GET", f"{base_url}/ScheduledTasks", headers=headers, timeout=timeout
             )
             if status_code != 200:
+                poll_state, poll_err = _format_jellyfin_poll_http_error(status_code)
                 return {
                     "configured": True,
                     "reachable": False,
-                    "state": "Unknown",
+                    "state": poll_state,
                     "progress_pct": None,
                     "task_name": "Scan Media Library",
                     "last_execution_end_utc": None,
-                    "error": f"ScheduledTasks returned HTTP {status_code}",
+                    "http_status": int(status_code),
+                    "error": poll_err,
                 }
             tasks_payload = json.loads(body.decode("utf-8") or "[]")
-    except Exception as exc:
+    except Exception:
         return {
             "configured": True,
             "reachable": False,
@@ -310,7 +349,8 @@ def poll_jellyfin_scan_status(
             "progress_pct": None,
             "task_name": "Scan Media Library",
             "last_execution_end_utc": None,
-            "error": str(exc),
+            "http_status": 503,
+            "error": JELLYFIN_UNAVAILABLE_ERROR_MSG,
         }
 
     scan_task: Optional[dict[str, Any]] = None
@@ -514,6 +554,7 @@ def trigger_jellyfin_refresh(
     client: Optional[Any] = None,
     db_path: Optional[Path] = None,
     conn: Optional[sqlite3.Connection] = None,
+    check_active_scan: bool = False,
 ) -> Any:
     """
     Trigger a Jellyfin 12+ targeted library refresh:
@@ -522,8 +563,8 @@ def trigger_jellyfin_refresh(
         &ReplaceAllMetadata=true&ReplaceAllImages=false
     Uses `Authorization: MediaBrowser Token="{JELLYFIN_API_KEY}"` (never exposed client-side).
     """
-    if scope not in {"music", "movies", "tv"}:
-        raise ValueError("scope must be one of 'music', 'movies', or 'tv'")
+    if scope not in {"music", "movies", "tv", "video", "all"}:
+        raise ValueError("scope must be one of 'music', 'movies', 'tv', 'video', or 'all'")
 
     raw_url = (jellyfin_url if jellyfin_url is not None else os.environ.get("JELLYFIN_URL", "")).strip()
     key = (api_key if api_key is not None else os.environ.get("JELLYFIN_API_KEY", "")).strip()
@@ -553,10 +594,24 @@ def trigger_jellyfin_refresh(
     }.get(scope, "")
 
     target_lib_id: Optional[str] = (library_id or "").strip() or env_lib_id or None
-    target_lib_name: str = scope.capitalize()
+    target_lib_name: str = {
+        "music": "Music",
+        "movies": "Movies",
+        "tv": "TV",
+        "video": "Movies & TV",
+        "all": "All Libraries",
+    }.get(scope, scope.capitalize())
 
-    def _finish(ok: bool, status_code: int, target: str, lib_id: Optional[str], message: str) -> Any:
-        if ok:
+    def _finish(
+        ok: bool,
+        status_code: int,
+        target: str,
+        lib_id: Optional[str],
+        message: str,
+        *,
+        already_running: bool = False,
+    ) -> Any:
+        if ok and not already_running:
             _record_jellyfin_refresh(triggered_at, db_path=db_path, conn=conn)
         result_dict = {
             "ok": ok,
@@ -564,6 +619,7 @@ def trigger_jellyfin_refresh(
             "target": target,
             "scope": scope,
             "library_id": lib_id,
+            "already_running": already_running,
             "message": message,
             "triggered_at": triggered_at,
         }
@@ -571,13 +627,98 @@ def trigger_jellyfin_refresh(
             return JellyfinSyncResponse(**result_dict)
         return result_dict
 
+    if check_active_scan:
+        poll = poll_jellyfin_scan_status(
+            jellyfin_url=base_url,
+            api_key=key,
+            timeout=min(timeout, 4.0),
+            client=client,
+        )
+        poll_http = poll.get("http_status")
+        if poll_http in {401, 403}:
+            raise _jellyfin_http_error(int(poll_http))
+        if poll_http == 503 or poll.get("state") == "Unreachable":
+            raise _jellyfin_http_error(503)
+        if poll.get("reachable") and str(poll.get("state") or "").lower() == "running":
+            pct = poll.get("progress_pct")
+            running_msg = (
+                f"Jellyfin scan already running ({pct:.0f}%)"
+                if isinstance(pct, (int, float))
+                else "Jellyfin scan already running"
+            )
+            return _finish(
+                ok=True,
+                status_code=200,
+                target=f"{scope}_library",
+                lib_id=target_lib_id,
+                message=running_msg,
+                already_running=True,
+            )
+
+    def _resolve_video_lib_ids(folders: list[Any]) -> list[tuple[str, str]]:
+        found: list[tuple[str, str]] = []
+        for sub_scope in ("movies", "tv"):
+            env_sub = (
+                os.environ.get("JELLYFIN_MOVIES_LIB_ID", "").strip()
+                if sub_scope == "movies"
+                else os.environ.get("JELLYFIN_TV_LIB_ID", "").strip()
+            )
+            if env_sub:
+                found.append((env_sub, "Movies" if sub_scope == "movies" else "TV"))
+                continue
+            sub_id, sub_name = _match_virtual_folder_for_scope(folders, sub_scope)
+            if sub_id:
+                found.append((sub_id, sub_name or sub_scope.capitalize()))
+        return found
+
     if client is not None or HAS_HTTPX:
         owns_client = client is None
         http = client or httpx.Client(timeout=timeout)
         try:
-            if not target_lib_id:
+            if scope == "video":
+                folders: list[Any] = []
                 try:
                     vf_resp = http.get(f"{base_url}/Library/VirtualFolders", headers=headers)
+                    if vf_resp.status_code in {401, 403, 503}:
+                        raise _jellyfin_http_error(vf_resp.status_code)
+                    if vf_resp.status_code == 200:
+                        raw_folders = vf_resp.json()
+                        if isinstance(raw_folders, list):
+                            folders = raw_folders
+                except JellyfinSyncError:
+                    raise
+                except Exception:
+                    folders = []
+
+                video_targets = _resolve_video_lib_ids(folders)
+                refreshed_names: list[str] = []
+                last_code = 204
+                for vid_id, vid_name in video_targets:
+                    encoded_id = quote(vid_id, safe="")
+                    refresh_resp = http.post(
+                        f"{base_url}/Items/{encoded_id}/Refresh",
+                        headers=headers,
+                        params=refresh_params,
+                    )
+                    if refresh_resp.status_code in {401, 403, 503}:
+                        raise _jellyfin_http_error(refresh_resp.status_code)
+                    if refresh_resp.status_code in {200, 204}:
+                        refreshed_names.append(vid_name)
+                        last_code = int(refresh_resp.status_code)
+                if refreshed_names:
+                    return _finish(
+                        ok=True,
+                        status_code=last_code,
+                        target="video_libraries",
+                        lib_id=video_targets[0][0],
+                        message=f"Refresh triggered ({' & '.join(refreshed_names)})",
+                    )
+
+            if scope not in {"video", "all"} and not target_lib_id:
+                try:
+                    vf_resp = http.get(f"{base_url}/Library/VirtualFolders", headers=headers)
+                    if vf_resp.status_code in {401, 403, 503}:
+                        raise _jellyfin_http_error(vf_resp.status_code)
                     if vf_resp.status_code == 200:
                         folders = vf_resp.json()
                         if isinstance(folders, list):
@@ -585,26 +726,27 @@ def trigger_jellyfin_refresh(
                             if found_id:
                                 target_lib_id = found_id
                                 target_lib_name = found_name or target_lib_name
+                except JellyfinSyncError:
+                    raise
                 except Exception:
                     target_lib_id = DEFAULT_JELLYFIN_MUSIC_LIB_ID if scope == "music" else None
 
-            if target_lib_id:
+            if scope not in {"video", "all"} and target_lib_id:
                 encoded_id = quote(target_lib_id, safe="")
                 refresh_resp = http.post(
                     f"{base_url}/Items/{encoded_id}/Refresh",
                     headers=headers,
                     params=refresh_params,
                 )
+                if refresh_resp.status_code in {401, 403, 503}:
+                    raise _jellyfin_http_error(refresh_resp.status_code)
                 if refresh_resp.status_code in {200, 204}:
                     return _finish(
                         ok=True,
                         status_code=refresh_resp.status_code,
                         target=f"{scope}_library",
                         lib_id=target_lib_id,
-                        message=(
-                            f"Triggered Jellyfin '{target_lib_name}' FullRefresh "
-                            f"(HTTP {refresh_resp.status_code})."
-                        ),
+                        message=f"Refresh triggered ({target_lib_name})",
                     )
 
             full_resp = http.post(f"{base_url}/Library/Refresh", headers=headers)
@@ -614,64 +756,120 @@ def trigger_jellyfin_refresh(
                     status_code=full_resp.status_code,
                     target="full_library",
                     lib_id=None,
-                    message=f"Triggered full Jellyfin library refresh (HTTP {full_resp.status_code}).",
+                    message="Refresh triggered",
                 )
 
-            raise RuntimeError(f"Jellyfin refresh returned HTTP {full_resp.status_code}")
+            raise _jellyfin_http_error(full_resp.status_code)
+        except JellyfinSyncError:
+            raise
         except RuntimeError:
             raise
         except Exception as exc:
-            raise RuntimeError(f"Unable to reach Jellyfin server: {exc}") from exc
+            raise JellyfinSyncError(JELLYFIN_UNAVAILABLE_ERROR_MSG, status_code=503) from exc
         finally:
             if owns_client:
                 http.close()
 
     # Pure-stdlib urllib fallback when httpx is not installed
-    if not target_lib_id:
-        try:
-            vf_code, vf_body = _stdlib_http_request(
-                "GET", f"{base_url}/Library/VirtualFolders", headers=headers, timeout=timeout
-            )
-            if vf_code == 200:
-                folders = json.loads(vf_body.decode("utf-8") or "[]")
-                if isinstance(folders, list):
-                    found_id, found_name = _match_virtual_folder_for_scope(folders, scope)
-                    if found_id:
-                        target_lib_id = found_id
-                        target_lib_name = found_name or target_lib_name
-        except Exception:
-            target_lib_id = DEFAULT_JELLYFIN_MUSIC_LIB_ID if scope == "music" else None
+    try:
+        if scope == "video":
+            folders = []
+            try:
+                vf_code, vf_body = _stdlib_http_request(
+                    "GET", f"{base_url}/Library/VirtualFolders", headers=headers, timeout=timeout
+                )
+                if vf_code in {401, 403, 503}:
+                    raise _jellyfin_http_error(vf_code)
+                if vf_code == 200:
+                    raw_folders = json.loads(vf_body.decode("utf-8") or "[]")
+                    if isinstance(raw_folders, list):
+                        folders = raw_folders
+            except JellyfinSyncError:
+                raise
+            except Exception:
+                folders = []
 
-    if target_lib_id:
-        encoded_id = quote(target_lib_id, safe="")
-        code, _ = _stdlib_http_request(
-            "POST",
-            f"{base_url}/Items/{encoded_id}/Refresh",
-            headers=headers,
-            params=refresh_params,
-            timeout=timeout,
+            video_targets = _resolve_video_lib_ids(folders)
+            refreshed_names = []
+            last_code = 204
+            for vid_id, vid_name in video_targets:
+                encoded_id = quote(vid_id, safe="")
+                code, _ = _stdlib_http_request(
+                    "POST",
+                    f"{base_url}/Items/{encoded_id}/Refresh",
+                    headers=headers,
+                    params=refresh_params,
+                    timeout=timeout,
+                )
+                if code in {401, 403, 503}:
+                    raise _jellyfin_http_error(code)
+                if code in {200, 204}:
+                    refreshed_names.append(vid_name)
+                    last_code = code
+            if refreshed_names:
+                return _finish(
+                    ok=True,
+                    status_code=last_code,
+                    target="video_libraries",
+                    lib_id=video_targets[0][0],
+                    message=f"Refresh triggered ({' & '.join(refreshed_names)})",
+                )
+
+        if scope not in {"video", "all"} and not target_lib_id:
+            try:
+                vf_code, vf_body = _stdlib_http_request(
+                    "GET", f"{base_url}/Library/VirtualFolders", headers=headers, timeout=timeout
+                )
+                if vf_code in {401, 403, 503}:
+                    raise _jellyfin_http_error(vf_code)
+                if vf_code == 200:
+                    folders = json.loads(vf_body.decode("utf-8") or "[]")
+                    if isinstance(folders, list):
+                        found_id, found_name = _match_virtual_folder_for_scope(folders, scope)
+                        if found_id:
+                            target_lib_id = found_id
+                            target_lib_name = found_name or target_lib_name
+            except JellyfinSyncError:
+                raise
+            except Exception:
+                target_lib_id = DEFAULT_JELLYFIN_MUSIC_LIB_ID if scope == "music" else None
+
+        if scope not in {"video", "all"} and target_lib_id:
+            encoded_id = quote(target_lib_id, safe="")
+            code, _ = _stdlib_http_request(
+                "POST",
+                f"{base_url}/Items/{encoded_id}/Refresh",
+                headers=headers,
+                params=refresh_params,
+                timeout=timeout,
+            )
+            if code in {401, 403, 503}:
+                raise _jellyfin_http_error(code)
+            if code in {200, 204}:
+                return _finish(
+                    ok=True,
+                    status_code=code,
+                    target=f"{scope}_library",
+                    lib_id=target_lib_id,
+                    message=f"Refresh triggered ({target_lib_name})",
+                )
+
+        full_code, _ = _stdlib_http_request(
+            "POST", f"{base_url}/Library/Refresh", headers=headers, timeout=timeout
         )
-        if code in {200, 204}:
+        if full_code in {200, 204}:
             return _finish(
                 ok=True,
-                status_code=code,
-                target=f"{scope}_library",
-                lib_id=target_lib_id,
-                message=f"Triggered Jellyfin '{target_lib_name}' FullRefresh (HTTP {code}).",
+                status_code=full_code,
+                target="full_library",
+                lib_id=None,
+                message="Refresh triggered",
             )
-
-    full_code, _ = _stdlib_http_request(
-        "POST", f"{base_url}/Library/Refresh", headers=headers, timeout=timeout
-    )
-    if full_code in {200, 204}:
-        return _finish(
-            ok=True,
-            status_code=full_code,
-            target="full_library",
-            lib_id=None,
-            message=f"Triggered full Jellyfin library refresh (HTTP {full_code}).",
-        )
-    raise RuntimeError(f"Jellyfin refresh returned HTTP {full_code}")
+        raise _jellyfin_http_error(full_code)
+    except JellyfinSyncError:
+        raise
+    except RuntimeError as exc:
+        raise JellyfinSyncError(JELLYFIN_UNAVAILABLE_ERROR_MSG, status_code=503) from exc
 
 
 async def async_trigger_jellyfin_refresh(
@@ -683,6 +881,7 @@ async def async_trigger_jellyfin_refresh(
     timeout: float = 10.0,
     client: Optional[Any] = None,
     db_path: Optional[Path] = None,
+    check_active_scan: bool = False,
 ) -> Any:
     return await asyncio.to_thread(
         trigger_jellyfin_refresh,
@@ -693,6 +892,7 @@ async def async_trigger_jellyfin_refresh(
         timeout=timeout,
         client=client,
         db_path=db_path,
+        check_active_scan=check_active_scan,
     )
 
 
@@ -878,7 +1078,10 @@ def trigger_jellyfin_video_refresh(
 
 __all__ = [
     "CONTROL4_SMB_PATH",
+    "JELLYFIN_AUTH_ERROR_MSG",
+    "JELLYFIN_UNAVAILABLE_ERROR_MSG",
     "JellyfinScope",
+    "JellyfinSyncError",
     "async_poll_jellyfin_scan_status",
     "async_trigger_jellyfin_refresh",
     "build_sync_status_payload",

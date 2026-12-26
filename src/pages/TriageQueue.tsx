@@ -1,7 +1,10 @@
-import {CheckCheck, Play, RefreshCw, Search} from 'lucide-react';
+import {CheckCheck, Play, RefreshCw, Search, X} from 'lucide-react';
 import {useCallback, useEffect, useMemo, useState} from 'react';
-import {ProposalCard} from '../components/ProposalCard';
+import {BulkActionBar, FluentCheckbox} from '../components/BulkActionBar';
 import {FluentToggleSwitch} from '../components/FluentControls';
+import {ProposalCard} from '../components/ProposalCard';
+import {useActivity} from '../context/ActivityContext';
+import {useMultiSelect} from '../hooks/useMultiSelect';
 import {useTriageShortcuts} from '../hooks/useTriageShortcuts';
 import {
   batchApproveProposals,
@@ -43,13 +46,15 @@ export function TriageQueue({
   onTriggerScan,
   onCountsChange,
 }: TriageQueueProps) {
+  const {startActivity, updateActivity, completeActivity, failActivity, pushNotice} = useActivity();
+
   const [statusFilter, setStatusFilter] =
     useState<ProposalStatusFilter>('pending');
   const [kindFilter, setKindFilter] = useState<ProposalKindFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
 
-  // Opt-in generation controls (Confirmed Decision 1: opt-in toggle)
+  // Opt-in generation controls
   const [useMusicBrainz, setUseMusicBrainz] = useState(false);
   const [useAcoustID, setUseAcoustID] = useState(false);
   const [similarityThreshold, setSimilarityThreshold] = useState<number>(90);
@@ -73,8 +78,16 @@ export function TriageQueue({
   const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
 
   const [focusedIndex, setFocusedIndex] = useState<number>(0);
-  const [expandedIds, setExpandedIds] = useState<Set<number>>(() => new Set());
+  const [expandedIds, setExpandedIds] = useState(() => new Set<number>());
   const [editingId, setEditingId] = useState<number | null>(null);
+
+  const visibleIdList = useMemo(
+    () => proposals.map((p) => String(p.id)),
+    [proposals],
+  );
+  const selection = useMultiSelect(visibleIdList, {
+    disableEscape: editingId !== null,
+  });
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedQuery(searchQuery), 150);
@@ -118,10 +131,21 @@ export function TriageQueue({
     [proposals],
   );
 
+  const selectedProposals = useMemo(
+    () => proposals.filter((p) => selection.isSelected(String(p.id))),
+    [proposals, selection],
+  );
+
   const handleGenerate = useCallback(async () => {
     setGenerating(true);
     setErrorMessage(null);
     setNoticeMessage(null);
+    const actId = startActivity({
+      kind: 'scan',
+      label: 'Generate Music Proposals',
+      stage: 'Analyzing',
+      percent: null,
+    });
     try {
       const res = await generateProposals({
         similarity_threshold: similarityThreshold,
@@ -132,16 +156,17 @@ export function TriageQueue({
       setCounts(res.counts);
       onCountsChange?.(res.counts);
       const enrichSummary = res.external_enrichment_used
-        ? ` · ${res.musicbrainz_enriched_count} MusicBrainz / ${res.acoustid_enriched_count} AcoustID enriched`
+        ? ` · ${res.musicbrainz_enriched_count} MB / ${res.acoustid_enriched_count} AcoustID`
         : '';
-      setNoticeMessage(
-        `Generated ${res.generated_count} proposal${res.generated_count === 1 ? '' : 's'} (${res.artist_proposals_count} artist, ${res.album_proposals_count} album)${enrichSummary}.`,
+      completeActivity(
+        actId,
+        `${res.generated_count} proposal(s) generated${enrichSummary}`,
       );
       await loadQueue();
     } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : 'Failed to generate proposals',
-      );
+      const msg = err instanceof Error ? err.message : 'Failed to generate proposals';
+      setErrorMessage(msg);
+      failActivity(actId, msg);
     } finally {
       setGenerating(false);
     }
@@ -151,6 +176,9 @@ export function TriageQueue({
     useAcoustID,
     onCountsChange,
     loadQueue,
+    startActivity,
+    completeActivity,
+    failActivity,
   ]);
 
   const applyProposalPatch = useCallback(
@@ -188,46 +216,167 @@ export function TriageQueue({
     if (ids.length === 0 || batchBusy) return;
     setBatchBusy(true);
     setErrorMessage(null);
+    const actId = startActivity({
+      kind: 'bulk_op',
+      label: `Approve All (${ids.length})`,
+      stage: 'Approving',
+      percent: null,
+    });
     try {
       const res = await batchApproveProposals(ids, 0);
       setCounts(res.counts);
       onCountsChange?.(res.counts);
-      setNoticeMessage(
-        `Approved ${res.approved_count} proposal${res.approved_count === 1 ? '' : 's'}. Click Apply Approved to write tags.`,
-      );
+      completeActivity(actId, `${res.approved_count} proposal(s) approved`);
       await loadQueue();
     } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : 'Batch approval failed',
-      );
+      const msg = err instanceof Error ? err.message : 'Batch approval failed';
+      setErrorMessage(msg);
+      failActivity(actId, msg);
     } finally {
       setBatchBusy(false);
     }
-  }, [visiblePendingIds, batchBusy, onCountsChange, loadQueue]);
+  }, [visiblePendingIds, batchBusy, onCountsChange, loadQueue, startActivity, completeActivity, failActivity]);
 
   const handleApplyApproved = useCallback(async () => {
     if (readyToApplyCount === 0 || applyingBatch) return;
     setApplyingBatch(true);
     setErrorMessage(null);
-    setNoticeMessage(`Applying ${readyToApplyCount} approved proposal(s) to audio tags...`);
     try {
+      window.dispatchEvent(new Event('mm:atomic-batch-state'));
       const batch = await executeBatch({
         optimize_artwork: false,
         mirror_control4: false,
         relocate_files: false,
       });
-      setNoticeMessage(
-        `Applied batch #${batch.id} (${batch.status}). Rollback snapshot saved.`,
+      pushNotice(
+        `Atomic Batch #${batch.id} ${batch.status === 'failed' ? 'Failed' : 'Complete'}`,
+        batch.status === 'failed' ? 'danger' : 'success',
+        `${batch.succeeded_items}/${batch.total_items} tracks · snapshot saved`,
       );
       await loadQueue();
     } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : 'Failed to apply approved proposals',
-      );
+      const msg = err instanceof Error ? err.message : 'Failed to apply approved proposals';
+      setErrorMessage(msg);
+      pushNotice(msg, 'danger');
     } finally {
       setApplyingBatch(false);
     }
-  }, [readyToApplyCount, applyingBatch, loadQueue]);
+  }, [readyToApplyCount, applyingBatch, loadQueue, pushNotice]);
+
+  // Bulk Action Bar handlers for selected proposals
+  const handleApproveSelected = useCallback(async () => {
+    if (selectedProposals.length === 0 || batchBusy) return;
+    const ids = selectedProposals.map((p) => p.id);
+    setBatchBusy(true);
+    setErrorMessage(null);
+    const actId = startActivity({
+      kind: 'bulk_op',
+      label: `Approve Selected (${ids.length})`,
+      stage: 'Approving',
+      percent: null,
+    });
+    try {
+      const res = await batchApproveProposals(ids, 0);
+      setCounts(res.counts);
+      onCountsChange?.(res.counts);
+      completeActivity(actId, `${res.approved_count} proposal(s) approved`);
+      selection.clear();
+      await loadQueue();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to approve selected proposals';
+      setErrorMessage(msg);
+      failActivity(actId, msg);
+    } finally {
+      setBatchBusy(false);
+    }
+  }, [selectedProposals, batchBusy, onCountsChange, selection, loadQueue, startActivity, completeActivity, failActivity]);
+
+  const handleApplySelected = useCallback(async () => {
+    if (selectedProposals.length === 0 || applyingBatch || batchBusy) return;
+    const ids = selectedProposals.map((p) => p.id);
+    const pendingIds = selectedProposals
+      .filter((p) => p.status === 'pending' || p.status === 'skipped')
+      .map((p) => p.id);
+    setApplyingBatch(true);
+    setErrorMessage(null);
+    try {
+      if (pendingIds.length > 0) {
+        await batchApproveProposals(pendingIds, 0);
+      }
+      window.dispatchEvent(new Event('mm:atomic-batch-state'));
+      const batch = await executeBatch({
+        proposal_ids: ids,
+        optimize_artwork: false,
+        mirror_control4: false,
+        relocate_files: false,
+      });
+      pushNotice(
+        `Atomic Batch #${batch.id} ${batch.status === 'failed' ? 'Failed' : 'Complete'}`,
+        batch.status === 'failed' ? 'danger' : 'success',
+        `${batch.succeeded_items}/${batch.total_items} tracks · snapshot saved`,
+      );
+      selection.clear();
+      await loadQueue();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to apply selected proposals';
+      setErrorMessage(msg);
+      pushNotice(msg, 'danger');
+    } finally {
+      setApplyingBatch(false);
+    }
+  }, [
+    selectedProposals,
+    applyingBatch,
+    batchBusy,
+    selection,
+    loadQueue,
+    pushNotice,
+  ]);
+
+  const handleSkipSelected = useCallback(async () => {
+    if (selectedProposals.length === 0 || batchBusy) return;
+    setBatchBusy(true);
+    setErrorMessage(null);
+    const actId = startActivity({
+      kind: 'bulk_op',
+      label: `Skip Proposals (${selectedProposals.length})`,
+      stage: 'Skipping',
+      percent: 0,
+      detail: `0 / ${selectedProposals.length}`,
+    });
+    let ok = 0;
+    let failed = 0;
+    for (let i = 0; i < selectedProposals.length; i += 1) {
+      const p = selectedProposals[i];
+      try {
+        await patchProposal(p.id, {status: 'skipped'});
+        ok += 1;
+      } catch {
+        failed += 1;
+      }
+      updateActivity(actId, {
+        percent: Math.round(((i + 1) / selectedProposals.length) * 100),
+        detail: `${i + 1} / ${selectedProposals.length} skipped`,
+      });
+    }
+    if (failed > 0 && ok === 0) {
+      failActivity(actId, `Failed to skip ${failed} proposal(s)`);
+    } else {
+      completeActivity(actId, `${ok} skipped${failed > 0 ? ` (${failed} failed)` : ''}`);
+    }
+    selection.clear();
+    await loadQueue();
+    setBatchBusy(false);
+  }, [
+    selectedProposals,
+    batchBusy,
+    selection,
+    loadQueue,
+    startActivity,
+    updateActivity,
+    completeActivity,
+    failActivity,
+  ]);
 
   const toggleExpand = useCallback((id: number) => {
     setExpandedIds((prev) => {
@@ -291,7 +440,7 @@ export function TriageQueue({
   return (
     <section aria-label="Normalization triage queue" className="space-y-5">
       {/* Archival Header & Proposal Generation Controls */}
-      <div className="archival-card bg-surface px-4 py-4 sm:px-5 sm:py-4 space-y-4">
+      <div className="archival-card px-4 py-4 sm:px-5 sm:py-4 space-y-4">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
           <div className="space-y-1">
             <h1 className="text-[20px] font-medium tracking-[-0.02em] text-foreground">
@@ -310,10 +459,12 @@ export function TriageQueue({
                 type="button"
                 disabled={batchBusy || applyingBatch}
                 onClick={() => void handleBatchApprove()}
-                className="inline-flex items-center gap-1.5 border border-success-border bg-success-surface px-3 py-1.5 text-[12px] font-medium text-success hover:opacity-90 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                className="fluent-btn-secondary h-[32px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 text-[var(--fluent-success)] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
               >
                 <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{batchBusy ? 'Approving...' : `Approve All (${visiblePendingIds.length})`}</span>
+                <span className="fluent-tabular">
+                  {batchBusy ? 'Approving…' : `Approve All (${visiblePendingIds.length})`}
+                </span>
               </button>
             )}
             {readyToApplyCount > 0 && (
@@ -321,10 +472,12 @@ export function TriageQueue({
                 type="button"
                 disabled={applyingBatch || batchBusy}
                 onClick={() => void handleApplyApproved()}
-                className="inline-flex items-center gap-1.5 border border-accent bg-accent px-3.5 py-1.5 text-[12px] font-medium text-accent-foreground hover:opacity-90 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                className="fluent-btn-primary h-[32px] px-3.5 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
               >
                 <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{applyingBatch ? 'Applying...' : `Apply Approved (${readyToApplyCount})`}</span>
+                <span className="fluent-tabular">
+                  {applyingBatch ? 'Applying…' : `Apply Approved (${readyToApplyCount})`}
+                </span>
               </button>
             )}
             <button
@@ -332,13 +485,13 @@ export function TriageQueue({
               disabled={generating || !hasScannedLibrary || applyingBatch}
               aria-label="Generate normalization proposals from scanned library"
               onClick={() => void handleGenerate()}
-              className="archival-tab-transition inline-flex items-center gap-1.5 border border-border-side bg-background px-3 py-1.5 text-[12px] font-medium text-foreground hover:border-border-strong whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              className="fluent-btn-secondary h-[32px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <RefreshCw
                 className={cn('h-3.5 w-3.5', generating && 'animate-spin')}
                 aria-hidden="true"
               />
-              <span>{generating ? 'Refreshing...' : 'Refresh Proposals'}</span>
+              <span>{generating ? 'Refreshing…' : 'Refresh Proposals'}</span>
             </button>
           </div>
         </div>
@@ -367,7 +520,7 @@ export function TriageQueue({
               aria-label="Fuzzy clustering threshold"
               value={similarityThreshold}
               onChange={(e) => setSimilarityThreshold(Number(e.target.value))}
-              className="border border-border-side bg-background px-2 py-1 font-mono text-[12px] tabular-nums text-foreground cursor-pointer"
+              className="fluent-input px-2 py-1 font-mono text-[12px] tabular-nums text-foreground cursor-pointer"
             >
               <option value={85}>85%</option>
               <option value={90}>90% (default)</option>
@@ -376,7 +529,7 @@ export function TriageQueue({
           </label>
         </div>
 
-        {/* Ledger summary counters — unboxed archival hairline grid */}
+        {/* Ledger summary counters */}
         <div className="grid grid-cols-2 gap-4 border-t border-border-side pt-3.5 sm:grid-cols-5">
           <div>
             <div className="text-[12px] text-muted-foreground">Pending</div>
@@ -417,13 +570,13 @@ export function TriageQueue({
       {errorMessage && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 border border-danger-border bg-danger-surface px-4 py-3 text-[13px] text-danger"
+          className="flex flex-wrap items-center justify-between gap-3 border border-danger-border bg-danger-surface px-4 py-3 text-[13px] text-danger rounded-[8px]"
         >
           <span>{errorMessage}</span>
           <button
             type="button"
             onClick={() => void loadQueue()}
-            className="border border-danger-border px-3 py-1 text-[12px] font-medium hover:bg-background cursor-pointer"
+            className="border border-danger-border px-3 py-1 text-[12px] font-medium hover:bg-background cursor-pointer rounded-[6px]"
           >
             Retry
           </button>
@@ -434,7 +587,7 @@ export function TriageQueue({
         <div
           role="status"
           aria-live="polite"
-          className="flex items-center justify-between gap-3 border border-border bg-surface px-4 py-2.5 text-[12px] text-foreground-secondary"
+          className="fluent-card flex items-center justify-between gap-3 px-4 py-2.5 text-[12px] text-foreground-secondary"
         >
           <span>{noticeMessage}</span>
           <button
@@ -447,7 +600,7 @@ export function TriageQueue({
         </div>
       )}
 
-      {/* Filter Toolbar + Batch Approve High-Confidence Control */}
+      {/* Filter Toolbar */}
       <div className="flex flex-col gap-3 border-b border-border-side pb-3.5">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           {/* Status Filter Tabs */}
@@ -467,7 +620,7 @@ export function TriageQueue({
                   aria-selected={active}
                   onClick={() => setStatusFilter(tab.id)}
                   className={cn(
-                    'archival-tab-transition inline-flex items-baseline gap-1.5 border px-3 py-1.5 text-[12px] whitespace-nowrap shrink-0 cursor-pointer',
+                    'archival-tab-transition inline-flex items-baseline gap-1.5 border px-3 py-1.5 text-[12px] whitespace-nowrap shrink-0 cursor-pointer rounded-[6px]',
                     active
                       ? 'border-accent bg-accent text-accent-foreground font-medium'
                       : 'border-border-side bg-surface text-foreground-secondary hover:border-border-strong hover:text-foreground',
@@ -487,7 +640,7 @@ export function TriageQueue({
             })}
           </div>
 
-          {/* Search & Batch Approve */}
+          {/* Search */}
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative flex-1 sm:w-[240px] sm:flex-none">
               <Search
@@ -500,15 +653,27 @@ export function TriageQueue({
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Filter proposals or paths…"
                 aria-label="Filter proposals"
-                className="w-full border border-border-side bg-background py-1.5 pl-8 pr-3 text-[12px] text-foreground placeholder:text-muted-foreground focus:border-border-strong"
+                className="fluent-input w-full py-1.5 pl-8 pr-3 text-[12px] text-foreground placeholder:text-muted-foreground"
               />
             </div>
           </div>
         </div>
 
-        {/* Kind Filter Sub-Row */}
+        {/* Kind Filter Sub-Row + Select All */}
         <div className="flex flex-wrap items-center justify-between gap-3 text-[12px]">
           <div className="flex flex-wrap items-center gap-4">
+            {proposals.length > 0 && (
+              <div className="inline-flex items-center gap-2 pr-2 border-r border-border">
+                <FluentCheckbox
+                  checked={selection.allSelected}
+                  indeterminate={selection.someSelected}
+                  title="Select all visible proposals (Shift+Click cards for range)"
+                  ariaLabel="Select all visible proposals"
+                  onToggle={() => selection.toggleAll()}
+                />
+                <span className="text-muted-foreground">Select all</span>
+              </div>
+            )}
             {KIND_TABS.map((k) => {
               const active = kindFilter === k.id;
               return (
@@ -541,14 +706,11 @@ export function TriageQueue({
       {loading ? (
         <div className="space-y-2.5" aria-busy="true">
           {Array.from({length: 3}).map((_, idx) => (
-            <div
-              key={idx}
-              className="archival-card h-[108px] bg-surface"
-            />
+            <div key={idx} className="archival-card h-[108px]" />
           ))}
         </div>
       ) : !hasScannedLibrary && counts.all === 0 ? (
-        <div className="archival-card bg-surface px-6 py-10 text-center space-y-3.5">
+        <div className="archival-card px-6 py-10 text-center space-y-3.5">
           <div className="space-y-1">
             <p className="text-[15px] font-medium text-foreground">
               No scanned library tracks indexed yet
@@ -561,13 +723,13 @@ export function TriageQueue({
           <button
             type="button"
             onClick={onTriggerScan}
-            className="border border-accent bg-accent px-4 py-1.5 text-[13px] font-medium text-accent-foreground hover:opacity-90 cursor-pointer"
+            className="fluent-btn-primary h-[34px] px-4 text-[13px] cursor-pointer"
           >
             Scan Library
           </button>
         </div>
       ) : proposals.length === 0 ? (
-        <div className="archival-card bg-surface px-6 py-10 text-center space-y-3.5">
+        <div className="archival-card px-6 py-10 text-center space-y-3.5">
           <div className="space-y-1">
             <p className="text-[15px] font-medium text-foreground">
               {counts.all === 0
@@ -590,7 +752,7 @@ export function TriageQueue({
                 type="button"
                 disabled={generating}
                 onClick={() => void handleGenerate()}
-                className="border border-accent bg-accent px-4 py-1.5 text-[13px] font-medium text-accent-foreground hover:opacity-90 cursor-pointer"
+                className="fluent-btn-primary h-[34px] px-4 text-[13px] cursor-pointer"
               >
                 Generate Proposals
               </button>
@@ -602,7 +764,7 @@ export function TriageQueue({
                   setKindFilter('all');
                   setSearchQuery('');
                 }}
-                className="border border-border-side bg-background px-3.5 py-1.5 text-[12px] text-foreground hover:border-border-strong cursor-pointer"
+                className="fluent-btn-secondary h-[32px] px-3.5 text-[12px] cursor-pointer"
               >
                 Show all proposals
               </button>
@@ -622,7 +784,11 @@ export function TriageQueue({
               focused={index === focusedIndex}
               expanded={expandedIds.has(proposal.id)}
               editing={editingId === proposal.id}
-              busy={busyId === proposal.id || batchBusy}
+              busy={busyId === proposal.id || batchBusy || applyingBatch}
+              selected={selection.isSelected(String(proposal.id))}
+              onToggleSelect={(shiftKey) =>
+                selection.toggle(String(proposal.id), shiftKey)
+              }
               onFocus={() => setFocusedIndex(index)}
               onToggleExpand={() => toggleExpand(proposal.id)}
               onToggleEdit={(open) => setEditingId(open ? proposal.id : null)}
@@ -658,6 +824,44 @@ export function TriageQueue({
           ))}
         </div>
       )}
+
+      {/* Floating Bottom-Center Bulk Action Bar */}
+      <BulkActionBar
+        selectedCount={selection.count}
+        totalSelectableCount={proposals.length}
+        onSelectAll={() => selection.selectAll()}
+        onClear={selection.clear}
+      >
+        <button
+          type="button"
+          disabled={batchBusy || applyingBatch}
+          onClick={() => void handleApproveSelected()}
+          className="fluent-btn-secondary h-[30px] px-2.5 text-[12px] font-medium text-[var(--fluent-success)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+        >
+          <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
+          <span className="fluent-tabular">Approve Selected ({selection.count})</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={batchBusy || applyingBatch}
+          onClick={() => void handleApplySelected()}
+          className="fluent-btn-primary h-[30px] px-3 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+        >
+          <Play className="h-3 w-3" aria-hidden="true" />
+          <span className="fluent-tabular">Apply Selected ({selection.count})</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={batchBusy || applyingBatch}
+          onClick={() => void handleSkipSelected()}
+          className="fluent-btn-secondary h-[30px] px-2.5 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+        >
+          <X className="h-3 w-3" aria-hidden="true" />
+          <span className="fluent-tabular">Skip Selected ({selection.count})</span>
+        </button>
+      </BulkActionBar>
     </section>
   );
 }

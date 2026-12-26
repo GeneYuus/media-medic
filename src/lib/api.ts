@@ -384,7 +384,19 @@ export type BatchStatus =
   | 'completed'
   | 'completed_with_errors'
   | 'failed'
+  | 'interrupted'
   | 'rolled_back';
+
+export interface UnifiedBatchLiveStatus {
+  active: boolean;
+  kind: 'music_apply' | 'atomic_batch' | null;
+  batch_id: number | null;
+  processed: number;
+  total: number;
+  progress_pct: number;
+  current_file: string | null;
+  status: 'idle' | 'in_progress' | 'running';
+}
 
 export type RollbackItemStatus =
   | 'completed'
@@ -482,16 +494,19 @@ export interface RollbackBatchResponse {
 
 export interface SyncStatusResponse {
   jellyfin_configured: boolean;
+  jellyfin_reachable?: boolean;
   jellyfin_url_host: string | null;
   control4_mount_present: boolean;
   control4_mount_writable: boolean;
   control4_dirty?: boolean;
   control4_dirty_count?: number;
   control4_last_dirty_at?: string | null;
+  control4_last_ack_at?: string | null;
   control4_last_scanned_at?: string | null;
   jellyfin_scan_state?: string | null;
   jellyfin_scan_progress_pct?: number | null;
   jellyfin_last_refresh_at?: string | null;
+  jellyfin_error?: string | null;
   last_batch_id: number | null;
   last_batch_at: string | null;
 }
@@ -500,9 +515,28 @@ export interface JellyfinSyncResponse {
   ok: boolean;
   status_code: number;
   target: string;
+  scope?: string;
   library_id: string | null;
+  already_running?: boolean;
   message: string;
   triggered_at: string;
+}
+
+export interface C4RebuildStatus {
+  status: 'idle' | 'running' | 'completed' | 'failed';
+  stage: string;
+  progress_pct: number;
+  message: string;
+  albums?: number | null;
+  songs?: number | null;
+  art_kept?: number | null;
+  covers?: number | null;
+  dups?: number | null;
+  size_mb?: number | null;
+  output_path?: string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
+  error?: string | null;
 }
 
 export function fetchBatchPreflight(): Promise<ExecutionPreflightResponse> {
@@ -527,6 +561,10 @@ export function fetchBatchDetail(batchId: number): Promise<ExecutionBatchRecord>
   return fetchJson<ExecutionBatchRecord>(`/api/batches/${batchId}`);
 }
 
+export function fetchLiveBatchStatus(): Promise<UnifiedBatchLiveStatus> {
+  return fetchJson<UnifiedBatchLiveStatus>('/api/batches/live');
+}
+
 export function rollbackBatch(batchId: number): Promise<RollbackBatchResponse> {
   return fetchJson<RollbackBatchResponse>(`/api/batches/${batchId}/rollback`, {
     method: 'POST',
@@ -534,13 +572,46 @@ export function rollbackBatch(batchId: number): Promise<RollbackBatchResponse> {
 }
 
 export function fetchSyncStatus(): Promise<SyncStatusResponse> {
-  return fetchJson<SyncStatusResponse>('/api/sync/status');
+  return fetchJson<SyncStatusResponse>('/api/sync/status', {cache: 'no-store'});
 }
 
 export function triggerJellyfinSync(): Promise<JellyfinSyncResponse> {
   return fetchJson<JellyfinSyncResponse>('/api/sync/jellyfin', {
     method: 'POST',
   });
+}
+
+export function fetchC4RebuildStatus(): Promise<C4RebuildStatus> {
+  return fetchJson<C4RebuildStatus>('/api/sync/control4/rebuild/status', {
+    cache: 'no-store',
+  });
+}
+
+export function triggerC4Rebuild(): Promise<C4RebuildStatus> {
+  return fetchJson<C4RebuildStatus>('/api/sync/control4/rebuild', {
+    method: 'POST',
+  });
+}
+
+export function formatJellyfinErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const lower = raw.toLowerCase();
+  if (lower.includes('401') || lower.includes('403') || lower.includes('api key')) {
+    return raw.includes('JELLYFIN_API_KEY')
+      ? raw
+      : 'Jellyfin rejected the API key (HTTP 401) — verify JELLYFIN_API_KEY in .env.';
+  }
+  if (
+    lower.includes('503') ||
+    lower.includes('unreachable') ||
+    lower.includes('failed to fetch') ||
+    lower.includes('network')
+  ) {
+    return raw.includes('container')
+      ? raw
+      : 'Jellyfin is busy or unreachable (HTTP 503) — confirm the Jellyfin container is running.';
+  }
+  return raw || 'Unable to trigger Jellyfin library scan.';
 }
 
 // ---------------------------------------------------------------------------
@@ -890,7 +961,8 @@ export interface MusicApplyResponse {
 }
 
 export interface MusicRollbackBatchRecord {
-  id: number;
+  id?: number;
+  batch_id: number;
   job_id?: string | null;
   description?: string | null;
   status: string;
@@ -899,6 +971,9 @@ export interface MusicRollbackBatchRecord {
   succeeded_items: number;
   failed_items: number;
   skipped_items?: number;
+  progress_pct?: number;
+  resumed_from_batch_id?: number | null;
+  error_message?: string | null;
   created_at?: string | null;
   started_at?: string | null;
   completed_at?: string | null;
@@ -942,8 +1017,22 @@ export function fetchMusicRollbackBatches(limit = 50): Promise<MusicRollbackList
   return fetchJson<MusicRollbackListResponse>(`/api/music/rollback?limit=${limit}`);
 }
 
+export function fetchMusicRollbackBatchDetail(
+  batchId: number,
+): Promise<MusicRollbackBatchRecord> {
+  return fetchJson<MusicRollbackBatchRecord>(`/api/music/rollback/${batchId}`);
+}
+
 export function rollbackMusicBatch(batchId: number): Promise<MusicRollbackExecuteResponse> {
   return fetchJson<MusicRollbackExecuteResponse>(`/api/music/rollback/${batchId}`, {
+    method: 'POST',
+  });
+}
+
+export function resumeMusicRollbackBatch(
+  batchId: number,
+): Promise<MusicRollbackBatchRecord> {
+  return fetchJson<MusicRollbackBatchRecord>(`/api/music/rollback/${batchId}/resume`, {
     method: 'POST',
   });
 }
@@ -970,7 +1059,8 @@ export type RokuStatus =
   | 'DIRECT_PLAY_READY'
   | 'REMUX_AUDIO_ONLY'
   | 'VIDEO_TRANSCODE_NEEDED'
-  | 'REVIEW_REQUIRED';
+  | 'REVIEW_REQUIRED'
+  | 'CORRUPT_FILE';
 
 export interface VideoStreamRecord {
   stream_index: number;
@@ -1034,6 +1124,7 @@ export interface VideoFileRecord {
   user_default_audio: 'original' | 'english' | null;
   last_probed_at: string | null;
   probe_error: string | null;
+  corrupt_zero_offset?: number | null;
   streams: VideoStreamRecord[];
   findings: VideoFindingRecord[];
 }
@@ -1206,6 +1297,8 @@ export interface VideoJobRecord {
   can_cancel: boolean;
   can_rollback: boolean;
   can_delete_backup: boolean;
+  double_verified?: boolean;
+  verification_summary?: string | null;
 }
 
 export interface VideoJobListResponse {
@@ -1228,6 +1321,23 @@ export function scanVideoLibraries(
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({library, force_reprobe: forceReprobe}),
+  });
+}
+
+export interface VideoReprobeResponse {
+  reprobed: number;
+  failed: number;
+  items: VideoFileRecord[];
+  errors: Array<{video_file_id: number; error: string}>;
+}
+
+export function reprobeVideoFiles(
+  videoFileIds: number[],
+): Promise<VideoReprobeResponse> {
+  return fetchJson<VideoReprobeResponse>('/api/video/reprobe', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({video_file_ids: videoFileIds}),
   });
 }
 
@@ -1317,6 +1427,55 @@ export function deleteVideoJobBackup(
     `/api/video/jobs/${jobId}/backup`,
     {method: 'DELETE'},
   );
+}
+
+export interface StagingBackupsUsage {
+  path: string;
+  exists: boolean;
+  total_bytes: number;
+  total_gb: number;
+  file_count: number;
+  folder_count: number;
+}
+
+export interface VideoBackupPrefsResponse {
+  auto_wipe_swap_backups: boolean;
+  auto_wipe_backup_after_swap: boolean;
+  backups_usage?: StagingBackupsUsage;
+}
+
+export interface VideoBackupsPurgeResponse {
+  purged_count: number;
+  reclaimed_bytes: number;
+  failed: number;
+  backups_usage?: StagingBackupsUsage;
+}
+
+export function fetchVideoBackupPrefs(): Promise<VideoBackupPrefsResponse> {
+  return fetchJson<VideoBackupPrefsResponse>('/api/video/backups/prefs', {cache: 'no-store'});
+}
+
+export function updateVideoBackupPrefs(
+  autoWipe: boolean,
+): Promise<VideoBackupPrefsResponse> {
+  return fetchJson<VideoBackupPrefsResponse>('/api/video/backups/prefs', {
+    method: 'PUT',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      auto_wipe_swap_backups: autoWipe,
+      auto_wipe_backup_after_swap: autoWipe,
+    }),
+  });
+}
+
+export function fetchStagingBackupsUsage(): Promise<StagingBackupsUsage> {
+  return fetchJson<StagingBackupsUsage>('/api/video/backups/usage', {cache: 'no-store'});
+}
+
+export function purgeAllVideoBackups(): Promise<VideoBackupsPurgeResponse> {
+  return fetchJson<VideoBackupsPurgeResponse>('/api/video/backups/purge', {
+    method: 'DELETE',
+  });
 }
 
 // ---------------------------------------------------------------------------

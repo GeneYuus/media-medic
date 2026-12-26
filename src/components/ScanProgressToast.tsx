@@ -131,7 +131,14 @@ export function ScanProgressToast() {
       }
     };
 
+    const onWake = () => {
+      if (!document.hidden) {
+        void poll();
+      }
+    };
+
     document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('mm:scan-started', onWake);
     void poll();
     return () => {
       disposed = true;
@@ -139,6 +146,7 @@ export function ScanProgressToast() {
       if (doneTimerRef.current) clearTimeout(doneTimerRef.current);
       controller?.abort();
       document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('mm:scan-started', onWake);
     };
   }, []);
 

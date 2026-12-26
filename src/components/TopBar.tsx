@@ -1,8 +1,7 @@
 import {
-  CheckCircle2,
-  ChevronDown,
   HardDrive,
   Moon,
+  Radio,
   RefreshCw,
   Search,
   Sun,
@@ -14,6 +13,13 @@ import type {SyncStatusResponse, SystemInfoResponse} from '../lib/api';
 import {cn} from '../lib/utils';
 import {MmLogo} from './MmLogo';
 
+type OpenFlyout = 'jf' | 'radarr' | 'sonarr' | 'c4' | 'drives' | 'mobile' | null;
+
+export interface JellyfinDiagnosticNotice {
+  tone: 'success' | 'info' | 'danger';
+  text: string;
+}
+
 export interface TopBarProps {
   searchQuery: string;
   onSearchChange: (next: string) => void;
@@ -23,17 +29,28 @@ export interface TopBarProps {
   onToggleTheme: () => void;
   systemInfo: SystemInfoResponse | null;
   syncStatus: SyncStatusResponse | null;
+  jellyfinDiagnostic?: JellyfinDiagnosticNotice | null;
   refreshingJellyfin: boolean;
   syncingArr: boolean;
   markingControl4: boolean;
   onRefreshJellyfin: (scope: 'music' | 'video') => void;
   onSyncArr: () => void;
-  onMarkControl4Scanned: () => void;
+  onRebuildControl4: () => void;
 }
 
-function formatCompactGb(val: number | null | undefined): string {
+function formatMicroGb(val: number | null | undefined, decimals = 1): string {
   if (val === null || val === undefined) return '—';
-  return `${val.toFixed(0)} GB`;
+  if (val >= 100) return `${val.toFixed(0)}G`;
+  return `${val.toFixed(decimals)}G`;
+}
+
+function statusDotClass(
+  state: 'connected' | 'unreachable' | 'not_configured' | 'unconfigured' | 'warning' | undefined,
+): string {
+  if (state === 'connected') return 'bg-[var(--fluent-success)]';
+  if (state === 'warning') return 'bg-[var(--fluent-warning)]';
+  if (state === 'unreachable') return 'bg-[var(--fluent-danger)]';
+  return 'bg-muted-foreground/50';
 }
 
 export function TopBar({
@@ -45,25 +62,26 @@ export function TopBar({
   onToggleTheme,
   systemInfo,
   syncStatus,
+  jellyfinDiagnostic,
   refreshingJellyfin,
   syncingArr,
   markingControl4,
   onRefreshJellyfin,
   onSyncArr,
-  onMarkControl4Scanned,
+  onRebuildControl4,
 }: TopBarProps) {
-  const [jfMenuOpen, setJfMenuOpen] = useState(false);
-  const jfMenuRef = useRef<HTMLDivElement>(null);
+  const [openFlyout, setOpenFlyout] = useState<OpenFlyout>(null);
+  const stripRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!jfMenuOpen) return;
+    if (!openFlyout) return;
     const handleOutside = (event: MouseEvent) => {
-      if (jfMenuRef.current && !jfMenuRef.current.contains(event.target as Node)) {
-        setJfMenuOpen(false);
+      if (stripRef.current && !stripRef.current.contains(event.target as Node)) {
+        setOpenFlyout(null);
       }
     };
     const handleEsc = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setJfMenuOpen(false);
+      if (event.key === 'Escape') setOpenFlyout(null);
     };
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('keydown', handleEsc);
@@ -71,7 +89,11 @@ export function TopBar({
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleEsc);
     };
-  }, [jfMenuOpen]);
+  }, [openFlyout]);
+
+  const toggleFlyout = (target: Exclude<OpenFlyout, null>) => {
+    setOpenFlyout((prev) => (prev === target ? null : target));
+  };
 
   const trimmed = searchQuery.trim();
   const looksLikeServerPath =
@@ -86,8 +108,8 @@ export function TopBar({
 
   const jfStatus = systemInfo?.integrations.jellyfin.status;
   const jfScanning = syncStatus?.jellyfin_scan_state === 'Running';
-  const radarrConnected = systemInfo?.integrations.radarr.status === 'connected';
-  const sonarrConnected = systemInfo?.integrations.sonarr.status === 'connected';
+  const radarrStatus = systemInfo?.integrations.radarr.status;
+  const sonarrStatus = systemInfo?.integrations.sonarr.status;
   const c4Pending = syncStatus?.control4_dirty_count ?? 0;
   const c4Dirty = Boolean(syncStatus?.control4_dirty || c4Pending > 0);
 
@@ -97,18 +119,27 @@ export function TopBar({
     systemInfo?.roots.tv.free_space_gb;
   const cDriveFree = systemInfo?.roots.staging.free_space_gb;
 
+  const dLow = dDriveFree !== null && dDriveFree !== undefined && dDriveFree < 25;
+  const cLow = cDriveFree !== null && cDriveFree !== undefined && cDriveFree < 40;
+  const drivesWarning = dLow || cLow;
+
+  const connectedCount =
+    (jfStatus === 'connected' ? 1 : 0) +
+    (radarrStatus === 'connected' ? 1 : 0) +
+    (sonarrStatus === 'connected' ? 1 : 0);
+
   return (
     <header className="sticky top-0 z-30 fluent-acrylic-bar border-b border-border">
-      <div className="px-4 sm:px-6 lg:px-7 py-2.5 flex flex-wrap items-center justify-between gap-2.5 max-w-[1440px] mx-auto">
+      <div className="px-4 sm:px-6 lg:px-7 py-2 flex items-center justify-between gap-3 max-w-[1440px] mx-auto">
         {/* Mobile Brand Lockup + Global Search / Quick Path Bar */}
-        <div className="flex items-center gap-3 flex-1 min-w-[220px] max-w-[520px]">
+        <div className="flex items-center gap-2.5 flex-1 min-w-0 max-w-[460px]">
           <span className="md:hidden shrink-0">
             <MmLogo variant="mark" size={18} label="Media Medic" />
           </span>
 
           <form onSubmit={handleSubmit} className="relative flex-1 min-w-0 flex items-center">
             <Search
-              className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-muted-foreground"
+              className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-muted-foreground"
               aria-hidden="true"
             />
             <input
@@ -117,7 +148,7 @@ export function TopBar({
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder="Filter library or paste /media/... path"
               aria-label="Filter library or inspect server path"
-              className="fluent-input w-full h-[34px] pl-8.5 pr-20 text-[13px] placeholder:text-muted-foreground"
+              className="fluent-input w-full h-[32px] pl-8 pr-18 text-[12.5px] placeholder:text-muted-foreground"
             />
             {searchQuery && (
               <div className="absolute right-1.5 flex items-center gap-1">
@@ -143,137 +174,448 @@ export function TopBar({
           </form>
         </div>
 
-        {/* Live Integration Status Strip & Theme Switch */}
-        <div className="flex items-center gap-2 overflow-x-auto max-w-full py-0.5">
-          {/* Jellyfin Status + 1-Click Refresh Dropdown */}
-          <div className="relative shrink-0" ref={jfMenuRef}>
+        {/* Compact Single-Line Status Micro-Pills + Theme Toggle */}
+        <div ref={stripRef} className="flex items-center gap-1.5 shrink-0">
+          {/* Desktop / Tablet Micro-Pills */}
+          <div className="hidden md:flex items-center gap-1.5">
+            {/* Jellyfin Pill */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => toggleFlyout('jf')}
+                aria-expanded={openFlyout === 'jf'}
+                data-open={openFlyout === 'jf' ? 'true' : 'false'}
+                title="Jellyfin status & quick refresh"
+                className="fluent-status-pill cursor-pointer"
+              >
+                <span
+                  className={cn(
+                    'h-[6px] w-[6px] rounded-full shrink-0',
+                    statusDotClass(jfStatus),
+                  )}
+                  aria-hidden="true"
+                />
+                <span>{jfScanning ? 'JF · Scan' : 'JF'}</span>
+              </button>
+
+              {openFlyout === 'jf' && (
+                <div
+                  role="dialog"
+                  aria-label="Jellyfin status and actions"
+                  className="fluent-acrylic fluent-flyout-in absolute right-0 mt-1.5 w-[248px] rounded-[11px] p-2 z-50 space-y-1.5"
+                >
+                  <div className="px-2 py-1 border-b border-border flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-foreground">Jellyfin</span>
+                    <span className="text-muted-foreground capitalize fluent-tabular">
+                      {jfScanning
+                        ? syncStatus?.jellyfin_scan_progress_pct != null
+                          ? `Scanning ${syncStatus.jellyfin_scan_progress_pct.toFixed(0)}%`
+                          : 'Scanning'
+                        : syncStatus?.jellyfin_scan_state === 'Unauthorized'
+                          ? 'Auth Error'
+                          : jfStatus || 'unknown'}
+                    </span>
+                  </div>
+                  {(jellyfinDiagnostic || syncStatus?.jellyfin_error) && (
+                    <p
+                      role={
+                        jellyfinDiagnostic?.tone === 'danger' ||
+                        (!jellyfinDiagnostic && syncStatus?.jellyfin_error)
+                          ? 'alert'
+                          : 'status'
+                      }
+                      className={cn(
+                        'px-2 py-1 text-[11px] leading-snug rounded-[6px] break-words',
+                        jellyfinDiagnostic
+                          ? jellyfinDiagnostic.tone === 'danger'
+                            ? 'text-[var(--fluent-danger)] bg-[var(--fluent-danger)]/10'
+                            : jellyfinDiagnostic.tone === 'success'
+                              ? 'text-[var(--fluent-success)] bg-[var(--fluent-success)]/10'
+                              : 'text-muted-foreground bg-[var(--fluent-layer-1-hover)]'
+                          : 'text-[var(--fluent-danger)] bg-[var(--fluent-danger)]/10',
+                      )}
+                    >
+                      {jellyfinDiagnostic?.text || syncStatus?.jellyfin_error}
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    disabled={refreshingJellyfin}
+                    onClick={() => onRefreshJellyfin('music')}
+                    className="w-full text-left px-2.5 py-1.5 text-[12px] rounded-[6px] text-foreground hover:bg-[var(--fluent-layer-1-hover)] cursor-pointer flex items-center justify-between disabled:opacity-50"
+                  >
+                    <span>Refresh Music</span>
+                    <RefreshCw
+                      className={cn(
+                        'h-3 w-3 text-muted-foreground',
+                        refreshingJellyfin && 'animate-spin',
+                      )}
+                      aria-hidden="true"
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={refreshingJellyfin}
+                    onClick={() => onRefreshJellyfin('video')}
+                    className="w-full text-left px-2.5 py-1.5 text-[12px] rounded-[6px] text-foreground hover:bg-[var(--fluent-layer-1-hover)] cursor-pointer flex items-center justify-between disabled:opacity-50"
+                  >
+                    <span>Refresh Movies &amp; TV</span>
+                    <RefreshCw
+                      className={cn(
+                        'h-3 w-3 text-muted-foreground',
+                        refreshingJellyfin && 'animate-spin',
+                      )}
+                      aria-hidden="true"
+                    />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Radarr Pill */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => toggleFlyout('radarr')}
+                aria-expanded={openFlyout === 'radarr'}
+                data-open={openFlyout === 'radarr' ? 'true' : 'false'}
+                title="Radarr status & sync"
+                className="fluent-status-pill cursor-pointer"
+              >
+                <span
+                  className={cn(
+                    'h-[6px] w-[6px] rounded-full shrink-0',
+                    statusDotClass(radarrStatus),
+                  )}
+                  aria-hidden="true"
+                />
+                <span>Radarr</span>
+              </button>
+
+              {openFlyout === 'radarr' && (
+                <div
+                  role="dialog"
+                  aria-label="Radarr status and sync"
+                  className="fluent-acrylic fluent-flyout-in absolute right-0 mt-1.5 w-[216px] rounded-[11px] p-2 z-50 space-y-1.5"
+                >
+                  <div className="px-2 py-1 border-b border-border flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-foreground">Radarr</span>
+                    <span className="text-muted-foreground capitalize">
+                      {radarrStatus || 'unknown'}
+                    </span>
+                  </div>
+                  {systemInfo?.integrations.radarr.detail && (
+                    <p className="px-2 text-[11px] text-muted-foreground leading-snug">
+                      {systemInfo.integrations.radarr.detail}
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    disabled={syncingArr}
+                    onClick={() => {
+                      setOpenFlyout(null);
+                      onSyncArr();
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 text-[12px] rounded-[6px] text-foreground hover:bg-[var(--fluent-layer-1-hover)] cursor-pointer flex items-center justify-between disabled:opacity-50"
+                  >
+                    <span>{syncingArr ? 'Syncing Arr…' : 'Sync Radarr & Sonarr'}</span>
+                    <RefreshCw
+                      className={cn('h-3 w-3 text-muted-foreground', syncingArr && 'animate-spin')}
+                      aria-hidden="true"
+                    />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Sonarr Pill */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => toggleFlyout('sonarr')}
+                aria-expanded={openFlyout === 'sonarr'}
+                data-open={openFlyout === 'sonarr' ? 'true' : 'false'}
+                title="Sonarr status & sync"
+                className="fluent-status-pill cursor-pointer"
+              >
+                <span
+                  className={cn(
+                    'h-[6px] w-[6px] rounded-full shrink-0',
+                    statusDotClass(sonarrStatus),
+                  )}
+                  aria-hidden="true"
+                />
+                <span>Sonarr</span>
+              </button>
+
+              {openFlyout === 'sonarr' && (
+                <div
+                  role="dialog"
+                  aria-label="Sonarr status and sync"
+                  className="fluent-acrylic fluent-flyout-in absolute right-0 mt-1.5 w-[216px] rounded-[11px] p-2 z-50 space-y-1.5"
+                >
+                  <div className="px-2 py-1 border-b border-border flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-foreground">Sonarr</span>
+                    <span className="text-muted-foreground capitalize">
+                      {sonarrStatus || 'unknown'}
+                    </span>
+                  </div>
+                  {systemInfo?.integrations.sonarr.detail && (
+                    <p className="px-2 text-[11px] text-muted-foreground leading-snug">
+                      {systemInfo.integrations.sonarr.detail}
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    disabled={syncingArr}
+                    onClick={() => {
+                      setOpenFlyout(null);
+                      onSyncArr();
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 text-[12px] rounded-[6px] text-foreground hover:bg-[var(--fluent-layer-1-hover)] cursor-pointer flex items-center justify-between disabled:opacity-50"
+                  >
+                    <span>{syncingArr ? 'Syncing Arr…' : 'Sync Radarr & Sonarr'}</span>
+                    <RefreshCw
+                      className={cn('h-3 w-3 text-muted-foreground', syncingArr && 'animate-spin')}
+                      aria-hidden="true"
+                    />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Control4 Pill */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => toggleFlyout('c4')}
+                aria-expanded={openFlyout === 'c4'}
+                data-open={openFlyout === 'c4' ? 'true' : 'false'}
+                data-tone={c4Dirty ? 'warning' : undefined}
+                title="Control4 Music DB status & actions"
+                className="fluent-status-pill cursor-pointer"
+              >
+                <span
+                  className={cn(
+                    'h-[6px] w-[6px] rounded-full shrink-0',
+                    statusDotClass(c4Dirty ? 'warning' : 'connected'),
+                  )}
+                  aria-hidden="true"
+                />
+                <span className="fluent-tabular">
+                  {c4Dirty ? `C4 (${c4Pending || 1})` : 'C4'}
+                </span>
+              </button>
+
+              {openFlyout === 'c4' && (
+                <div
+                  role="dialog"
+                  aria-label="Control4 status and actions"
+                  className="fluent-acrylic fluent-flyout-in absolute right-0 mt-1.5 w-[238px] rounded-[11px] p-2 z-50 space-y-1.5"
+                >
+                  <div className="px-2 py-1 border-b border-border flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-foreground">Control4 SMB</span>
+                    <span
+                      className={cn(
+                        'fluent-tabular font-medium',
+                        c4Dirty ? 'text-[var(--fluent-warning)]' : 'text-[var(--fluent-success)]',
+                      )}
+                    >
+                      {c4Dirty ? `${c4Pending || 1} pending` : 'Synced'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={markingControl4}
+                    onClick={() => {
+                      setOpenFlyout(null);
+                      onRebuildControl4();
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 text-[12px] rounded-[6px] text-foreground hover:bg-[var(--fluent-layer-1-hover)] cursor-pointer flex items-center justify-between disabled:opacity-50"
+                  >
+                    <span>Rebuild Control4 DB</span>
+                    <Radio className="h-3.5 w-3.5 text-[var(--fluent-accent)]" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Drive Headroom Micro-Pill */}
+            <div className="relative hidden lg:block">
+              <button
+                type="button"
+                onClick={() => toggleFlyout('drives')}
+                aria-expanded={openFlyout === 'drives'}
+                data-open={openFlyout === 'drives' ? 'true' : 'false'}
+                data-tone={drivesWarning ? 'warning' : undefined}
+                title="Drive headroom breakdown"
+                className="fluent-status-pill fluent-tabular cursor-pointer"
+              >
+                <HardDrive className="h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
+                <span>
+                  D: {formatMicroGb(dDriveFree)} · C: {formatMicroGb(cDriveFree)}
+                </span>
+              </button>
+
+              {openFlyout === 'drives' && (
+                <div
+                  role="dialog"
+                  aria-label="Drive headroom details"
+                  className="fluent-acrylic fluent-flyout-in absolute right-0 mt-1.5 w-[240px] rounded-[11px] p-2.5 z-50 space-y-2 text-[12px]"
+                >
+                  <div className="flex items-center justify-between border-b border-border pb-1.5">
+                    <span className="font-semibold text-foreground text-[11px]">Drive Headroom</span>
+                    <span className="text-[10px] text-muted-foreground">Live Free Space</span>
+                  </div>
+                  <div className="space-y-1.5 text-[12px]">
+                    <div className="flex items-center justify-between">
+                      <span className="text-muted-foreground">D:\Jellymedia</span>
+                      <span
+                        className={cn(
+                          'fluent-tabular font-medium',
+                          dLow ? 'text-[var(--fluent-warning)]' : 'text-foreground',
+                        )}
+                      >
+                        {dDriveFree !== null && dDriveFree !== undefined
+                          ? `${dDriveFree.toFixed(1)} GB`
+                          : '—'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-muted-foreground">C:\Temp (/staging)</span>
+                      <span
+                        className={cn(
+                          'fluent-tabular font-medium',
+                          cLow ? 'text-[var(--fluent-warning)]' : 'text-foreground',
+                        )}
+                      >
+                        {cDriveFree !== null && cDriveFree !== undefined
+                          ? `${cDriveFree.toFixed(1)} GB`
+                          : '—'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Mobile Consolidated Summary Pill (<= 768px) */}
+          <div className="relative md:hidden">
             <button
               type="button"
-              onClick={() => setJfMenuOpen((prev) => !prev)}
-              disabled={refreshingJellyfin}
-              className="fluent-btn-secondary h-[32px] px-2.5 inline-flex items-center gap-1.5 text-[12px] whitespace-nowrap cursor-pointer"
+              onClick={() => toggleFlyout('mobile')}
+              aria-expanded={openFlyout === 'mobile'}
+              data-open={openFlyout === 'mobile' ? 'true' : 'false'}
+              data-tone={c4Dirty || drivesWarning ? 'warning' : undefined}
+              aria-label="Service status and quick actions"
+              className="fluent-status-pill fluent-tabular cursor-pointer"
             >
               <span
                 className={cn(
-                  'h-2 w-2 rounded-full shrink-0',
-                  jfStatus === 'connected'
+                  'h-[6px] w-[6px] rounded-full shrink-0',
+                  connectedCount === 3
                     ? 'bg-[var(--fluent-success)]'
-                    : jfStatus === 'unreachable'
-                      ? 'bg-[var(--fluent-danger)]'
-                      : 'bg-muted-foreground/50',
+                    : connectedCount > 0
+                      ? 'bg-[var(--fluent-warning)]'
+                      : 'bg-[var(--fluent-danger)]',
                 )}
                 aria-hidden="true"
               />
-              <span>{jfScanning ? 'Jellyfin Scanning' : 'Jellyfin'}</span>
-              <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+              <span>
+                {connectedCount}/3 · D:{formatMicroGb(dDriveFree, 0)}
+              </span>
             </button>
 
-            {jfMenuOpen && (
+            {openFlyout === 'mobile' && (
               <div
-                role="menu"
-                className="fluent-acrylic absolute right-0 mt-1.5 w-[184px] rounded-[10px] p-1 z-50"
+                role="dialog"
+                aria-label="Service status and quick actions"
+                className="fluent-acrylic fluent-flyout-in absolute right-0 mt-1.5 w-[252px] rounded-[12px] p-2.5 z-50 space-y-2 text-[12px]"
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setJfMenuOpen(false);
-                    onRefreshJellyfin('music');
-                  }}
-                  className="w-full text-left px-3 py-2 text-[12px] rounded-[6px] text-foreground hover:bg-[var(--fluent-layer-1-hover)] cursor-pointer flex items-center justify-between"
-                >
-                  <span>Refresh Music</span>
-                  <RefreshCw className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setJfMenuOpen(false);
-                    onRefreshJellyfin('video');
-                  }}
-                  className="w-full text-left px-3 py-2 text-[12px] rounded-[6px] text-foreground hover:bg-[var(--fluent-layer-1-hover)] cursor-pointer flex items-center justify-between"
-                >
-                  <span>Refresh Movies &amp; TV</span>
-                  <RefreshCw className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
-                </button>
+                <div className="grid grid-cols-2 gap-1.5 pb-2 border-b border-border text-[11px]">
+                  <div className="flex items-center gap-1.5">
+                    <span className={cn('h-1.5 w-1.5 rounded-full', statusDotClass(jfStatus))} />
+                    <span className="text-foreground">Jellyfin</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className={cn('h-1.5 w-1.5 rounded-full', statusDotClass(radarrStatus))} />
+                    <span className="text-foreground">Radarr</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className={cn('h-1.5 w-1.5 rounded-full', statusDotClass(sonarrStatus))} />
+                    <span className="text-foreground">Sonarr</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={cn(
+                        'h-1.5 w-1.5 rounded-full',
+                        statusDotClass(c4Dirty ? 'warning' : 'connected'),
+                      )}
+                    />
+                    <span className="text-foreground fluent-tabular">
+                      {c4Dirty ? `C4 (${c4Pending || 1})` : 'C4 Synced'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between text-[11px] text-muted-foreground fluent-tabular px-1">
+                  <span>D: {formatMicroGb(dDriveFree)}</span>
+                  <span>C: {formatMicroGb(cDriveFree)}</span>
+                </div>
+
+                <div className="space-y-1 pt-1 border-t border-border">
+                  <button
+                    type="button"
+                    disabled={refreshingJellyfin}
+                    onClick={() => {
+                      setOpenFlyout(null);
+                      onRefreshJellyfin('music');
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 rounded-[6px] text-foreground hover:bg-[var(--fluent-layer-1-hover)] cursor-pointer flex items-center justify-between"
+                  >
+                    <span>Refresh Jellyfin Music</span>
+                    <RefreshCw className="h-3 w-3 text-muted-foreground" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={refreshingJellyfin}
+                    onClick={() => {
+                      setOpenFlyout(null);
+                      onRefreshJellyfin('video');
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 rounded-[6px] text-foreground hover:bg-[var(--fluent-layer-1-hover)] cursor-pointer flex items-center justify-between"
+                  >
+                    <span>Refresh Jellyfin Video</span>
+                    <RefreshCw className="h-3 w-3 text-muted-foreground" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={syncingArr}
+                    onClick={() => {
+                      setOpenFlyout(null);
+                      onSyncArr();
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 rounded-[6px] text-foreground hover:bg-[var(--fluent-layer-1-hover)] cursor-pointer flex items-center justify-between"
+                  >
+                    <span>Sync Radarr / Sonarr</span>
+                    <RefreshCw className="h-3 w-3 text-muted-foreground" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={markingControl4}
+                    onClick={() => {
+                      setOpenFlyout(null);
+                      onRebuildControl4();
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 rounded-[6px] text-foreground hover:bg-[var(--fluent-layer-1-hover)] cursor-pointer flex items-center justify-between"
+                  >
+                    <span>Rebuild Control4 DB</span>
+                    <Radio className="h-3 w-3 text-[var(--fluent-accent)]" />
+                  </button>
+                </div>
               </div>
             )}
-          </div>
-
-          {/* Radarr & Sonarr Status + 1-Click Sync Arr */}
-          <button
-            type="button"
-            onClick={onSyncArr}
-            disabled={syncingArr}
-            title="Sync Radarr and Sonarr metadata"
-            className="fluent-btn-secondary h-[32px] px-2.5 inline-flex items-center gap-1.5 text-[12px] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
-          >
-            <span className="inline-flex items-center gap-1" aria-hidden="true">
-              <span
-                className={cn(
-                  'h-2 w-2 rounded-full',
-                  radarrConnected ? 'bg-[var(--fluent-success)]' : 'bg-muted-foreground/50',
-                )}
-              />
-              <span
-                className={cn(
-                  'h-2 w-2 rounded-full',
-                  sonarrConnected ? 'bg-[var(--fluent-success)]' : 'bg-muted-foreground/50',
-                )}
-              />
-            </span>
-            <span>{syncingArr ? 'Syncing Arr…' : 'Sync Arr'}</span>
-          </button>
-
-          {/* Control4 SMB Status + 1-Click Mark Scanned */}
-          <button
-            type="button"
-            onClick={onMarkControl4Scanned}
-            disabled={markingControl4}
-            title={
-              c4Dirty
-                ? 'Click to rebuild Control4 Music DB (MM_Clean_Music.c4p)'
-                : 'Control4 Music DB synced (click to rebuild)'
-            }
-            className={cn(
-              'h-[32px] px-2.5 inline-flex items-center gap-1.5 text-[12px] rounded-[6px] border whitespace-nowrap shrink-0 cursor-pointer transition-colors',
-              c4Dirty
-                ? 'bg-[var(--fluent-warning-surface)] border-[var(--fluent-warning-border)] text-[var(--fluent-warning)] font-medium'
-                : 'fluent-btn-secondary text-muted-foreground hover:text-foreground',
-            )}
-          >
-            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>
-              {markingControl4
-                ? 'Updating…'
-                : c4Dirty
-                  ? `C4: ${c4Pending || 1} pending`
-                  : 'C4 Synced'}
-            </span>
-          </button>
-
-          {/* Compact Drive Headroom Readout (D: and C:) */}
-          <div
-            className="hidden xl:inline-flex items-center gap-2.5 h-[32px] px-2.5 rounded-[6px] border border-border bg-[var(--fluent-layer-1)] text-[11px] text-muted-foreground shrink-0"
-            title="Free headroom on D:\Jellymedia and C:\Temp (/staging)"
-          >
-            <HardDrive className="h-3.5 w-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
-            <span>
-              D:{' '}
-              <strong className="fluent-tabular font-medium text-foreground">
-                {formatCompactGb(dDriveFree)}
-              </strong>
-            </span>
-            <span className="text-border-strong" aria-hidden="true">
-              /
-            </span>
-            <span>
-              C:{' '}
-              <strong className="fluent-tabular font-medium text-foreground">
-                {formatCompactGb(cDriveFree)}
-              </strong>
-            </span>
           </div>
 
           {/* Mica Dark / Light Mode Toggle */}
@@ -282,12 +624,12 @@ export function TopBar({
             onClick={onToggleTheme}
             aria-label={themeMode === 'dark' ? 'Switch to Mica Light mode' : 'Switch to Mica Dark mode'}
             title={themeMode === 'dark' ? 'Switch to Mica Light mode' : 'Switch to Mica Dark mode'}
-            className="fluent-btn-secondary h-[32px] w-[32px] inline-flex items-center justify-center shrink-0 cursor-pointer"
+            className="fluent-btn-secondary h-[28px] w-[28px] inline-flex items-center justify-center shrink-0 cursor-pointer"
           >
             {themeMode === 'dark' ? (
-              <Sun className="h-4 w-4 text-foreground" aria-hidden="true" />
+              <Sun className="h-3.5 w-3.5 text-foreground" aria-hidden="true" />
             ) : (
-              <Moon className="h-4 w-4 text-foreground" aria-hidden="true" />
+              <Moon className="h-3.5 w-3.5 text-foreground" aria-hidden="true" />
             )}
           </button>
         </div>

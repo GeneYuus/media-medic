@@ -208,6 +208,10 @@ def build_ffmpeg_command(
     """
     origin = plan.get("origin") if isinstance(plan.get("origin"), Mapping) else {}
     roku_status = str(plan.get("roku_status") or "")
+    if roku_status == "CORRUPT_FILE":
+        raise ValueError(
+            "Video is flagged CORRUPT_FILE (zero-filled or truncated); remux queueing is disabled."
+        )
     review_required = bool(origin.get("review_required")) or roku_status == "REVIEW_REQUIRED"
     if review_required:
         raise ValueError(

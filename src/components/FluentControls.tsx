@@ -188,10 +188,12 @@ export type SemanticTone = 'success' | 'warning' | 'info' | 'danger' | 'neutral'
 export function FluentStatusBadge({
   tone = 'neutral',
   children,
+  title,
   className,
 }: {
   tone?: SemanticTone;
   children: ReactNode;
+  title?: string;
   className?: string;
 }) {
   const toneStyles: Record<SemanticTone, string> = {
@@ -207,6 +209,7 @@ export function FluentStatusBadge({
   };
   return (
     <span
+      title={title}
       className={cn(
         'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-medium whitespace-nowrap shrink-0',
         toneStyles[tone],

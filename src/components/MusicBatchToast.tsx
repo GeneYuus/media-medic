@@ -1,284 +1,236 @@
 import {AlertCircle, CheckCircle2, RefreshCw, X} from 'lucide-react';
 import {useCallback, useEffect, useRef, useState} from 'react';
+import {
+  fetchBatchDetail,
+  fetchLiveBatchStatus,
+  fetchMusicRollbackBatchDetail,
+  type UnifiedBatchLiveStatus,
+} from '../lib/api';
 
-interface RollbackBatchSummary {
+interface CompletedBatchSummary {
+  key: string;
+  kind: 'music_apply' | 'atomic_batch';
   batch_id: number;
   status: string;
-  total_items?: number;
-  processed_items?: number;
-  succeeded_items?: number;
-  skipped_items?: number;
-  failed_items?: number;
-  progress_pct?: number;
-  jellyfin_refresh_status?: string | null;
-}
-
-interface AtomicLiveStatus {
-  status: 'idle' | 'running' | 'completed' | 'completed_with_errors' | 'failed';
-  batch_id: number | null;
-  phase: string;
   processed: number;
   total: number;
   succeeded: number;
+  skipped: number;
   failed: number;
-  art_optimized: number;
-  progress_pct: number;
-  tracks_per_sec: number;
-  eta_seconds: number | null;
-  current_file: string;
-  error?: string | null;
-}
-
-function formatEta(secs: number | null): string {
-  if (secs === null || secs <= 0) return '';
-  if (secs < 60) return `ETA ${secs}s`;
-  const m = Math.floor(secs / 60);
-  const s = secs % 60;
-  return `ETA ${m}m ${s}s`;
+  jellyfin_refresh_status?: string | null;
+  error_message?: string | null;
 }
 
 export function MusicBatchToast() {
-  const [batch, setBatch] = useState<RollbackBatchSummary | null>(null);
-  const [dismissedId, setDismissedId] = useState<number | null>(null);
-  const [atomicLive, setAtomicLive] = useState<AtomicLiveStatus | null>(null);
-  const [dismissedAtomicId, setDismissedAtomicId] = useState<number | null>(null);
-  const trackedActiveIdRef = useRef<number | null>(null);
-  const sawAtomicRunningRef = useRef(false);
+  const [live, setLive] = useState<UnifiedBatchLiveStatus | null>(null);
+  const [completed, setCompleted] = useState<CompletedBatchSummary | null>(null);
+  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+  const lastActiveRef = useRef<{
+    kind: 'music_apply' | 'atomic_batch';
+    batch_id: number;
+  } | null>(null);
 
-  const pollRollback = useCallback(async () => {
+  const fetchCompletionSummary = useCallback(
+    async (kind: 'music_apply' | 'atomic_batch', batchId: number) => {
+      const key = `${kind}:${batchId}`;
+      try {
+        if (kind === 'music_apply') {
+          const detail = await fetchMusicRollbackBatchDetail(batchId);
+          setCompleted({
+            key,
+            kind,
+            batch_id: batchId,
+            status: detail.status,
+            processed: detail.processed_items ?? detail.total_items,
+            total: detail.total_items,
+            succeeded: detail.succeeded_items,
+            skipped: detail.skipped_items ?? 0,
+            failed: detail.failed_items,
+            jellyfin_refresh_status: detail.jellyfin_refresh_status,
+            error_message: detail.error_message,
+          });
+        } else {
+          const detail = await fetchBatchDetail(batchId);
+          setCompleted({
+            key,
+            kind,
+            batch_id: batchId,
+            status: detail.status,
+            processed: detail.succeeded_items + detail.failed_items,
+            total: detail.total_items,
+            succeeded: detail.succeeded_items,
+            skipped: 0,
+            failed: detail.failed_items,
+            error_message: detail.error_message,
+          });
+        }
+      } catch {
+        // ignore transient errors
+      }
+    },
+    [],
+  );
+
+  const pollLive = useCallback(async () => {
     try {
-      const resp = await fetch('/api/music/rollback?limit=5');
-      if (!resp.ok) return;
-      const raw = (await resp.json()) as
-        | RollbackBatchSummary[]
-        | {batches?: RollbackBatchSummary[]; items?: RollbackBatchSummary[]};
-      const list: RollbackBatchSummary[] = Array.isArray(raw)
-        ? raw
-        : (raw.batches ?? raw.items ?? []);
-      if (list.length === 0) return;
-      const active = list.find(
-        (b) => b.status === 'in_progress' || b.status === 'queued' || b.status === 'running',
-      );
-      if (active) {
-        trackedActiveIdRef.current = active.batch_id;
-        setBatch(active);
+      const data = await fetchLiveBatchStatus();
+      if (data.active && data.kind && data.batch_id !== null) {
+        lastActiveRef.current = {kind: data.kind, batch_id: data.batch_id};
+        setLive(data);
         return;
       }
-      if (trackedActiveIdRef.current !== null) {
-        const finished = list.find((b) => b.batch_id === trackedActiveIdRef.current);
-        if (finished) setBatch(finished);
+
+      setLive(null);
+      if (lastActiveRef.current !== null) {
+        const finished = lastActiveRef.current;
+        lastActiveRef.current = null;
+        await fetchCompletionSummary(finished.kind, finished.batch_id);
       }
     } catch {
       // ignore transient errors
     }
-  }, []);
-
-  const pollAtomic = useCallback(async () => {
-    try {
-      const resp = await fetch('/api/batches/live');
-      if (!resp.ok) return;
-      const data = (await resp.json()) as AtomicLiveStatus;
-      if (data.status === 'running') {
-        sawAtomicRunningRef.current = true;
-        setAtomicLive(data);
-        return;
-      }
-      if (sawAtomicRunningRef.current && data.status !== 'idle') {
-        setAtomicLive(data);
-      }
-    } catch {
-      // ignore transient errors
-    }
-  }, []);
+  }, [fetchCompletionSummary]);
 
   useEffect(() => {
-    void pollRollback();
-    void pollAtomic();
-    const onStarted = () => {
-      setDismissedId(null);
-      void pollRollback();
+    void pollLive();
+    const onBatchEvent = () => {
+      setDismissedKey(null);
+      setCompleted(null);
+      void pollLive();
     };
-    const onAtomic = () => {
-      sawAtomicRunningRef.current = true;
-      setDismissedAtomicId(null);
-      void pollAtomic();
-    };
-    window.addEventListener('mm:music-batch-started', onStarted);
-    window.addEventListener('mm:atomic-batch-state', onAtomic);
+    window.addEventListener('mm:music-batch-started', onBatchEvent);
+    window.addEventListener('mm:atomic-batch-state', onBatchEvent);
     return () => {
-      window.removeEventListener('mm:music-batch-started', onStarted);
-      window.removeEventListener('mm:atomic-batch-state', onAtomic);
+      window.removeEventListener('mm:music-batch-started', onBatchEvent);
+      window.removeEventListener('mm:atomic-batch-state', onBatchEvent);
     };
-  }, [pollRollback, pollAtomic]);
+  }, [pollLive]);
 
-  const isRollbackRunning =
-    batch !== null &&
-    (batch.status === 'in_progress' || batch.status === 'queued' || batch.status === 'running');
-  const isAtomicRunning = atomicLive?.status === 'running';
+  const isRunning = Boolean(live?.active);
 
   useEffect(() => {
     const id = window.setInterval(
       () => {
-        void pollRollback();
-        void pollAtomic();
+        if (!document.hidden) {
+          void pollLive();
+        }
       },
-      isRollbackRunning || isAtomicRunning ? 1000 : 5000,
+      isRunning ? 1000 : 5000,
     );
     return () => window.clearInterval(id);
-  }, [isRollbackRunning, isAtomicRunning, pollRollback, pollAtomic]);
+  }, [isRunning, pollLive]);
 
-  const showRollback = batch !== null && dismissedId !== batch.batch_id;
-  const showAtomic =
-    atomicLive !== null &&
-    atomicLive.status !== 'idle' &&
-    (atomicLive.batch_id === null || dismissedAtomicId !== atomicLive.batch_id);
+  if (live?.active && live.kind && live.batch_id !== null) {
+    const pct = Math.max(0, Math.min(100, live.progress_pct));
+    const title =
+      live.kind === 'atomic_batch'
+        ? `Atomic Batch #${live.batch_id} Running`
+        : `Tag Batch #${live.batch_id} Running`;
 
-  if (!showRollback && !showAtomic) return null;
-
-  const done = batch?.processed_items ?? 0;
-  const total = batch?.total_items ?? 0;
-  const ok = batch?.succeeded_items ?? 0;
-  const skip = batch?.skipped_items ?? 0;
-  const fail = batch?.failed_items ?? 0;
-  const pct =
-    typeof batch?.progress_pct === 'number'
-      ? Math.max(0, Math.min(100, batch.progress_pct))
-      : total > 0
-        ? Math.round((done / total) * 100)
-        : 0;
-
-  return (
-    <>
-      {showAtomic && atomicLive && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="pointer-events-auto fluent-card border border-border-side bg-surface/95 backdrop-blur-md px-3.5 py-3 shadow-lg space-y-2 text-[12px]"
-        >
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              {isAtomicRunning ? (
-                <RefreshCw className="h-3.5 w-3.5 animate-spin text-[var(--fluent-accent)] shrink-0" />
-              ) : atomicLive.status === 'failed' ? (
-                <AlertCircle className="h-3.5 w-3.5 text-danger shrink-0" />
-              ) : (
-                <CheckCircle2 className="h-3.5 w-3.5 text-success shrink-0" />
-              )}
-              <span className="font-medium text-foreground truncate">
-                {isAtomicRunning
-                  ? `Atomic Batch #${atomicLive.batch_id ?? ''} (${atomicLive.phase === 'finalizing' ? 'Finalizing' : 'Writing'})`
-                  : atomicLive.status === 'failed'
-                    ? `Atomic Batch #${atomicLive.batch_id ?? ''} Failed`
-                    : `Atomic Batch #${atomicLive.batch_id ?? ''} Complete`}
-              </span>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                {atomicLive.progress_pct.toFixed(1)}%
-              </span>
-              {!isAtomicRunning && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDismissedAtomicId(atomicLive.batch_id ?? -1);
-                    sawAtomicRunningRef.current = false;
-                  }}
-                  aria-label="Dismiss atomic batch status"
-                  className="text-muted-foreground hover:text-foreground cursor-pointer"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className="pointer-events-auto w-full fluent-toast-card fluent-toast-enter px-3.5 py-3 space-y-2 text-[12px]"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <RefreshCw className="h-3.5 w-3.5 animate-spin text-[var(--fluent-accent)] shrink-0" />
+            <span className="font-medium text-foreground truncate">{title}</span>
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-border">
-            <div
-              className="h-full bg-[var(--fluent-accent)] transition-all duration-300"
-              style={{width: `${Math.max(0, Math.min(100, atomicLive.progress_pct))}%`}}
-            />
-          </div>
-          <div className="font-mono text-[11px] tabular-nums text-muted-foreground">
-            {atomicLive.processed.toLocaleString()}/{atomicLive.total.toLocaleString()} tracks
-            {isAtomicRunning && atomicLive.tracks_per_sec > 0
-              ? ` | ${atomicLive.tracks_per_sec.toFixed(1)} trk/s`
-              : ''}
-            {isAtomicRunning && formatEta(atomicLive.eta_seconds)
-              ? ` | ${formatEta(atomicLive.eta_seconds)}`
-              : ''}
-          </div>
-          <div className="font-mono text-[11px] tabular-nums text-muted-foreground">
-            {atomicLive.succeeded.toLocaleString()} ok | {atomicLive.failed} failed
-            {atomicLive.art_optimized > 0 ? ` | ${atomicLive.art_optimized} art opt` : ''}
-          </div>
-          {atomicLive.current_file && (
-            <div className="font-mono text-[10px] text-muted-foreground truncate" title={atomicLive.current_file}>
-              {atomicLive.current_file}
-            </div>
-          )}
-          {atomicLive.error && (
-            <div className="font-mono text-[11px] text-danger break-words">{atomicLive.error}</div>
-          )}
+          <span className="font-mono text-[11px] tabular-nums text-muted-foreground shrink-0">
+            {pct.toFixed(1)}%
+          </span>
         </div>
-      )}
 
-      {showRollback && batch && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="pointer-events-auto fluent-card border border-border-side bg-surface/95 backdrop-blur-md px-3.5 py-3 shadow-lg space-y-2 text-[12px]"
-        >
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              {isRollbackRunning ? (
-                <RefreshCw className="h-3.5 w-3.5 animate-spin text-[var(--fluent-accent)] shrink-0" />
-              ) : batch.status === 'failed' ? (
-                <AlertCircle className="h-3.5 w-3.5 text-danger shrink-0" />
-              ) : (
-                <CheckCircle2 className="h-3.5 w-3.5 text-success shrink-0" />
-              )}
-              <span className="font-medium text-foreground truncate">
-                {isRollbackRunning
-                  ? `Tag Batch #${batch.batch_id} Running`
-                  : batch.status === 'failed'
-                    ? `Tag Batch #${batch.batch_id} Failed`
-                    : `Tag Batch #${batch.batch_id} Complete`}
-              </span>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              {isRollbackRunning && (
-                <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                  {pct.toFixed(0)}%
-                </span>
-              )}
-              {!isRollbackRunning && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDismissedId(batch.batch_id);
-                    trackedActiveIdRef.current = null;
-                  }}
-                  aria-label="Dismiss batch status"
-                  className="text-muted-foreground hover:text-foreground cursor-pointer"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-          </div>
-          {isRollbackRunning && (
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-border">
-              <div
-                className="h-full bg-[var(--fluent-accent)] transition-all duration-300"
-                style={{width: `${pct}%`}}
-              />
-            </div>
-          )}
-          <div className="font-mono text-[11px] tabular-nums text-muted-foreground">
-            {done}/{total} tracks | {ok} updated, {skip} skipped, {fail} failed
-            {batch.jellyfin_refresh_status ? ` | Jellyfin: ${batch.jellyfin_refresh_status}` : ''}
-          </div>
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-border">
+          <div
+            className="h-full bg-[var(--fluent-accent)] transition-all duration-300"
+            style={{width: `${pct}%`}}
+          />
         </div>
-      )}
-    </>
-  );
+
+        <div className="font-mono text-[11px] tabular-nums text-muted-foreground">
+          {live.processed.toLocaleString()}/{live.total.toLocaleString()} tracks
+        </div>
+
+        {live.current_file && (
+          <div
+            className="font-mono text-[10px] text-muted-foreground truncate"
+            title={live.current_file}
+          >
+            {live.current_file}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (completed && dismissedKey !== completed.key) {
+    const labelBase =
+      completed.kind === 'atomic_batch'
+        ? `Atomic Batch #${completed.batch_id}`
+        : `Tag Batch #${completed.batch_id}`;
+    const isFailed = completed.status === 'failed';
+    const isWarning =
+      completed.status === 'interrupted' ||
+      completed.status === 'completed_with_errors';
+    const heading = isFailed
+      ? `${labelBase} Failed`
+      : completed.status === 'interrupted'
+        ? `${labelBase} Interrupted`
+        : completed.status === 'completed_with_errors'
+          ? `${labelBase} Completed with Errors`
+          : `${labelBase} Complete`;
+
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className="pointer-events-auto w-full fluent-toast-card fluent-toast-enter px-3.5 py-3 space-y-2 text-[12px]"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            {isFailed ? (
+              <AlertCircle className="h-3.5 w-3.5 text-danger shrink-0" />
+            ) : isWarning ? (
+              <AlertCircle className="h-3.5 w-3.5 text-warning shrink-0" />
+            ) : (
+              <CheckCircle2 className="h-3.5 w-3.5 text-success shrink-0" />
+            )}
+            <span className="font-medium text-foreground truncate">{heading}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setDismissedKey(completed.key);
+              setCompleted(null);
+            }}
+            aria-label="Dismiss batch status"
+            className="text-muted-foreground hover:text-foreground cursor-pointer shrink-0"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        <div className="font-mono text-[11px] tabular-nums text-muted-foreground">
+          {completed.processed.toLocaleString()}/{completed.total.toLocaleString()} tracks |{' '}
+          {completed.succeeded.toLocaleString()} updated
+          {completed.skipped > 0 ? `, ${completed.skipped} skipped` : ''}
+          {completed.failed > 0 ? `, ${completed.failed} failed` : ''}
+          {completed.jellyfin_refresh_status
+            ? ` | Jellyfin: ${completed.jellyfin_refresh_status}`
+            : ''}
+        </div>
+
+        {completed.error_message && (
+          <div className="font-mono text-[11px] text-warning break-words">
+            {completed.error_message}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return null;
 }

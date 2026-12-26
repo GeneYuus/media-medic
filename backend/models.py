@@ -279,6 +279,7 @@ BatchStatus = Literal[
     "running",
     "completed",
     "completed_with_errors",
+    "interrupted",
     "failed",
     "rolled_back",
 ]
@@ -402,8 +403,9 @@ class JellyfinSyncResponse(BaseModel):
     ok: bool
     status_code: int
     target: str
-    scope: Literal["music", "movies", "tv"] = "music"
+    scope: Literal["music", "movies", "tv", "video", "all"] = "music"
     library_id: Optional[str] = None
+    already_running: bool = False
     message: str
     triggered_at: str
 
@@ -681,6 +683,7 @@ MusicRollbackBatchStatus = Literal[
     "running",
     "completed",
     "completed_with_errors",
+    "interrupted",
     "failed",
     "rolled_back",
 ]
@@ -761,6 +764,7 @@ class MusicRollbackBatchRecord(BaseModel):
     jellyfin_refresh_status: Optional[str] = None
     finding_ids: list[int] = Field(default_factory=list)
     proposal_ids: list[int] = Field(default_factory=list)
+    resumed_from_batch_id: Optional[int] = None
     error_message: Optional[str] = None
     items: list[MusicRollbackItemRecord] = Field(default_factory=list)
 
@@ -788,6 +792,7 @@ RokuStatusLiteral = Literal[
     "REMUX_AUDIO_ONLY",
     "VIDEO_TRANSCODE_NEEDED",
     "REVIEW_REQUIRED",
+    "CORRUPT_FILE",
 ]
 
 VideoLibraryLiteral = Literal["movie", "tv"]
@@ -854,6 +859,7 @@ class VideoFileRecord(BaseModel):
     is_foreign_film: bool = False
     review_required: bool = False
     roku_status: str = "REVIEW_REQUIRED"
+    corrupt_zero_offset: Optional[int] = None
     last_probed_at: Optional[str] = None
     probe_error: Optional[str] = None
     streams: list[VideoStreamRecord] = Field(default_factory=list)
@@ -875,6 +881,17 @@ class VideoScanResponse(BaseModel):
     errors: int = 0
     foreign_count: int = 0
     status_counts: dict[str, int] = Field(default_factory=dict)
+
+
+class VideoReprobeRequest(BaseModel):
+    video_file_ids: list[int] = Field(..., min_length=1, max_length=250)
+
+
+class VideoReprobeResponse(BaseModel):
+    reprobed: int = 0
+    failed: int = 0
+    items: list[VideoFileRecord] = Field(default_factory=list)
+    errors: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class VideoLibraryCounts(BaseModel):
@@ -1011,6 +1028,8 @@ class VideoJobRecord(BaseModel):
     started_at: Optional[str] = None
     completed_at: Optional[str] = None
     rolled_back_at: Optional[str] = None
+    double_verified: bool = False
+    verification_summary: Optional[str] = None
     can_cancel: bool = False
     can_rollback: bool = False
     can_delete_backup: bool = False

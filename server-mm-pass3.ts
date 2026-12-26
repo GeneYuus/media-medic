@@ -6,7 +6,12 @@ import type {MmPass1State} from './server-mm-pass1';
 import type {Pass2StoreHandle} from './server-pass2';
 import type {PreviewMountStatus} from './server-pass3';
 
-type JellyfinScope = 'music' | 'movies' | 'tv';
+type JellyfinScope = 'music' | 'movies' | 'tv' | 'video' | 'all';
+
+const JELLYFIN_AUTH_ERROR_MSG =
+  'Jellyfin rejected the API key (HTTP 401) — verify JELLYFIN_API_KEY in .env.';
+const JELLYFIN_UNAVAILABLE_ERROR_MSG =
+  'Jellyfin is busy or unreachable (HTTP 503) — confirm the Jellyfin container is running.';
 
 interface MusicRollbackItemRecord {
   id: number;
@@ -227,6 +232,7 @@ async function triggerJellyfinRefreshScope(scope: JellyfinScope): Promise<{
   target: string;
   scope: JellyfinScope;
   library_id: string | null;
+  already_running: boolean;
   message: string;
   triggered_at: string;
 }> {
@@ -243,19 +249,59 @@ async function triggerJellyfinRefreshScope(scope: JellyfinScope): Promise<{
   const headers = buildJellyfinHeaders(apiKey);
   const triggeredAt = new Date().toISOString();
 
+  const poll = await pollJellyfinScanTask();
+  if (poll.error && (poll.error.includes('401') || poll.error.includes('403'))) {
+    throw Object.assign(new Error(JELLYFIN_AUTH_ERROR_MSG), {statusCode: 401});
+  }
+  if (poll.state === 'Unreachable') {
+    throw Object.assign(new Error(JELLYFIN_UNAVAILABLE_ERROR_MSG), {statusCode: 503});
+  }
+  if (poll.reachable && poll.state.toLowerCase() === 'running') {
+    const runningMsg =
+      typeof poll.progressPct === 'number'
+        ? `Jellyfin scan already running (${poll.progressPct.toFixed(0)}%)`
+        : 'Jellyfin scan already running';
+    return {
+      ok: true,
+      status_code: 200,
+      target: `${scope}_library`,
+      scope,
+      library_id: null,
+      already_running: true,
+      message: runningMsg,
+      triggered_at: triggeredAt,
+    };
+  }
+
+  const mapHttpError = (status: number) => {
+    if (status === 401 || status === 403) {
+      return Object.assign(new Error(JELLYFIN_AUTH_ERROR_MSG), {statusCode: 401});
+    }
+    if (status === 503) {
+      return Object.assign(new Error(JELLYFIN_UNAVAILABLE_ERROR_MSG), {statusCode: 503});
+    }
+    return Object.assign(new Error(`Jellyfin refresh returned HTTP ${status}.`), {statusCode: 502});
+  };
+
   const envLibId =
     scope === 'music'
       ? (process.env.JELLYFIN_MUSIC_LIB_ID || DEFAULT_JELLYFIN_MUSIC_LIB_ID).trim()
       : scope === 'movies'
         ? (process.env.JELLYFIN_MOVIES_LIB_ID || '').trim()
-        : (process.env.JELLYFIN_TV_LIB_ID || '').trim();
+        : scope === 'tv'
+          ? (process.env.JELLYFIN_TV_LIB_ID || '').trim()
+          : '';
 
   let targetLibId: string | null = envLibId || null;
-  let targetLibName = scope.charAt(0).toUpperCase() + scope.slice(1);
+  let targetLibName =
+    scope === 'video' ? 'Movies & TV' : scope.charAt(0).toUpperCase() + scope.slice(1);
 
-  if (!targetLibId) {
-    try {
+  try {
+    if (scope !== 'video' && scope !== 'all' && !targetLibId) {
       const vfRes = await fetch(`${baseUrl}/Library/VirtualFolders`, {headers});
+      if (vfRes.status === 401 || vfRes.status === 403 || vfRes.status === 503) {
+        throw mapHttpError(vfRes.status);
+      }
       if (vfRes.ok) {
         const folders = (await vfRes.json()) as Array<Record<string, unknown>>;
         if (Array.isArray(folders)) {
@@ -275,44 +321,52 @@ async function triggerJellyfinRefreshScope(scope: JellyfinScope): Promise<{
           }
         }
       }
-    } catch {
-      targetLibId = scope === 'music' ? DEFAULT_JELLYFIN_MUSIC_LIB_ID : null;
     }
-  }
 
-  if (targetLibId) {
-    const refreshUrl =
-      `${baseUrl}/Items/${encodeURIComponent(targetLibId)}/Refresh` +
-      `?Recursive=true&MetadataRefreshMode=FullRefresh&ImageRefreshMode=Default` +
-      `&ReplaceAllMetadata=true&ReplaceAllImages=false`;
-    const refreshRes = await fetch(refreshUrl, {method: 'POST', headers});
-    if (refreshRes.status === 200 || refreshRes.status === 204) {
+    if (scope !== 'video' && scope !== 'all' && targetLibId) {
+      const refreshUrl =
+        `${baseUrl}/Items/${encodeURIComponent(targetLibId)}/Refresh` +
+        `?Recursive=true&MetadataRefreshMode=FullRefresh&ImageRefreshMode=Default` +
+        `&ReplaceAllMetadata=true&ReplaceAllImages=false`;
+      const refreshRes = await fetch(refreshUrl, {method: 'POST', headers});
+      if (refreshRes.status === 401 || refreshRes.status === 403 || refreshRes.status === 503) {
+        throw mapHttpError(refreshRes.status);
+      }
+      if (refreshRes.status === 200 || refreshRes.status === 204) {
+        return {
+          ok: true,
+          status_code: refreshRes.status,
+          target: `${scope}_library`,
+          scope,
+          library_id: targetLibId,
+          already_running: false,
+          message: `Refresh triggered (${targetLibName})`,
+          triggered_at: triggeredAt,
+        };
+      }
+    }
+
+    const fullRes = await fetch(`${baseUrl}/Library/Refresh`, {method: 'POST', headers});
+    if (fullRes.status === 200 || fullRes.status === 204) {
       return {
         ok: true,
-        status_code: refreshRes.status,
-        target: `${scope}_library`,
+        status_code: fullRes.status,
+        target: 'full_library',
         scope,
-        library_id: targetLibId,
-        message: `Triggered Jellyfin '${targetLibName}' FullRefresh (HTTP ${refreshRes.status}).`,
+        library_id: null,
+        already_running: false,
+        message: 'Refresh triggered',
         triggered_at: triggeredAt,
       };
     }
-  }
 
-  const fullRes = await fetch(`${baseUrl}/Library/Refresh`, {method: 'POST', headers});
-  if (fullRes.status === 200 || fullRes.status === 204) {
-    return {
-      ok: true,
-      status_code: fullRes.status,
-      target: 'full_library',
-      scope,
-      library_id: null,
-      message: `Triggered full Jellyfin library refresh (HTTP ${fullRes.status}).`,
-      triggered_at: triggeredAt,
-    };
+    throw mapHttpError(fullRes.status);
+  } catch (err) {
+    if ((err as {statusCode?: number})?.statusCode) {
+      throw err;
+    }
+    throw Object.assign(new Error(JELLYFIN_UNAVAILABLE_ERROR_MSG), {statusCode: 503});
   }
-
-  throw Object.assign(new Error(`Jellyfin refresh returned HTTP ${fullRes.status}`), {statusCode: 502});
 }
 
 export function registerMmPass3Routes(
@@ -815,20 +869,30 @@ export function registerMmPass3Routes(
     });
   });
 
-  // POST /api/sync/jellyfin/refresh?scope=music|movies|tv
+  // POST /api/sync/jellyfin/refresh?scope=music|movies|tv|video|all
   app.post('/api/sync/jellyfin/refresh', async (req: Request, res: Response) => {
     const rawScope = String(req.query.scope || 'music').toLowerCase();
-    if (rawScope !== 'music' && rawScope !== 'movies' && rawScope !== 'tv') {
-      res.status(400).json({detail: "scope must be one of 'music', 'movies', or 'tv'"});
+    if (
+      rawScope !== 'music' &&
+      rawScope !== 'movies' &&
+      rawScope !== 'tv' &&
+      rawScope !== 'video' &&
+      rawScope !== 'all'
+    ) {
+      res.status(400).json({detail: "scope must be one of 'music', 'movies', 'tv', 'video', or 'all'"});
       return;
     }
     try {
       const result = await triggerJellyfinRefreshScope(rawScope);
-      jellyfinLastRefreshAt = result.triggered_at;
+      if (!result.already_running) {
+        jellyfinLastRefreshAt = result.triggered_at;
+      }
       res.json(result);
     } catch (err) {
-      const status = (err as {statusCode?: number})?.statusCode || 502;
-      res.status(status).json({detail: err instanceof Error ? err.message : 'Unable to reach Jellyfin server'});
+      const status = (err as {statusCode?: number})?.statusCode || 503;
+      res.status(status).json({
+        detail: err instanceof Error ? err.message : JELLYFIN_UNAVAILABLE_ERROR_MSG,
+      });
     }
   });
 
@@ -836,11 +900,15 @@ export function registerMmPass3Routes(
   app.post('/api/sync/jellyfin', async (_req: Request, res: Response) => {
     try {
       const result = await triggerJellyfinRefreshScope('music');
-      jellyfinLastRefreshAt = result.triggered_at;
+      if (!result.already_running) {
+        jellyfinLastRefreshAt = result.triggered_at;
+      }
       res.json(result);
     } catch (err) {
-      const status = (err as {statusCode?: number})?.statusCode || 502;
-      res.status(status).json({detail: err instanceof Error ? err.message : 'Unable to reach Jellyfin server'});
+      const status = (err as {statusCode?: number})?.statusCode || 503;
+      res.status(status).json({
+        detail: err instanceof Error ? err.message : JELLYFIN_UNAVAILABLE_ERROR_MSG,
+      });
     }
   });
 
@@ -858,5 +926,108 @@ export function registerMmPass3Routes(
       control4_smb_path: CONTROL4_SMB_PATH,
       message: 'Control4 SMB dirty-state cleared. Composer Pro Media scan acknowledged.',
     });
+  });
+
+  const c4LastBuildPath = process.env.C4_LAST_BUILD_JSON || '/data/c4_last_build.json';
+  const c4SrcPath = process.env.C4_SOURCE_C4P || '/control4/Sincavage_Greenville.c4p';
+  const c4OutPath = process.env.C4_OUTPUT_C4P || '/control4/MM_Clean_Music.c4p';
+  const c4DbPath = process.env.MEDIA_MEDIC_DB || '/data/media_medic.db';
+
+  let c4RebuildState: Record<string, unknown> = {
+    status: 'idle',
+    stage: 'idle',
+    progress_pct: 0,
+    message: 'Idle',
+    albums: null,
+    songs: null,
+    art_kept: null,
+    covers: null,
+    dups: null,
+    size_mb: null,
+    output_path: c4OutPath,
+    started_at: null,
+    completed_at: null,
+    error: null,
+  };
+
+  try {
+    if (fs.existsSync(c4LastBuildPath)) {
+      const persisted = JSON.parse(fs.readFileSync(c4LastBuildPath, 'utf-8')) as Record<
+        string,
+        unknown
+      >;
+      if (persisted && typeof persisted === 'object') {
+        c4RebuildState = {...c4RebuildState, ...persisted};
+      }
+    }
+  } catch {
+    // ignore invalid persisted build file in preview
+  }
+
+  // GET /api/sync/control4/rebuild/status
+  app.get('/api/sync/control4/rebuild/status', (_req: Request, res: Response) => {
+    res.json(c4RebuildState);
+  });
+
+  // POST /api/sync/control4/rebuild
+  app.post('/api/sync/control4/rebuild', (_req: Request, res: Response) => {
+    const now = new Date().toISOString();
+    if (!fs.existsSync(c4SrcPath)) {
+      const detail = `Source Control4 project not found: ${c4SrcPath}`;
+      c4RebuildState = {
+        ...c4RebuildState,
+        status: 'failed',
+        stage: 'failed',
+        progress_pct: 0,
+        message: detail,
+        error: detail,
+        completed_at: now,
+      };
+      res.status(400).json({detail});
+      return;
+    }
+    const outDir = path.dirname(c4OutPath);
+    if (!fs.existsSync(outDir)) {
+      const detail = `Control4 output directory is not mounted or missing: ${outDir}`;
+      c4RebuildState = {
+        ...c4RebuildState,
+        status: 'failed',
+        stage: 'failed',
+        progress_pct: 0,
+        message: detail,
+        error: detail,
+        completed_at: now,
+      };
+      res.status(503).json({detail});
+      return;
+    }
+    if (!fs.existsSync(c4DbPath)) {
+      const detail = `Media Medic database not found: ${c4DbPath}`;
+      c4RebuildState = {
+        ...c4RebuildState,
+        status: 'failed',
+        stage: 'failed',
+        progress_pct: 0,
+        message: detail,
+        error: detail,
+        completed_at: now,
+      };
+      res.status(400).json({detail});
+      return;
+    }
+    control4DirtyCount = 0;
+    control4LastAckAt = now;
+    c4RebuildState = {
+      ...c4RebuildState,
+      status: 'completed',
+      stage: 'completed',
+      progress_pct: 100,
+      message: `Built ${path.basename(c4OutPath)}`,
+      output_path: c4OutPath,
+      started_at: now,
+      completed_at: now,
+      error: null,
+    };
+    res.json(c4RebuildState);
   });
 }

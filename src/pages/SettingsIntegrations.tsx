@@ -8,9 +8,11 @@ import {
   Sliders,
   Webhook,
 } from 'lucide-react';
-import {useState} from 'react';
+import {useCallback, useEffect, useState} from 'react';
 import {
+  fetchC4RebuildStatus,
   patchRuntimeSettings,
+  type C4RebuildStatus,
   type RuntimeSettingsRecord,
   type SyncStatusResponse,
   type SystemInfoResponse,
@@ -39,6 +41,18 @@ function integrationTone(status?: string): 'success' | 'danger' | 'neutral' {
   return 'neutral';
 }
 
+function formatBuildTimestamp(iso?: string | null): string {
+  if (!iso) return 'Never';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  return dt.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 export function SettingsIntegrations({
   systemInfo,
   syncStatus,
@@ -52,6 +66,34 @@ export function SettingsIntegrations({
 }: SettingsIntegrationsProps) {
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [c4Build, setC4Build] = useState<C4RebuildStatus | null>(null);
+  const [c4Loading, setC4Loading] = useState(true);
+
+  const loadC4BuildStatus = useCallback(async () => {
+    try {
+      const next = await fetchC4RebuildStatus();
+      setC4Build(next);
+    } catch {
+      // keep previous summary if transient error occurs
+    } finally {
+      setC4Loading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadC4BuildStatus();
+    const onRefreshBuild = () => {
+      void loadC4BuildStatus();
+    };
+    window.addEventListener('mm:c4-rebuild-started', onRefreshBuild);
+    window.addEventListener('mm:c4-rebuild-finished', onRefreshBuild);
+    window.addEventListener('mm:c4-rebuild-updated', onRefreshBuild);
+    return () => {
+      window.removeEventListener('mm:c4-rebuild-started', onRefreshBuild);
+      window.removeEventListener('mm:c4-rebuild-finished', onRefreshBuild);
+      window.removeEventListener('mm:c4-rebuild-updated', onRefreshBuild);
+    };
+  }, [loadC4BuildStatus]);
 
   const updateSetting = async (
     key: keyof RuntimeSettingsRecord,
@@ -97,7 +139,10 @@ export function SettingsIntegrations({
 
         <button
           type="button"
-          onClick={onRefreshSystemInfo}
+          onClick={() => {
+            onRefreshSystemInfo();
+            void loadC4BuildStatus();
+          }}
           className="fluent-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
         >
           <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -223,6 +268,14 @@ export function SettingsIntegrations({
               {jellyfin?.music_library_id || 'Configured via JELLYFIN_MUSIC_LIB_ID'}
             </code>
           </div>
+          {syncStatus?.jellyfin_error && (
+            <p
+              role="alert"
+              className="text-[12px] text-[var(--fluent-danger)] leading-snug"
+            >
+              {syncStatus.jellyfin_error}
+            </p>
+          )}
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <button
               type="button"
@@ -245,28 +298,89 @@ export function SettingsIntegrations({
       {/* Control4 SMB Expander */}
       <FluentExpander
         title="Control4 SMB Music Share"
-        subtitle="ID3v2.3 compatibility & manual SMB rescan reminder"
+        subtitle="Native MM_Clean_Music.c4p database builder & sync lifecycle"
         icon={Radio}
-        defaultOpen={false}
+        defaultOpen={Boolean(syncStatus?.control4_dirty) || c4Build?.status === 'failed'}
         badge={
-          <FluentStatusBadge tone={syncStatus?.control4_dirty ? 'warning' : 'success'}>
-            {syncStatus?.control4_dirty
-              ? `${syncStatus.control4_dirty_count || 1} pending`
-              : 'Synced'}
+          <FluentStatusBadge
+            tone={
+              c4Build?.status === 'failed'
+                ? 'danger'
+                : syncStatus?.control4_dirty
+                  ? 'warning'
+                  : 'success'
+            }
+          >
+            {c4Build?.status === 'running'
+              ? 'Rebuilding'
+              : c4Build?.status === 'failed'
+                ? 'Failed'
+                : syncStatus?.control4_dirty
+                  ? `${syncStatus.control4_dirty_count || 1} pending`
+                  : 'Synced'}
           </FluentStatusBadge>
         }
       >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-[12px] text-muted-foreground max-w-[54ch]">
-            Rebuilds MM_Clean_Music.c4p from Sincavage_Greenville.c4p + Media Medic tags and clears the pending counter automatically.
-          </p>
-          <button
-            type="button"
-            onClick={onMarkControl4Scanned}
-            className="fluent-btn-secondary h-[32px] px-3 text-[12px] font-medium cursor-pointer"
-          >
-            Rebuild Control4 Music DB
-          </button>
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-[12px] text-muted-foreground max-w-[56ch]">
+              Rebuilds <code className="font-mono text-foreground">MM_Clean_Music.c4p</code> from{' '}
+              <code className="font-mono text-foreground">Sincavage_Greenville.c4p</code> + Media
+              Medic tags and clears the pending sync indicator automatically.
+            </p>
+            <button
+              type="button"
+              disabled={c4Build?.status === 'running'}
+              onClick={onMarkControl4Scanned}
+              className="fluent-btn-primary h-[32px] px-3.5 text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+            >
+              {c4Build?.status === 'running'
+                ? `Rebuilding (${Math.round(c4Build.progress_pct ?? 0)}%)`
+                : 'Rebuild Control4 Music DB'}
+            </button>
+          </div>
+
+          {/* Concise tabular-nums last build summary row */}
+          <div className="border-t border-border pt-2.5 flex flex-wrap items-center justify-between gap-x-6 gap-y-1.5 text-[12px]">
+            {c4Loading ? (
+              <span className="text-muted-foreground">Loading last build metadata…</span>
+            ) : !c4Build || (c4Build.status === 'idle' && !c4Build.completed_at) ? (
+              <span className="text-muted-foreground">
+                No Control4 Music DB build recorded yet.
+              </span>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
+                  <span>
+                    Last rebuilt{' '}
+                    <span className="font-mono fluent-tabular text-foreground">
+                      {formatBuildTimestamp(c4Build.completed_at)}
+                    </span>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono fluent-tabular text-foreground">
+                    {c4Build.albums ?? '—'} albums / {c4Build.songs ?? '—'} songs /{' '}
+                    {c4Build.art_kept ?? c4Build.covers ?? '—'} art kept / {c4Build.dups ?? '—'}{' '}
+                    dups
+                  </span>
+                </div>
+                <div className="font-mono fluent-tabular text-foreground shrink-0">
+                  {c4Build.size_mb !== null && c4Build.size_mb !== undefined
+                    ? `${c4Build.size_mb.toFixed(2)} MB`
+                    : '— MB'}
+                </div>
+              </>
+            )}
+          </div>
+
+          {c4Build?.status === 'failed' && (c4Build.error || c4Build.message) && (
+            <p
+              role="alert"
+              className="text-[12px] text-[var(--fluent-danger)] leading-snug break-words"
+            >
+              {c4Build.error || c4Build.message}
+            </p>
+          )}
         </div>
       </FluentExpander>
 

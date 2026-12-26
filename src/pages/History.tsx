@@ -51,6 +51,8 @@ function statusMeta(status: BatchStatus): {label: string; toneClass: string} {
       return {label: 'Completed', toneClass: 'text-success'};
     case 'completed_with_errors':
       return {label: 'Completed with errors', toneClass: 'text-warning'};
+    case 'interrupted':
+      return {label: 'Interrupted', toneClass: 'text-warning'};
     case 'rolled_back':
       return {label: 'Rolled back', toneClass: 'text-muted-foreground'};
     case 'failed':
@@ -523,10 +525,15 @@ function BatchTableRowGroup({
             ? `${batch.artwork_optimized_count} · ${formatBytesSaved(batch.artwork_bytes_saved)}`
             : '—'}
         </td>
-        <td className="py-3 px-3 whitespace-nowrap">
-          <span className={cn('text-[12px] font-medium', statusTone)}>
+        <td className="py-3 px-3">
+          <div className={cn('text-[12px] font-medium whitespace-nowrap', statusTone)}>
             {statusLabel}
-          </span>
+          </div>
+          {batch.error_message && (
+            <div className="text-[11px] text-muted-foreground max-w-[260px] truncate" title={batch.error_message}>
+              {batch.error_message}
+            </div>
+          )}
         </td>
         <td className="py-3 pl-3 pr-4 text-right whitespace-nowrap">
           {canRollback ? (

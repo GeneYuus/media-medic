@@ -1,6 +1,7 @@
 import {ChevronDown, ChevronRight, Play, RefreshCw, X} from 'lucide-react';
 import {AnimatePresence, motion} from 'motion/react';
 import {useCallback, useEffect, useState} from 'react';
+import {FluentToggleSwitch} from '../components/FluentControls';
 import {
   applyMusicFindings,
   executeBatch,
@@ -9,7 +10,6 @@ import {
   type ExecutionPreflightResponse,
 } from '../lib/api';
 import {disclosureFadeVariants, fadeVariants} from '../lib/motion';
-import {createSpecularHandlers} from '../lib/specular-fx';
 import {
   clearStagedAnomalies,
   getStagedAnomalies,
@@ -76,31 +76,14 @@ function MonochromeSwitchRow({
         </p>
       </div>
 
-      <button
-        id={id}
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        disabled={disabled}
-        onClick={() => onChange(!checked)}
-        className={cn(
-          'relative mt-0.5 inline-flex h-6 w-11 shrink-0 items-center border transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed',
-          checked
-            ? 'border-accent bg-accent'
-            : 'border-border-strong bg-background',
-        )}
-      >
-        <span className="sr-only">{label}</span>
-        <span
-          aria-hidden="true"
-          className={cn(
-            'inline-block h-4 w-4 transition-transform',
-            checked
-              ? 'translate-x-5.5 bg-accent-foreground'
-              : 'translate-x-1 bg-foreground',
-          )}
+      <div className="pt-0.5 shrink-0">
+        <FluentToggleSwitch
+          id={id}
+          checked={checked}
+          disabled={disabled}
+          onChange={onChange}
         />
-      </button>
+      </div>
     </div>
   );
 }
@@ -110,8 +93,6 @@ export function ExecuteBatch({
   onNavigateHistory,
   onBatchComplete,
 }: ExecuteBatchProps) {
-  const specular = createSpecularHandlers<HTMLDivElement>();
-
   const [preflight, setPreflight] = useState<ExecutionPreflightResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -227,7 +208,7 @@ export function ExecuteBatch({
               id: `atomic-${batch.id}`,
               status: batch.status === 'failed' ? 'failed' : 'completed',
               title: `Atomic Batch #${batch.id} ${batch.status === 'failed' ? 'Failed' : 'Complete'}`,
-              detail: `${batch.processed_tracks ?? trackTotal} track(s) processed | status: ${batch.status}`,
+              detail: `${batch.succeeded_items}/${batch.total_items || trackTotal} track(s) processed | status: ${batch.status}`,
             },
           }),
         );
@@ -270,7 +251,7 @@ export function ExecuteBatch({
           type="button"
           onClick={() => void loadPreflight()}
           disabled={loading || executing}
-          className="inline-flex items-center gap-2 border border-border bg-background px-3.5 py-2 text-[12px] font-medium text-foreground hover:border-border-strong transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+          className="fluent-btn-secondary h-[34px] px-3.5 text-[12px] font-medium inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
         >
           <RefreshCw
             className={cn('h-3.5 w-3.5', loading && 'animate-spin')}
@@ -283,13 +264,13 @@ export function ExecuteBatch({
       {errorMessage && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 border border-danger-border bg-danger-surface px-4 py-3 text-[13px] text-danger"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-danger-border bg-danger-surface px-4 py-3 text-[13px] text-danger"
         >
           <span>{errorMessage}</span>
           <button
             type="button"
             onClick={() => setErrorMessage(null)}
-            className="border border-danger-border px-3 py-1 text-[12px] font-medium hover:bg-background cursor-pointer"
+            className="rounded-[6px] border border-danger-border px-3 py-1 text-[12px] font-medium hover:bg-background cursor-pointer"
           >
             Dismiss
           </button>
@@ -300,7 +281,7 @@ export function ExecuteBatch({
       {!loading && preflight && !preflight.any_mount_writable && (
         <div
           role="status"
-          className="border border-warning-border bg-warning-surface px-5 py-4 space-y-1.5"
+          className="rounded-[8px] border border-warning-border bg-warning-surface px-5 py-4 space-y-1.5"
         >
           <p className="text-[13px] font-medium text-warning">
             Music mounts are currently read-only (:ro)
@@ -382,7 +363,7 @@ export function ExecuteBatch({
                 clearStagedAnomalies();
                 setStagedAnomalies([]);
               }}
-              className="text-[12px] text-muted-foreground hover:text-foreground border border-border px-2.5 py-1 cursor-pointer"
+              className="fluent-btn-secondary h-[30px] px-2.5 text-[12px] font-medium whitespace-nowrap cursor-pointer"
             >
               Clear Queue
             </button>
@@ -412,7 +393,7 @@ export function ExecuteBatch({
 
       {/* 12-Column Settings & Pre-Flight Sheet */}
       {!loading && readyCount === 0 && !lastBatch ? (
-        <div className="archival-card bg-surface px-6 py-10 text-center space-y-4">
+        <div className="fluent-card px-6 py-10 text-center space-y-4">
           <div className="space-y-1.5">
             <h2 className="text-[16px] font-medium text-foreground">
               No approved proposals queued for execution
@@ -421,18 +402,18 @@ export function ExecuteBatch({
               Approve or edit normalization proposals in the Triage Queue first. Once reviewed, they appear here for pre-flight verification and atomic execution.
             </p>
           </div>
-          <div className="flex items-center justify-center gap-3 pt-1">
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
             <button
               type="button"
               onClick={onNavigateTriage}
-              className="border border-accent bg-accent px-4 py-2 text-[13px] font-medium text-accent-foreground hover:opacity-90 transition-opacity cursor-pointer"
+              className="fluent-btn-primary h-[34px] px-4 text-[13px] whitespace-nowrap cursor-pointer"
             >
               Open Triage Queue
             </button>
             <button
               type="button"
               onClick={onNavigateHistory}
-              className="border border-border bg-background px-4 py-2 text-[13px] font-medium text-foreground hover:border-border-strong transition-colors cursor-pointer"
+              className="fluent-btn-secondary h-[34px] px-4 text-[13px] font-medium whitespace-nowrap cursor-pointer"
             >
               View Execution History
             </button>
@@ -477,12 +458,9 @@ export function ExecuteBatch({
             </div>
           </div>
 
-          {/* Right 8 columns: Monochrome Controls & Queued Proposal Breakdown */}
+          {/* Right 8 columns: Fluent Controls & Queued Proposal Breakdown */}
           <div className="lg:col-span-8 space-y-6">
-            <div
-              {...specular}
-              className="archival-specular archival-card bg-surface px-5 py-1.5"
-            >
+            <div className="fluent-card px-5 py-1.5">
               <MonochromeSwitchRow
                 id="toggle-optimize-artwork"
                 label="Control4 Cover Art Optimization"
@@ -520,12 +498,15 @@ export function ExecuteBatch({
 
             {/* Queued Proposals List (Collapsible) */}
             {preflight && preflight.proposals.length > 0 && (
-              <div className="border border-border bg-background">
+              <div className="fluent-card overflow-hidden">
                 <button
                   type="button"
                   onClick={() => setProposalsExpanded((v) => !v)}
                   aria-expanded={proposalsExpanded}
-                  className="w-full flex items-center justify-between gap-4 border-b border-border bg-surface px-5 py-3 text-left cursor-pointer hover:bg-background/60 transition-colors"
+                  className={cn(
+                    'w-full flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-left cursor-pointer hover:bg-[var(--fluent-layer-1-hover)] transition-colors',
+                    proposalsExpanded && 'border-b border-border',
+                  )}
                 >
                   <span className="inline-flex items-center gap-2 text-[13px] font-medium text-foreground">
                     {proposalsExpanded ? (
@@ -537,43 +518,43 @@ export function ExecuteBatch({
                   </span>
                   <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
                     {preflight.proposals.length} proposal
-                    {preflight.proposals.length === 1 ? '' : 's'} | {preflight.total_tracks} track
+                    {preflight.proposals.length === 1 ? '' : 's'} · {preflight.total_tracks} track
                     {preflight.total_tracks === 1 ? '' : 's'} ({proposalsExpanded ? 'Hide' : 'Show'})
                   </span>
                 </button>
 
                 {proposalsExpanded && (
-                <ul className="divide-y divide-border max-h-72 overflow-y-auto">
-                  {preflight.proposals.map((prop) => (
-                    <li
-                      key={prop.id}
-                      className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-[13px]"
-                    >
-                      <div className="min-w-0 space-y-0.5">
-                        <p className="text-foreground truncate">{prop.summary}</p>
-                        <p className="text-[12px] text-muted-foreground">
-                          {prop.kind === 'artist_normalization'
-                            ? 'Artist normalization'
-                            : 'Album consolidation'}
-                          <span aria-hidden="true"> · </span>
-                          <span className="capitalize">{prop.status}</span>
-                        </p>
-                      </div>
-                      <div className="font-mono text-[12px] tabular-nums text-muted-foreground whitespace-nowrap shrink-0">
-                        {prop.track_count} track{prop.track_count === 1 ? '' : 's'}
-                        {relocateFiles && prop.move_count > 0
-                          ? ` · ${prop.move_count} move${prop.move_count === 1 ? '' : 's'}`
-                          : ''}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
+                  <ul className="divide-y divide-border max-h-72 overflow-y-auto overscroll-contain">
+                    {preflight.proposals.map((prop) => (
+                      <li
+                        key={prop.id}
+                        className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-[13px]"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <p className="text-foreground truncate">{prop.summary}</p>
+                          <p className="text-[12px] text-muted-foreground">
+                            {prop.kind === 'artist_normalization'
+                              ? 'Artist normalization'
+                              : 'Album consolidation'}
+                            <span aria-hidden="true"> · </span>
+                            <span className="capitalize">{prop.status}</span>
+                          </p>
+                        </div>
+                        <div className="font-mono text-[12px] tabular-nums text-muted-foreground whitespace-nowrap shrink-0">
+                          {prop.track_count} track{prop.track_count === 1 ? '' : 's'}
+                          {relocateFiles && prop.move_count > 0
+                            ? ` · ${prop.move_count} move${prop.move_count === 1 ? '' : 's'}`
+                            : ''}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
                 )}
               </div>
             )}
 
             {/* Primary Execute Action Row */}
-            <div className="archival-card flex flex-wrap items-center justify-between gap-4 bg-surface px-5 py-3.5">
+            <div className="fluent-card flex flex-wrap items-center justify-between gap-4 px-5 py-3.5">
               <div className="text-[13px] tabular-nums text-muted-foreground">
                 {executing
                   ? 'Snapshotting tags and executing batch writes…'
@@ -581,19 +562,19 @@ export function ExecuteBatch({
                     ? `Ready to snapshot and apply ${preflight?.total_tracks ?? 0} track${(preflight?.total_tracks ?? 0) === 1 ? '' : 's'}.`
                     : 'Queue is clear after latest run.'}
               </div>
-              <div className="flex items-center gap-3 shrink-0">
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                 <button
                   type="button"
                   onClick={onNavigateHistory}
-                  className="border border-border bg-background px-4 py-2 text-[13px] font-medium text-foreground hover:border-border-strong transition-colors whitespace-nowrap cursor-pointer"
+                  className="fluent-btn-secondary h-[34px] px-3.5 text-[13px] font-medium whitespace-nowrap cursor-pointer"
                 >
-                  History & Rollback
+                  History &amp; Rollback
                 </button>
                 <button
                   type="button"
                   onClick={() => void handleExecute()}
                   disabled={!canExecute}
-                  className="inline-flex items-center gap-2 border border-accent bg-accent px-5 py-2 text-[13px] font-medium text-accent-foreground hover:opacity-90 transition-opacity whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                  className="fluent-btn-primary h-[34px] px-4 text-[13px] inline-flex items-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   <Play className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{executing ? 'Applying Batch…' : 'Apply Approved Batch'}</span>
@@ -649,14 +630,14 @@ export function ExecuteBatch({
                     type="button"
                     onClick={() => setLogExpanded((v) => !v)}
                     aria-expanded={logExpanded}
-                    className="inline-flex items-center gap-1.5 border border-border bg-background px-3 py-1.5 text-[12px] text-foreground hover:border-border-strong cursor-pointer"
+                    className="fluent-btn-secondary h-[30px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                   >
                     {logExpanded ? (
                       <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                     ) : (
                       <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
-                    <span>
+                    <span className="fluent-tabular">
                       {logExpanded ? 'Hide file log' : `Show file log (${lastBatch.items.length})`}
                     </span>
                   </button>

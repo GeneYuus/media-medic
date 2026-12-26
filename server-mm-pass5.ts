@@ -50,6 +50,8 @@ interface PreviewVideoJob {
   started_at: string | null;
   completed_at: string | null;
   rolled_back_at: string | null;
+  double_verified: boolean;
+  verification_summary: string | null;
   can_cancel: boolean;
   can_rollback: boolean;
   can_delete_backup: boolean;
@@ -71,6 +73,52 @@ function syncCapabilities(job: PreviewVideoJob): PreviewVideoJob {
 export function registerMmPass5Routes(app: Express, pass4Store: Pass4VideoStore): void {
   let nextJobId = 1;
   const jobs = new Map<number, PreviewVideoJob>();
+  let autoWipeSwapBackups = false;
+
+  function measurePreviewBackupsUsage() {
+    const backupsRoot = path.resolve(process.env.STAGING_ROOT || '/staging', 'backups');
+    let totalBytes = 0;
+    let fileCount = 0;
+    let folderCount = 0;
+    if (fs.existsSync(backupsRoot)) {
+      const walk = (dir: string) => {
+        for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) {
+            folderCount += 1;
+            walk(full);
+          } else if (entry.isFile()) {
+            try {
+              totalBytes += fs.statSync(full).size;
+              fileCount += 1;
+            } catch {
+              // ignore
+            }
+          }
+        }
+      };
+      try {
+        walk(backupsRoot);
+      } catch {
+        // ignore
+      }
+    }
+    if (totalBytes === 0) {
+      for (const j of jobs.values()) {
+        if (j.backup_exists && j.backup_size_bytes) {
+          totalBytes += j.backup_size_bytes;
+          fileCount += 1;
+        }
+      }
+    }
+    return {
+      path: backupsRoot,
+      total_bytes: totalBytes,
+      total_gb: Number((totalBytes / 1024 ** 3).toFixed(2)),
+      file_count: fileCount,
+      folder_count: folderCount,
+    };
+  }
 
   app.post('/api/video/jobs', (req: Request, res: Response) => {
     const body = (req.body || {}) as Record<string, unknown>;
@@ -213,6 +261,8 @@ export function registerMmPass5Routes(app: Express, pass4Store: Pass4VideoStore)
         started_at: null,
         completed_at: null,
         rolled_back_at: null,
+        double_verified: false,
+        verification_summary: null,
         can_cancel: true,
         can_rollback: false,
         can_delete_backup: false,
@@ -332,5 +382,52 @@ export function registerMmPass5Routes(app: Express, pass4Store: Pass4VideoStore)
     job.backup_deleted_at = deletedAt;
     syncCapabilities(job);
     res.json({ok: true, job_id: job.id, reclaimed_bytes: reclaimed, deleted_at: deletedAt});
+  });
+
+  app.get('/api/video/backups/prefs', (_req: Request, res: Response) => {
+    res.json({
+      auto_wipe_swap_backups: autoWipeSwapBackups,
+      auto_wipe_backup_after_swap: autoWipeSwapBackups,
+      backups_usage: measurePreviewBackupsUsage(),
+    });
+  });
+
+  app.put('/api/video/backups/prefs', (req: Request, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    if ('auto_wipe_swap_backups' in body) {
+      autoWipeSwapBackups = Boolean(body.auto_wipe_swap_backups);
+    } else if ('auto_wipe_backup_after_swap' in body) {
+      autoWipeSwapBackups = Boolean(body.auto_wipe_backup_after_swap);
+    }
+    res.json({
+      auto_wipe_swap_backups: autoWipeSwapBackups,
+      auto_wipe_backup_after_swap: autoWipeSwapBackups,
+      backups_usage: measurePreviewBackupsUsage(),
+    });
+  });
+
+  app.get('/api/video/backups/usage', (_req: Request, res: Response) => {
+    res.json(measurePreviewBackupsUsage());
+  });
+
+  app.delete('/api/video/backups/purge', (_req: Request, res: Response) => {
+    let purgedCount = 0;
+    let reclaimedBytes = 0;
+    const deletedAt = new Date().toISOString();
+    for (const job of jobs.values()) {
+      if (job.status === 'completed' && job.backup_exists) {
+        reclaimedBytes += job.backup_size_bytes || 0;
+        job.backup_exists = false;
+        job.backup_path = null;
+        job.backup_deleted_at = deletedAt;
+        syncCapabilities(job);
+        purgedCount += 1;
+      }
+    }
+    res.json({
+      purged_count: purgedCount,
+      reclaimed_bytes: reclaimedBytes,
+      backups_usage: measurePreviewBackupsUsage(),
+    });
   });
 }

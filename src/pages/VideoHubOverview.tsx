@@ -1,20 +1,35 @@
 import {
+  AlertTriangle,
   Check,
   Copy,
   Film,
+  Globe,
   Play,
   RefreshCw,
   ScanSearch,
   Shield,
   SlidersHorizontal,
   Webhook,
+  X,
 } from 'lucide-react';
 import {useCallback, useEffect, useMemo, useState} from 'react';
+import {BulkActionBar, FluentCheckbox} from '../components/BulkActionBar';
 import {
+  FluentExpander,
+  FluentSegmentedControl,
+  FluentStatusBadge,
+  FluentToggleSwitch,
+} from '../components/FluentControls';
+import {MediaDropzone, type ActiveUploadProgress} from '../components/MediaDropzone';
+import {useActivity} from '../context/ActivityContext';
+import {useMultiSelect} from '../hooks/useMultiSelect';
+import {
+  confirmVideoOrigin,
   enqueueVideoJobs,
   fetchArrEvents,
   fetchVideoLibrary,
   patchRuntimeSettings,
+  reprobeVideoFiles,
   scanVideoLibraries,
   syncArrLibraries,
   type ArrWebhookEventRecord,
@@ -23,21 +38,30 @@ import {
   type VideoFileRecord,
 } from '../lib/api';
 import {cn} from '../lib/utils';
-import {
-  FluentExpander,
-  FluentSegmentedControl,
-  FluentStatusBadge,
-  FluentToggleSwitch,
-} from '../components/FluentControls';
-import {MediaDropzone, type ActiveUploadProgress} from '../components/MediaDropzone';
 
 type VideoFilterId =
   | 'ALL'
   | 'REMUX_AUDIO_ONLY'
   | 'FOREIGN'
   | 'REVIEW_REQUIRED'
+  | 'CORRUPT_FILE'
   | 'VIDEO_TRANSCODE_NEEDED'
   | 'DIRECT_PLAY_READY';
+
+const ORIGIN_LANG_OPTIONS: Array<{code: string; label: string}> = [
+  {code: 'eng', label: 'English (eng)'},
+  {code: 'jpn', label: 'Japanese (jpn)'},
+  {code: 'kor', label: 'Korean (kor)'},
+  {code: 'fra', label: 'French (fra)'},
+  {code: 'spa', label: 'Spanish (spa)'},
+  {code: 'deu', label: 'German (deu)'},
+  {code: 'ita', label: 'Italian (ita)'},
+  {code: 'zho', label: 'Chinese (zho)'},
+  {code: 'hin', label: 'Hindi (hin)'},
+  {code: 'rus', label: 'Russian (rus)'},
+  {code: 'por', label: 'Portuguese (por)'},
+  {code: 'swe', label: 'Swedish (swe)'},
+];
 
 export interface VideoHubOverviewProps {
   systemInfo: SystemInfoResponse | null;
@@ -91,6 +115,9 @@ function getAudioSummary(video: VideoFileRecord): {before: string; after: string
           .map((a) => `${a.codec_name.toUpperCase()}${a.channels ? ` ${a.channels}ch` : ''}`)
           .join(' + ')
       : 'No audio';
+  if (video.roku_status === 'CORRUPT_FILE') {
+    return {before, after: 'Blocked (Corrupt)'};
+  }
   if (video.roku_status === 'DIRECT_PLAY_READY') {
     return {before, after: 'Direct Play'};
   }
@@ -107,7 +134,27 @@ function rokuStatusMeta(status: VideoFileRecord['roku_status']): {
   if (status === 'DIRECT_PLAY_READY') return {label: 'Direct Play Ready', tone: 'success'};
   if (status === 'REMUX_AUDIO_ONLY') return {label: 'Needs Remux', tone: 'warning'};
   if (status === 'REVIEW_REQUIRED') return {label: 'Review Required', tone: 'warning'};
+  if (status === 'CORRUPT_FILE') return {label: 'Corrupt File', tone: 'danger'};
   return {label: 'Video Transcode', tone: 'danger'};
+}
+
+function getCorruptTooltip(video: VideoFileRecord): string | undefined {
+  if (video.roku_status !== 'CORRUPT_FILE') return undefined;
+  const offset = video.corrupt_zero_offset;
+  if (typeof offset === 'number' && Number.isFinite(offset) && offset >= 0) {
+    const humanOffset =
+      offset >= 1024 ** 3
+        ? `${(offset / 1024 ** 3).toFixed(2)} GB`
+        : offset >= 1024 ** 2
+          ? `${(offset / 1024 ** 2).toFixed(1)} MB`
+          : `${offset.toLocaleString()} B`;
+    return `Zero-fill corruption detected at offset ${humanOffset} (${offset.toLocaleString()} bytes). Remux queueing is disabled.`;
+  }
+  const finding = video.findings.find((f) => f.code === 'CORRUPT_FILE');
+  return (
+    finding?.summary ||
+    'Zero-fill or truncation corruption detected. Remux queueing is disabled.'
+  );
 }
 
 export function VideoHubOverview({
@@ -124,6 +171,8 @@ export function VideoHubOverview({
   onRefreshSystemInfo,
   onNotify,
 }: VideoHubOverviewProps) {
+  const {startActivity, updateActivity, completeActivity, failActivity, pushNotice} = useActivity();
+
   const [videos, setVideos] = useState<VideoFileRecord[]>([]);
   const [counts, setCounts] = useState<{
     by_status: Record<string, number>;
@@ -131,13 +180,16 @@ export function VideoHubOverview({
   }>({by_status: {}, foreign_total: 0});
   const [events, setEvents] = useState<ArrWebhookEventRecord[]>([]);
   const [filter, setFilter] = useState<VideoFilterId>('ALL');
-  const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
   const [loading, setLoading] = useState(true);
   const [activeRemuxCount, setActiveRemuxCount] = useState(0);
-  const [activeJobMap, setActiveJobMap] = useState(() => new Map<number, {status: string; stage: string}>());
+  const [activeJobMap, setActiveJobMap] = useState(
+    () => new Map<number, {status: string; stage: string}>(),
+  );
   const [scanning, setScanning] = useState(false);
   const [syncingArr, setSyncingArr] = useState(false);
-  const [queueingBatch, setQueueingBatch] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [originPickerOpen, setOriginPickerOpen] = useState(false);
+  const [originLang, setOriginLang] = useState('jpn');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
@@ -145,8 +197,7 @@ export function VideoHubOverview({
     try {
       const [libRes, evRes, jobsJson] = await Promise.all([
         fetchVideoLibrary({
-          status:
-            filter !== 'ALL' && filter !== 'FOREIGN' ? filter : undefined,
+          status: filter !== 'ALL' && filter !== 'FOREIGN' ? filter : undefined,
           foreign: filter === 'FOREIGN' ? true : undefined,
           q: searchQuery.startsWith('/') ? '' : searchQuery,
         }),
@@ -156,7 +207,9 @@ export function VideoHubOverview({
           .catch(() => ({items: []})),
       ]);
       const nextJobMap = new Map<number, {status: string; stage: string}>();
-      for (const j of (jobsJson as {items?: Array<{status?: string; stage?: string; video_file_id?: number | null}>}).items || []) {
+      for (const j of (
+        jobsJson as {items?: Array<{status?: string; stage?: string; video_file_id?: number | null}>}
+      ).items || []) {
         if (j.status !== 'running' && j.status !== 'queued') continue;
         const vid = j.video_file_id == null ? NaN : Number(j.video_file_id);
         if (!Number.isInteger(vid) || vid <= 0) continue;
@@ -177,19 +230,10 @@ export function VideoHubOverview({
         setActiveRemuxCount(0);
       } else if (filter === 'ALL' && !searchQuery.trim()) {
         setActiveRemuxCount(
-          libRes.items.filter((v) => v.roku_status === 'REMUX_AUDIO_ONLY' && nextJobMap.has(v.id)).length,
+          libRes.items.filter((v) => v.roku_status === 'REMUX_AUDIO_ONLY' && nextJobMap.has(v.id))
+            .length,
         );
       }
-      setSelectedIds((prev) => {
-        if (prev.size === 0) return prev;
-        let changed = false;
-        const next = new Set<number>();
-        for (const id of prev) {
-          if (!nextJobMap.has(id)) next.add(id);
-          else changed = true;
-        }
-        return changed ? next : prev;
-      });
       setCounts({
         by_status: libRes.counts.by_status,
         foreign_total: libRes.counts.foreign_total,
@@ -207,24 +251,95 @@ export function VideoHubOverview({
   }, [loadData, refreshToken]);
 
   useEffect(() => {
-    setSelectedIds(new Set());
-  }, [filter]);
-
-  useEffect(() => {
     const onChanged = () => void loadData();
     window.addEventListener('mm:video-jobs-changed', onChanged);
     return () => window.removeEventListener('mm:video-jobs-changed', onChanged);
   }, [loadData]);
 
+  // Exclude active queued/running jobs and CORRUPT_FILE rows from selection
+  const selectableVideos = useMemo(
+    () =>
+      videos.filter(
+        (v) => !activeJobMap.has(v.id) && v.roku_status !== 'CORRUPT_FILE',
+      ),
+    [videos, activeJobMap],
+  );
+  const selectableIdList = useMemo(
+    () => selectableVideos.map((v) => String(v.id)),
+    [selectableVideos],
+  );
+  const remuxableVideos = useMemo(
+    () => selectableVideos.filter((v) => v.roku_status === 'REMUX_AUDIO_ONLY'),
+    [selectableVideos],
+  );
+  const remuxableIdList = useMemo(
+    () => remuxableVideos.map((v) => String(v.id)),
+    [remuxableVideos],
+  );
+  const selection = useMultiSelect(selectableIdList);
+
+  // Header Select All targets all remuxable rows in the current view (falls back to all selectable rows on non-remux tabs)
+  const headerTargetIds = remuxableIdList.length > 0 ? remuxableIdList : selectableIdList;
+  const headerTargetSelectedCount = useMemo(
+    () => headerTargetIds.filter((id) => selection.isSelected(id)).length,
+    [headerTargetIds, selection],
+  );
+  const headerAllSelected =
+    headerTargetIds.length > 0 && headerTargetSelectedCount === headerTargetIds.length;
+  const headerIndeterminate =
+    !headerAllSelected && (headerTargetSelectedCount > 0 || selection.count > 0);
+
+  const handleToggleHeaderSelectAll = useCallback(() => {
+    if (headerAllSelected) {
+      selection.clear();
+    } else {
+      selection.selectIds(headerTargetIds);
+    }
+  }, [headerAllSelected, headerTargetIds, selection]);
+
+  useEffect(() => {
+    selection.clear();
+    setOriginPickerOpen(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filter]);
+
+  useEffect(() => {
+    if (selection.count === 0) setOriginPickerOpen(false);
+  }, [selection.count]);
+
+  const selectedVideos = useMemo(
+    () => selectableVideos.filter((v) => selection.isSelected(String(v.id))),
+    [selectableVideos, selection],
+  );
+
+  const selectedRemuxable = useMemo(
+    () => selectedVideos.filter((v) => v.roku_status === 'REMUX_AUDIO_ONLY'),
+    [selectedVideos],
+  );
+
+  const selectedReviewRequired = useMemo(
+    () => selectedVideos.filter((v) => v.roku_status === 'REVIEW_REQUIRED'),
+    [selectedVideos],
+  );
+
   const handleScan = async () => {
     setScanning(true);
+    const actId = startActivity({
+      kind: 'scan',
+      label: 'Movies & TV Scan',
+      stage: 'Scanning',
+      percent: null,
+    });
     try {
       const res = await scanVideoLibraries('all', false);
-      onNotify(`Scanned ${res.total_scanned} video files (${res.foreign_count} foreign protected)`, 'success');
+      completeActivity(
+        actId,
+        `${res.total_scanned} scanned · ${res.foreign_count} foreign protected`,
+      );
       await loadData();
       onRefreshSystemInfo();
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Video scan failed', 'danger');
+      failActivity(actId, err instanceof Error ? err.message : 'Video scan failed');
     } finally {
       setScanning(false);
     }
@@ -232,34 +347,126 @@ export function VideoHubOverview({
 
   const handleSyncArr = async () => {
     setSyncingArr(true);
+    const actId = startActivity({
+      kind: 'arr_sync',
+      label: 'Radarr & Sonarr Sync',
+      stage: 'Syncing',
+      percent: null,
+    });
     try {
       const res = await syncArrLibraries();
       const total =
         res.radarr.synced_movies + res.sonarr.synced_episodes + res.sonarr.synced_series;
-      onNotify(`Arr sync complete (${total} records linked)`, 'success');
+      completeActivity(actId, `${total} records linked`);
       await loadData();
       onRefreshSystemInfo();
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Arr sync failed', 'danger');
+      failActivity(actId, err instanceof Error ? err.message : 'Arr sync failed');
     } finally {
       setSyncingArr(false);
     }
   };
 
-  const handleQueueSelected = async () => {
-    const ids = Array.from(selectedIds);
-    if (ids.length === 0) return;
-    setQueueingBatch(true);
+  const handleBulkQueueRemux = async () => {
+    if (selectedVideos.length === 0 || bulkBusy) return;
+    const remuxIds = selectedRemuxable.map((v) => v.id);
+    const skippedCount = selectedVideos.length - remuxIds.length;
+
+    if (remuxIds.length === 0) {
+      pushNotice(
+        `Skipped ${skippedCount} item(s) — confirm origin or choose Needs Remux items first`,
+        'info',
+      );
+      return;
+    }
+
+    setBulkBusy(true);
+    const actId = startActivity({
+      kind: 'bulk_op',
+      label: `Queue Remux (${remuxIds.length})`,
+      stage: 'Queueing',
+      percent: null,
+    });
     try {
-      const res = await enqueueVideoJobs({video_file_ids: ids});
-      onNotify(`Queued ${res.enqueued} video remux job(s)`, 'success');
-      setSelectedIds(new Set());
+      const res = await enqueueVideoJobs({video_file_ids: remuxIds});
+      const skipNote = skippedCount > 0 ? ` (${skippedCount} non-remuxable skipped)` : '';
+      completeActivity(actId, `Queued ${res.enqueued} remux job(s)${skipNote}`, 'Queued');
+      selection.clear();
       await loadData();
       onJobsChanged();
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to queue selected videos', 'danger');
+      failActivity(actId, err instanceof Error ? err.message : 'Failed to queue selected videos');
     } finally {
-      setQueueingBatch(false);
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBulkConfirmOrigin = async () => {
+    const targets = selectedReviewRequired.length > 0 ? selectedReviewRequired : selectedVideos;
+    if (targets.length === 0 || bulkBusy) return;
+    setBulkBusy(true);
+    const actId = startActivity({
+      kind: 'bulk_op',
+      label: `Confirm Origin (${targets.length})`,
+      stage: originLang.toUpperCase(),
+      percent: 0,
+      detail: `0 / ${targets.length} updated`,
+    });
+    let ok = 0;
+    let failed = 0;
+    for (let i = 0; i < targets.length; i += 1) {
+      const v = targets[i];
+      try {
+        await confirmVideoOrigin(v.id, {origin_lang: originLang});
+        ok += 1;
+      } catch {
+        failed += 1;
+      }
+      updateActivity(actId, {
+        percent: Math.round(((i + 1) / targets.length) * 100),
+        detail: `${i + 1} / ${targets.length} · ${v.title}`,
+      });
+    }
+
+    if (failed > 0 && ok === 0) {
+      failActivity(actId, `Failed to confirm origin for ${failed} item(s)`);
+    } else {
+      completeActivity(
+        actId,
+        `${ok} set to ${originLang.toUpperCase()}${failed > 0 ? ` (${failed} failed)` : ''}`,
+      );
+    }
+    setOriginPickerOpen(false);
+    selection.clear();
+    await loadData();
+    onJobsChanged();
+    setBulkBusy(false);
+  };
+
+  const handleBulkReinspect = async () => {
+    if (selectedVideos.length === 0 || bulkBusy) return;
+    const ids = selectedVideos.map((v) => v.id);
+    setBulkBusy(true);
+    const actId = startActivity({
+      kind: 'bulk_op',
+      label: `Re-Inspect (${ids.length})`,
+      stage: 'ffprobe',
+      percent: null,
+      detail: `Refreshing ${ids.length} video file(s)`,
+    });
+    try {
+      const res = await reprobeVideoFiles(ids);
+      completeActivity(
+        actId,
+        `${res.reprobed} re-probed${res.failed > 0 ? ` · ${res.failed} failed` : ''}`,
+      );
+      selection.clear();
+      await loadData();
+      onJobsChanged();
+    } catch (err) {
+      failActivity(actId, err instanceof Error ? err.message : 'Bulk re-inspect failed');
+    } finally {
+      setBulkBusy(false);
     }
   };
 
@@ -286,59 +493,25 @@ export function VideoHubOverview({
     }
   };
 
-  const [lastSelectedId, setLastSelectedId] = useState<number | null>(null);
-
-  const selectableVideos = useMemo(
-    () => videos.filter((v) => v.roku_status === 'REMUX_AUDIO_ONLY' && !activeJobMap.has(v.id)),
-    [videos, activeJobMap],
-  );
-
-  const allSelectableSelected =
-    selectableVideos.length > 0 && selectableVideos.every((v) => selectedIds.has(v.id));
-
-  const toggleSelectAll = () => {
-    if (allSelectableSelected) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(selectableVideos.map((v) => v.id)));
-    }
-  };
-
-  const toggleSelect = (id: number, shiftKey = false) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (shiftKey && lastSelectedId !== null) {
-        const ids = selectableVideos.map((v) => v.id);
-        const a = ids.indexOf(lastSelectedId);
-        const b = ids.indexOf(id);
-        if (a !== -1 && b !== -1) {
-          const [lo, hi] = a < b ? [a, b] : [b, a];
-          const shouldSelect = !prev.has(id);
-          for (let i = lo; i <= hi; i++) {
-            if (shouldSelect) next.add(ids[i]);
-            else next.delete(ids[i]);
-          }
-          return next;
-        }
-      }
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-    setLastSelectedId(id);
-  };
-
   const totalVideos = useMemo(
-    () =>
-      Object.values(counts.by_status).reduce((acc, n) => acc + n, 0),
+    () => Object.values(counts.by_status).reduce((acc, n) => acc + n, 0),
     [counts.by_status],
   );
 
   const filterOptions: Array<{id: VideoFilterId; label: string; count?: number}> = [
     {id: 'ALL', label: 'All', count: totalVideos},
-    {id: 'REMUX_AUDIO_ONLY', label: 'Needs Remux', count: Math.max(0, (counts.by_status.REMUX_AUDIO_ONLY || 0) - activeRemuxCount)},
+    {
+      id: 'REMUX_AUDIO_ONLY',
+      label: 'Needs Remux',
+      count: Math.max(0, (counts.by_status.REMUX_AUDIO_ONLY || 0) - activeRemuxCount),
+    },
     {id: 'FOREIGN', label: 'Foreign Protected', count: counts.foreign_total || 0},
     {id: 'REVIEW_REQUIRED', label: 'Review Required', count: counts.by_status.REVIEW_REQUIRED || 0},
+    {
+      id: 'CORRUPT_FILE',
+      label: 'Corrupt Files',
+      count: counts.by_status.CORRUPT_FILE || 0,
+    },
     {
       id: 'VIDEO_TRANSCODE_NEEDED',
       label: 'Video Transcode',
@@ -353,6 +526,8 @@ export function VideoHubOverview({
 
   const radarrWebhook = 'http://music-curator:3090/api/webhooks/radarr';
   const sonarrWebhook = 'http://music-curator:3090/api/webhooks/sonarr';
+  const originActionCount =
+    selectedReviewRequired.length > 0 ? selectedReviewRequired.length : selectedVideos.length;
 
   return (
     <section aria-label="Movies and TV workspace" className="space-y-5">
@@ -386,30 +561,6 @@ export function VideoHubOverview({
           >
             <RefreshCw className={cn('h-3.5 w-3.5', syncingArr && 'animate-spin')} aria-hidden="true" />
             <span>{syncingArr ? 'Syncing…' : 'Sync Arr'}</span>
-          </button>
-
-          {selectableVideos.length > 0 && (
-            <button
-              type="button"
-              onClick={toggleSelectAll}
-              className="fluent-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-            >
-              <span>
-                {allSelectableSelected ? 'Clear Selection' : `Select All (${selectableVideos.length})`}
-              </span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            disabled={selectedIds.size === 0 || queueingBatch}
-            onClick={() => void handleQueueSelected()}
-            className="fluent-btn-primary h-[34px] px-3.5 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-45"
-          >
-            <Play className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>
-              {queueingBatch ? 'Queueing…' : `Queue Selected (${selectedIds.size})`}
-            </span>
           </button>
         </div>
       </div>
@@ -456,129 +607,222 @@ export function VideoHubOverview({
             </button>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-[13px]">
-              <thead>
-                <tr className="border-b border-border text-[12px] text-muted-foreground">
-                  <th className="py-2.5 pl-4 pr-2 w-10">
-                    <button
-                      type="button"
-                      role="checkbox"
-                      aria-checked={allSelectableSelected}
-                      aria-label={allSelectableSelected ? 'Deselect all remuxable videos' : 'Select all remuxable videos'}
-                      disabled={selectableVideos.length === 0}
-                      onClick={toggleSelectAll}
-                      className={cn(
-                        'h-5 w-5 rounded-[5px] border inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed',
-                        allSelectableSelected
-                          ? 'bg-[var(--fluent-accent)] border-[var(--fluent-accent)] text-white'
-                          : 'border-border bg-transparent hover:border-foreground/40',
-                      )}
-                    >
-                      {allSelectableSelected && (
-                        <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
-                          <path d="M3.5 8.5L6.5 11.5L12.5 4.5" strokeLinecap="round" strokeLinejoin="round" />
-                        </svg>
-                      )}
-                    </button>
-                  </th>
-                  <th className="py-2.5 px-3 font-medium">Title · Size · Resolution</th>
-                  <th className="py-2.5 px-3 font-medium">Roku Status</th>
-                  <th className="py-2.5 px-3 font-medium">Origin / Shield</th>
-                  <th className="py-2.5 px-3 font-medium">Audio Plan</th>
-                  <th className="py-2.5 pl-3 pr-4 text-right font-medium">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {videos.map((video) => {
-                  const selected = selectedIds.has(video.id);
-                  const activeJob = activeJobMap.get(video.id);
-                  const st = activeJob
-                    ? activeJob.status === 'running'
-                      ? {label: activeJob.stage === 'swapping' ? 'Swapping' : 'Remuxing', tone: 'neutral' as const}
-                      : {label: 'Queued', tone: 'warning' as const}
-                    : rokuStatusMeta(video.roku_status);
-                  const audio = getAudioSummary(video);
-                  const selectable = video.roku_status === 'REMUX_AUDIO_ONLY' && !activeJob;
-                  return (
-                    <tr key={video.id} className="hover:bg-[var(--fluent-layer-1-hover)]">
-                      <td className="py-3 pl-4 pr-2 align-middle">
-                        <button
-                          type="button"
-                          role="checkbox"
-                          aria-checked={selected}
-                          aria-label={`Select ${video.title}`}
-                          disabled={!selectable}
-                          onClick={(e) => toggleSelect(video.id, e.shiftKey)}
-                          className={cn(
-                            'h-5 w-5 rounded-[5px] border inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed',
-                            selected
-                              ? 'bg-[var(--fluent-accent)] border-[var(--fluent-accent)] text-[var(--fluent-accent-fg)]'
-                              : 'border-border-strong bg-transparent',
-                          )}
-                        >
-                          {selected && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
-                        </button>
-                      </td>
+          <>
+            {/* Compact Inline Command Bar */}
+            <div className="px-4 py-2.5 border-b border-border flex flex-wrap items-center justify-between gap-2.5 bg-[var(--fluent-canvas)]/35">
+              <div className="flex items-center gap-2 text-[12px] text-muted-foreground fluent-tabular">
+                <span>
+                  {videos.length} video{videos.length === 1 ? '' : 's'}
+                </span>
+                {remuxableVideos.length > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{remuxableVideos.length} remuxable</span>
+                  </>
+                )}
+                {selection.count > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-medium text-foreground">
+                      {selection.count} selected
+                    </span>
+                  </>
+                )}
+              </div>
 
-                      <td className="py-3 px-3 min-w-[220px]">
-                        <div className="font-medium text-foreground">
-                          {video.title}
-                          {video.year ? (
-                            <span className="text-muted-foreground font-normal ml-1.5 fluent-tabular">
-                              ({video.year})
-                            </span>
-                          ) : null}
-                        </div>
-                        <div className="text-[11px] text-muted-foreground fluent-tabular mt-0.5">
-                          {formatBytes(video.size_bytes)} · {getResolutionHdr(video)}
-                          {video.source === 'intake' ? ' · Intake' : ''}
-                        </div>
-                      </td>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={headerTargetIds.length === 0 || bulkBusy}
+                  onClick={handleToggleHeaderSelectAll}
+                  className="fluent-btn-secondary h-[30px] px-2.5 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                >
+                  {headerAllSelected ? (
+                    <>
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Clear Selection</span>
+                    </>
+                  ) : (
+                    <span className="fluent-tabular">
+                      Select All ({headerTargetIds.length})
+                    </span>
+                  )}
+                </button>
 
-                      <td className="py-3 px-3 whitespace-nowrap">
-                        <FluentStatusBadge tone={st.tone}>{st.label}</FluentStatusBadge>
-                      </td>
+                {selection.count > 0 && !headerAllSelected && (
+                  <button
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={selection.clear}
+                    className="fluent-btn-secondary h-[30px] px-2.5 text-[12px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Clear Selection</span>
+                  </button>
+                )}
 
-                      <td className="py-3 px-3 whitespace-nowrap">
-                        {video.is_foreign_film ? (
-                          <FluentStatusBadge tone="info">
-                            <Shield className="h-3 w-3" aria-hidden="true" />
-                            <span>
-                              {video.origin_lang_name} ({video.origin_source})
-                            </span>
-                          </FluentStatusBadge>
-                        ) : (
-                          <span className="text-[12px] text-muted-foreground">
-                            {video.origin_lang_name} · {video.origin_source}
-                          </span>
+                <button
+                  type="button"
+                  disabled={selectedRemuxable.length === 0 || bulkBusy}
+                  onClick={() => void handleBulkQueueRemux()}
+                  className="fluent-btn-primary h-[30px] px-3 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                >
+                  <Play className="h-3 w-3" aria-hidden="true" />
+                  <span className="fluent-tabular">
+                    Queue Selected ({selectedRemuxable.length})
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-[13px]">
+                <thead>
+                  <tr className="border-b border-border text-[12px] text-muted-foreground">
+                    <th className="py-2.5 pl-4 pr-2 w-10">
+                      <FluentCheckbox
+                        checked={headerAllSelected}
+                        indeterminate={headerIndeterminate}
+                        disabled={headerTargetIds.length === 0}
+                        ariaLabel={
+                          headerAllSelected
+                            ? 'Clear video selection'
+                            : remuxableIdList.length > 0
+                              ? `Select all ${remuxableIdList.length} remuxable videos in view`
+                              : `Select all ${selectableIdList.length} visible videos`
+                        }
+                        title={
+                          headerAllSelected
+                            ? 'Clear selection'
+                            : remuxableIdList.length > 0
+                              ? `Select all ${remuxableIdList.length} remuxable videos (Shift+Click rows for range)`
+                              : 'Select all visible videos'
+                        }
+                        onToggle={handleToggleHeaderSelectAll}
+                      />
+                    </th>
+                    <th className="py-2.5 px-3 font-medium">Title · Size · Resolution</th>
+                    <th className="py-2.5 px-3 font-medium">Roku Status</th>
+                    <th className="py-2.5 px-3 font-medium">Origin / Shield</th>
+                    <th className="py-2.5 px-3 font-medium">Audio Plan</th>
+                    <th className="py-2.5 pl-3 pr-4 text-right font-medium">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {videos.map((video) => {
+                    const idStr = String(video.id);
+                    const selected = selection.isSelected(idStr);
+                    const activeJob = activeJobMap.get(video.id);
+                    const isCorrupt = video.roku_status === 'CORRUPT_FILE';
+                    const corruptTooltip = getCorruptTooltip(video);
+                    const st = activeJob
+                      ? activeJob.status === 'running'
+                        ? {
+                            label: activeJob.stage === 'swapping' ? 'Swapping' : 'Remuxing',
+                            tone: 'neutral' as const,
+                          }
+                        : {label: 'Queued', tone: 'warning' as const}
+                      : rokuStatusMeta(video.roku_status);
+                    const audio = getAudioSummary(video);
+                    const selectable = !activeJob && !isCorrupt;
+                    return (
+                      <tr
+                        key={video.id}
+                        className={cn(
+                          'hover:bg-[var(--fluent-layer-1-hover)] transition-colors',
+                          selected && 'bg-[var(--fluent-accent-surface)]/45',
+                          isCorrupt && 'bg-[var(--fluent-danger-surface)]/25',
                         )}
-                      </td>
+                      >
+                        <td className="py-3 pl-4 pr-2 align-middle">
+                          <FluentCheckbox
+                            checked={selected}
+                            disabled={!selectable}
+                            title={
+                              isCorrupt
+                                ? corruptTooltip
+                                : activeJob
+                                  ? 'Already queued or remuxing'
+                                  : 'Click to select · Shift+Click for range'
+                            }
+                            ariaLabel={`Select ${video.title}`}
+                            onToggle={(shiftKey) => selection.toggle(idStr, shiftKey)}
+                          />
+                        </td>
 
-                      <td className="py-3 px-3 text-[12px] whitespace-nowrap">
-                        <span className="text-muted-foreground">{audio.before}</span>
-                        <span className="mx-1.5 text-muted-foreground" aria-hidden="true">
-                          -&gt;
-                        </span>
-                        <span className="text-foreground font-medium">{audio.after}</span>
-                      </td>
+                        <td className="py-3 px-3 min-w-[220px]">
+                          <div className="font-medium text-foreground">
+                            {video.title}
+                            {video.year ? (
+                              <span className="text-muted-foreground font-normal ml-1.5 fluent-tabular">
+                                ({video.year})
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="text-[11px] text-muted-foreground fluent-tabular mt-0.5">
+                            {formatBytes(video.size_bytes)} · {getResolutionHdr(video)}
+                            {video.source === 'intake' ? ' · Intake' : ''}
+                          </div>
+                        </td>
 
-                      <td className="py-3 pl-3 pr-4 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => onOpenPlanner(video)}
-                          className="fluent-btn-secondary h-[30px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Plan / Remux</span>
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <FluentStatusBadge tone={st.tone} title={corruptTooltip}>
+                            {isCorrupt && !activeJob && (
+                              <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                            )}
+                            <span>{st.label}</span>
+                          </FluentStatusBadge>
+                        </td>
+
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          {video.is_foreign_film ? (
+                            <FluentStatusBadge tone="info">
+                              <Shield className="h-3 w-3" aria-hidden="true" />
+                              <span>
+                                {video.origin_lang_name} ({video.origin_source})
+                              </span>
+                            </FluentStatusBadge>
+                          ) : (
+                            <span className="text-[12px] text-muted-foreground">
+                              {video.origin_lang_name} · {video.origin_source}
+                            </span>
+                          )}
+                        </td>
+
+                        <td className="py-3 px-3 text-[12px] whitespace-nowrap">
+                          <span className="text-muted-foreground">{audio.before}</span>
+                          <span className="mx-1.5 text-muted-foreground" aria-hidden="true">
+                            -&gt;
+                          </span>
+                          <span
+                            className={cn(
+                              'font-medium',
+                              isCorrupt ? 'text-[var(--fluent-danger)]' : 'text-foreground',
+                            )}
+                          >
+                            {audio.after}
+                          </span>
+                        </td>
+
+                        <td className="py-3 pl-3 pr-4 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            disabled={isCorrupt}
+                            title={isCorrupt ? corruptTooltip : undefined}
+                            onClick={() => onOpenPlanner(video)}
+                            className="fluent-btn-secondary h-[30px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                          >
+                            <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{isCorrupt ? 'Corrupt' : 'Plan / Remux'}</span>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
 
@@ -673,6 +917,77 @@ export function VideoHubOverview({
           )}
         </div>
       </FluentExpander>
+
+      {/* Floating Bottom-Center Bulk Action Bar */}
+      <BulkActionBar
+        selectedCount={selection.count}
+        totalSelectableCount={headerTargetIds.length}
+        onSelectAll={() => selection.selectIds(headerTargetIds)}
+        onClear={selection.clear}
+      >
+        <button
+          type="button"
+          disabled={bulkBusy}
+          onClick={() => void handleBulkQueueRemux()}
+          className="fluent-btn-primary h-[30px] px-3 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+        >
+          <Play className="h-3 w-3" aria-hidden="true" />
+          <span className="fluent-tabular">Queue Selected ({selectedRemuxable.length})</span>
+        </button>
+
+        {originPickerOpen ? (
+          <div className="inline-flex items-center gap-1.5">
+            <select
+              aria-label="Origin language for selected videos"
+              value={originLang}
+              onChange={(e) => setOriginLang(e.target.value)}
+              className="fluent-input h-[30px] px-2 text-[12px] cursor-pointer"
+            >
+              {ORIGIN_LANG_OPTIONS.map((opt) => (
+                <option key={opt.code} value={opt.code}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={() => void handleBulkConfirmOrigin()}
+              className="fluent-btn-primary fluent-tabular h-[30px] px-2.5 text-[12px] whitespace-nowrap cursor-pointer disabled:opacity-50"
+            >
+              Apply ({originActionCount})
+            </button>
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={() => setOriginPickerOpen(false)}
+              className="fluent-btn-secondary h-[30px] px-2 text-[11px] cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            disabled={bulkBusy}
+            onClick={() => setOriginPickerOpen(true)}
+            className="fluent-btn-secondary h-[30px] px-2.5 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+          >
+            <Globe className="h-3 w-3" aria-hidden="true" />
+            <span className="fluent-tabular">Confirm Origin ({originActionCount})</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          disabled={bulkBusy}
+          onClick={() => void handleBulkReinspect()}
+          className="fluent-btn-secondary h-[30px] px-2.5 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+        >
+          <RefreshCw className={cn('h-3 w-3', bulkBusy && 'animate-spin')} aria-hidden="true" />
+          <span className="fluent-tabular">Re-Inspect ({selection.count})</span>
+        </button>
+      </BulkActionBar>
     </section>
   );
 }

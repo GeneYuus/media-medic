@@ -78,6 +78,8 @@ from .models import (
     VideoJobRollbackResponse,
     VideoLibraryResponse,
     VideoOriginOverrideRequest,
+    VideoReprobeRequest,
+    VideoReprobeResponse,
     VideoScanRequest,
     VideoScanResponse,
 )
@@ -104,11 +106,13 @@ from .rollback import (
     build_execution_preflight,
     execute_approved_batch,
     finish_atomic_batch_live,
-    get_atomic_batch_live,
     get_execution_batch,
     get_music_rollback_batch,
+    get_unified_live_batch,
     list_execution_batches,
     list_music_rollback_batches,
+    recover_orphaned_batches,
+    resume_music_apply_batch,
     rollback_execution_batch,
     rollback_music_batch,
     start_music_apply_job,
@@ -123,22 +127,25 @@ from .scanner import (
 )
 from .sync import (
     JellyfinScope,
+    JellyfinSyncError,
     async_poll_jellyfin_scan_status,
     async_trigger_jellyfin_refresh,
     get_sync_status,
     mark_control4_scanned,
 )
-from .c4_rebuild import get_c4_rebuild_status, start_c4_rebuild
+from .c4_rebuild import C4PreflightError, get_c4_rebuild_status, start_c4_rebuild
 from .video_auditor import (
     get_video_plan,
     list_video_library,
     override_video_origin,
+    reprobe_video_files,
     scan_video_libraries,
 )
 from .video_worker import (
     InsufficientDiskSpaceError,
     delete_job_backup,
     get_auto_wipe_backup_pref,
+    get_staging_backups_usage,
     purge_all_video_backups,
     set_auto_wipe_backup_pref,
     enqueue_video_jobs,
@@ -157,6 +164,7 @@ _db_journal_mode: str = "wal"
 async def lifespan(_app: FastAPI):
     global _db_journal_mode
     _db_journal_mode = init_db()
+    recover_orphaned_batches(db_path=get_db_path())
     worker = get_video_worker()
     await worker.start(db_path=get_db_path())
     try:
@@ -167,7 +175,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="MM — Media Medic",
-    version="1.0.0-pass6",
+    version="1.0.0-pass7",
     lifespan=lifespan,
 )
 app.include_router(intake_router)
@@ -802,7 +810,7 @@ def api_delete_alias(alias_id: int) -> dict[str, bool]:
 
 @app.get("/api/batches/live")
 def api_batches_live() -> dict:
-    return get_atomic_batch_live()
+    return get_unified_live_batch(db_path=get_db_path())
 
 @app.get("/api/batches/preflight", response_model=ExecutionPreflightResponse)
 def api_batches_preflight() -> ExecutionPreflightResponse:
@@ -954,6 +962,26 @@ def api_music_rollback_execute(batch_id: int) -> MusicRollbackExecuteResponse:
     return MusicRollbackExecuteResponse(**result)
 
 
+@app.post("/api/music/rollback/{batch_id}/resume", response_model=MusicRollbackBatchRecord)
+def api_music_rollback_resume(
+    batch_id: int,
+    wait: bool = Query(False),
+) -> MusicRollbackBatchRecord:
+    try:
+        resumed = resume_music_apply_batch(
+            batch_id,
+            db_path=get_db_path(),
+            wait=wait,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if resumed is None:
+        raise HTTPException(status_code=404, detail="Music rollback batch not found")
+    return MusicRollbackBatchRecord(**resumed)
+
+
 @app.get("/api/sync/status", response_model=SyncStatusResponse)
 async def api_sync_status() -> SyncStatusResponse:
     jf_poll = await async_poll_jellyfin_scan_status()
@@ -966,32 +994,50 @@ async def api_sync_jellyfin_refresh(
     scope: JellyfinScope = Query("music"),
 ) -> JellyfinSyncResponse:
     try:
-        return await async_trigger_jellyfin_refresh(scope=scope, db_path=get_db_path())
+        return await async_trigger_jellyfin_refresh(
+            scope=scope,
+            db_path=get_db_path(),
+            check_active_scan=True,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except JellyfinSyncError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.post("/api/sync/jellyfin", response_model=JellyfinSyncResponse)
 async def api_sync_jellyfin() -> JellyfinSyncResponse:
     try:
-        return await async_trigger_jellyfin_refresh(scope="music", db_path=get_db_path())
+        return await async_trigger_jellyfin_refresh(
+            scope="music",
+            db_path=get_db_path(),
+            check_active_scan=True,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except JellyfinSyncError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.post("/api/sync/control4/mark-scanned", response_model=Control4AckResponse)
 def api_sync_control4_mark_scanned() -> Control4AckResponse:
     return Control4AckResponse(**mark_control4_scanned(db_path=get_db_path()))
 
+
 @app.post("/api/sync/control4/rebuild")
 def api_sync_control4_rebuild() -> dict:
-    return start_c4_rebuild(
-        on_complete=lambda: mark_control4_scanned(db_path=get_db_path())
-    )
+    db_path = get_db_path()
+    try:
+        return start_c4_rebuild(
+            on_complete=lambda: mark_control4_scanned(db_path=db_path),
+            db_path=db_path,
+        )
+    except C4PreflightError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
 @app.get("/api/sync/control4/rebuild/status")
@@ -1055,6 +1101,18 @@ def api_video_scan(
         **scan_video_libraries(
             library_filter=lib,
             force_reprobe=force,
+            db_path=get_db_path(),
+        )
+    )
+
+
+@app.post("/api/video/reprobe", response_model=VideoReprobeResponse)
+def api_video_reprobe(
+    req: VideoReprobeRequest,
+) -> VideoReprobeResponse:
+    return VideoReprobeResponse(
+        **reprobe_video_files(
+            req.video_file_ids,
             db_path=get_db_path(),
         )
     )
@@ -1241,12 +1299,26 @@ def api_rollback_video_job(job_id: int) -> VideoJobRollbackResponse:
 
 @app.get("/api/video/backups/prefs")
 def api_get_video_backup_prefs() -> dict:
-    return {"auto_wipe_backup_after_swap": get_auto_wipe_backup_pref()}
+    enabled = get_auto_wipe_backup_pref()
+    return {
+        "auto_wipe_swap_backups": enabled,
+        "auto_wipe_backup_after_swap": enabled,
+        "backups_usage": get_staging_backups_usage(),
+    }
 
 
 @app.put("/api/video/backups/prefs")
 def api_set_video_backup_prefs(payload: dict) -> dict:
-    return set_auto_wipe_backup_pref(bool(payload.get("auto_wipe_backup_after_swap", False)))
+    if "auto_wipe_swap_backups" in payload:
+        enabled = bool(payload.get("auto_wipe_swap_backups", False))
+    else:
+        enabled = bool(payload.get("auto_wipe_backup_after_swap", False))
+    return set_auto_wipe_backup_pref(enabled)
+
+
+@app.get("/api/video/backups/usage")
+def api_get_video_backups_usage() -> dict:
+    return get_staging_backups_usage()
 
 
 @app.delete("/api/video/backups/purge")

@@ -1039,6 +1039,36 @@ export function registerMmPass4Routes(app: Express): Pass4VideoStore {
     });
   });
 
+  app.post('/api/video/reprobe', (req: Request, res: Response) => {
+    const rawIds = Array.isArray(req.body?.video_file_ids) ? req.body.video_file_ids : [];
+    const items: VideoFileRecord[] = [];
+    const errors: Array<{video_file_id: number; error: string}> = [];
+    const nowIso = new Date().toISOString();
+
+    for (const rawId of rawIds) {
+      const vid = Number(rawId);
+      const existing = videos.get(vid);
+      if (!existing) {
+        errors.push({video_file_id: vid, error: 'Video file not found'});
+        continue;
+      }
+      if (fs.existsSync(existing.file_path)) {
+        const refreshed = upsertVideo(existing.file_path, existing.library_type);
+        items.push(refreshed.video);
+      } else {
+        existing.last_probed_at = nowIso;
+        items.push(existing);
+      }
+    }
+
+    res.json({
+      reprobed: items.length,
+      failed: errors.length,
+      items,
+      errors,
+    });
+  });
+
   app.get('/api/video/library', (req: Request, res: Response) => {
     const status = String(req.query.status || '').toUpperCase();
     const foreignRaw = req.query.foreign;

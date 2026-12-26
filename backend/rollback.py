@@ -46,8 +46,11 @@ from .music_writer import (
     is_appledouble_path,
     read_audio_tags_snapshot,
     restore_audio_tags_snapshot,
+    sanitize_tag_fields,
+    unwrap_tag_value,
     write_audio_tags as safe_write_audio_tags,
 )
+_unwrap_tag_value = unwrap_tag_value
 from .scanner import extract_tags_readonly, parse_configured_roots
 from .sync import increment_control4_dirty, trigger_jellyfin_refresh
 from .writer import (
@@ -71,6 +74,141 @@ def _utc_now() -> str:
 def _root_map(roots: Optional[list[tuple[str, Path]]] = None) -> dict[str, Path]:
     configured = roots if roots is not None else parse_configured_roots()
     return {label: path_obj for label, path_obj in configured}
+
+
+def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (table_name,),
+    ).fetchone()
+    return row is not None
+
+
+def _sync_track_tables(
+    conn: sqlite3.Connection,
+    *,
+    lookup_path: str,
+    new_path: str,
+    artist: Any = None,
+    album_artist: Any = None,
+    album: Any = None,
+    title: Any = None,
+    track_no: Any = None,
+    disc_no: Any = None,
+    year: Any = None,
+    mtime: Optional[float] = None,
+    file_size: Optional[int] = None,
+) -> None:
+    """
+    Synchronize both `music_tracks` and `tracks` (whenever each exists in SQLite)
+    inside the caller's active transaction so the web UI and `build_c4_mm.py`
+    always observe identical clean metadata.
+    """
+    clean_artist = _unwrap_tag_value(artist)
+    clean_album_artist = _unwrap_tag_value(album_artist)
+    clean_album = _unwrap_tag_value(album)
+    clean_title = _unwrap_tag_value(title)
+    clean_track_no = _unwrap_tag_value(track_no)
+    clean_disc_no = _unwrap_tag_value(disc_no)
+    clean_year = _unwrap_tag_value(year)
+
+    new_p = Path(new_path)
+    filename = new_p.name
+    folder_path = new_p.parent.as_posix()
+
+    if _table_exists(conn, "music_tracks"):
+        if mtime is not None and file_size is not None:
+            conn.execute(
+                """
+                UPDATE music_tracks
+                SET path = ?, filename = ?, artist = ?, album_artist = ?,
+                    album = ?, title = ?, track_no = ?, disc_no = ?, year = ?,
+                    mtime = ?, file_size = ?
+                WHERE path = ?
+                """,
+                (
+                    new_path,
+                    filename,
+                    clean_artist,
+                    clean_album_artist,
+                    clean_album,
+                    clean_title,
+                    clean_track_no,
+                    clean_disc_no,
+                    clean_year,
+                    float(mtime),
+                    int(file_size),
+                    lookup_path,
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE music_tracks
+                SET path = ?, filename = ?, artist = ?, album_artist = ?,
+                    album = ?, title = ?, track_no = ?, disc_no = ?, year = ?
+                WHERE path = ?
+                """,
+                (
+                    new_path,
+                    filename,
+                    clean_artist,
+                    clean_album_artist,
+                    clean_album,
+                    clean_title,
+                    clean_track_no,
+                    clean_disc_no,
+                    clean_year,
+                    lookup_path,
+                ),
+            )
+
+    if _table_exists(conn, "tracks"):
+        if mtime is not None and file_size is not None:
+            conn.execute(
+                """
+                UPDATE tracks
+                SET path = ?, folder_path = ?, artist = ?, album_artist = ?,
+                    album = ?, title = ?, track_no = ?, disc_no = ?, year = ?,
+                    mtime = ?, file_size = ?
+                WHERE path = ?
+                """,
+                (
+                    new_path,
+                    folder_path,
+                    clean_artist,
+                    clean_album_artist,
+                    clean_album,
+                    clean_title,
+                    clean_track_no,
+                    clean_disc_no,
+                    clean_year,
+                    float(mtime),
+                    int(file_size),
+                    lookup_path,
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE tracks
+                SET path = ?, folder_path = ?, artist = ?, album_artist = ?,
+                    album = ?, title = ?, track_no = ?, disc_no = ?, year = ?
+                WHERE path = ?
+                """,
+                (
+                    new_path,
+                    folder_path,
+                    clean_artist,
+                    clean_album_artist,
+                    clean_album,
+                    clean_title,
+                    clean_track_no,
+                    clean_disc_no,
+                    clean_year,
+                    lookup_path,
+                ),
+            )
 
 
 def _row_to_rollback_item(row: sqlite3.Row) -> RollbackItemRecord:
@@ -267,6 +405,7 @@ import time as _time
 import threading as _threading
 
 _ATOMIC_LIVE_LOCK = _threading.Lock()
+_ACTIVE_ATOMIC_BATCH_IDS: set[int] = set()
 _ATOMIC_LIVE: dict[str, Any] = {
     "status": "idle",
     "batch_id": None,
@@ -283,6 +422,59 @@ _ATOMIC_LIVE: dict[str, Any] = {
     "started_monotonic": None,
     "error": None,
 }
+
+_MUSIC_LIVE_LOCK = _threading.Lock()
+_ACTIVE_MUSIC_WORKERS: dict[int, threading.Thread] = {}
+_MUSIC_APPLY_LIVE: dict[str, Any] = {
+    "active": False,
+    "batch_id": None,
+    "processed": 0,
+    "total": 0,
+    "progress_pct": 0.0,
+    "current_file": None,
+    "status": "idle",
+}
+
+
+def _update_music_live(
+    *,
+    active: bool,
+    batch_id: Optional[int],
+    processed: int,
+    total: int,
+    current_file: Optional[str],
+    status: str = "in_progress",
+) -> None:
+    pct = round(min(100.0, (processed / total) * 100.0), 1) if total > 0 else 0.0
+    with _MUSIC_LIVE_LOCK:
+        _MUSIC_APPLY_LIVE.update(
+            {
+                "active": active,
+                "batch_id": batch_id,
+                "processed": int(processed),
+                "total": int(total),
+                "progress_pct": float(pct),
+                "current_file": current_file,
+                "status": status,
+            }
+        )
+
+
+def _clear_music_live(batch_id: Optional[int] = None) -> None:
+    with _MUSIC_LIVE_LOCK:
+        if batch_id is not None and _MUSIC_APPLY_LIVE.get("batch_id") != batch_id:
+            return
+        _MUSIC_APPLY_LIVE.update(
+            {
+                "active": False,
+                "batch_id": None,
+                "processed": 0,
+                "total": 0,
+                "progress_pct": 0.0,
+                "current_file": None,
+                "status": "idle",
+            }
+        )
 
 
 def _update_atomic_live(**kwargs: Any) -> None:
@@ -308,6 +500,182 @@ def get_atomic_batch_live() -> dict[str, Any]:
         return out
 
 
+def get_unified_live_batch(db_path: Optional[Path] = None) -> dict[str, Any]:
+    """
+    Unified live batch telemetry covering both `music_rollback_batches`
+    (`kind: "music_apply"`) and `execution_batches` (`kind: "atomic_batch"`).
+    """
+    with _MUSIC_LIVE_LOCK:
+        if _MUSIC_APPLY_LIVE.get("active") and _MUSIC_APPLY_LIVE.get("batch_id") is not None:
+            return {
+                "active": True,
+                "kind": "music_apply",
+                "batch_id": int(_MUSIC_APPLY_LIVE["batch_id"]),
+                "processed": int(_MUSIC_APPLY_LIVE.get("processed") or 0),
+                "total": int(_MUSIC_APPLY_LIVE.get("total") or 0),
+                "progress_pct": float(_MUSIC_APPLY_LIVE.get("progress_pct") or 0.0),
+                "current_file": _MUSIC_APPLY_LIVE.get("current_file"),
+                "status": "in_progress",
+            }
+
+    with _ATOMIC_LIVE_LOCK:
+        if _ATOMIC_LIVE.get("status") == "running" and _ATOMIC_LIVE.get("batch_id") is not None:
+            cur_file = str(_ATOMIC_LIVE.get("current_file") or "").strip() or None
+            return {
+                "active": True,
+                "kind": "atomic_batch",
+                "batch_id": int(_ATOMIC_LIVE["batch_id"]),
+                "processed": int(_ATOMIC_LIVE.get("processed") or 0),
+                "total": int(_ATOMIC_LIVE.get("total") or 0),
+                "progress_pct": float(_ATOMIC_LIVE.get("progress_pct") or 0.0),
+                "current_file": cur_file,
+                "status": "running",
+            }
+
+    # DB fallback: report any active in-progress batch persisted in SQLite
+    try:
+        with db_session(db_path) as conn:
+            if _table_exists(conn, "music_rollback_batches"):
+                mrow = conn.execute(
+                    """
+                    SELECT id, status, processed_items, total_items
+                    FROM music_rollback_batches
+                    WHERE status IN ('in_progress', 'running', 'queued')
+                    ORDER BY id DESC LIMIT 1
+                    """
+                ).fetchone()
+                if mrow is not None:
+                    proc = int(mrow["processed_items"] or 0)
+                    tot = int(mrow["total_items"] or 0)
+                    pct = round(min(100.0, (proc / tot) * 100.0), 1) if tot > 0 else 0.0
+                    return {
+                        "active": True,
+                        "kind": "music_apply",
+                        "batch_id": int(mrow["id"]),
+                        "processed": proc,
+                        "total": tot,
+                        "progress_pct": float(pct),
+                        "current_file": None,
+                        "status": "in_progress",
+                    }
+            if _table_exists(conn, "execution_batches"):
+                erow = conn.execute(
+                    """
+                    SELECT id, status, succeeded_items, failed_items, total_items
+                    FROM execution_batches
+                    WHERE status IN ('running', 'in_progress')
+                    ORDER BY id DESC LIMIT 1
+                    """
+                ).fetchone()
+                if erow is not None:
+                    proc = int(erow["succeeded_items"] or 0) + int(erow["failed_items"] or 0)
+                    tot = int(erow["total_items"] or 0)
+                    pct = round(min(100.0, (proc / tot) * 100.0), 1) if tot > 0 else 0.0
+                    return {
+                        "active": True,
+                        "kind": "atomic_batch",
+                        "batch_id": int(erow["id"]),
+                        "processed": proc,
+                        "total": tot,
+                        "progress_pct": float(pct),
+                        "current_file": None,
+                        "status": "running",
+                    }
+    except sqlite3.Error:
+        pass
+
+    return {
+        "active": False,
+        "kind": None,
+        "batch_id": None,
+        "processed": 0,
+        "total": 0,
+        "progress_pct": 0.0,
+        "current_file": None,
+        "status": "idle",
+    }
+
+
+def recover_orphaned_batches(db_path: Optional[Path] = None) -> dict[str, int]:
+    """
+    On container/process startup, inspect both `music_rollback_batches` and
+    `execution_batches` for rows stuck in an active state without a live worker
+    thread, and transition them cleanly to `status = 'interrupted'`.
+    """
+    init_db(db_path)
+    with _MUSIC_LIVE_LOCK:
+        live_music_ids = {
+            bid for bid, worker in _ACTIVE_MUSIC_WORKERS.items() if worker.is_alive()
+        }
+    with _ATOMIC_LIVE_LOCK:
+        live_atomic_ids = set(_ACTIVE_ATOMIC_BATCH_IDS)
+
+    now = _utc_now()
+    music_recovered = 0
+    exec_recovered = 0
+
+    with db_write_session(db_path) as wconn:
+        if _table_exists(wconn, "music_rollback_batches"):
+            stuck_music = wconn.execute(
+                """
+                SELECT id, processed_items, total_items
+                FROM music_rollback_batches
+                WHERE status IN ('in_progress', 'running', 'queued')
+                """
+            ).fetchall()
+            for row in stuck_music:
+                bid = int(row["id"])
+                if bid in live_music_ids:
+                    continue
+                processed = int(row["processed_items"] or 0)
+                total = int(row["total_items"] or 0)
+                err_msg = f"Interrupted by container restart at {processed}/{total}"
+                wconn.execute(
+                    """
+                    UPDATE music_rollback_batches
+                    SET status = 'interrupted',
+                        completed_at = COALESCE(completed_at, ?),
+                        error_message = ?
+                    WHERE id = ?
+                    """,
+                    (now, err_msg, bid),
+                )
+                music_recovered += 1
+
+        if _table_exists(wconn, "execution_batches"):
+            stuck_exec = wconn.execute(
+                """
+                SELECT id, succeeded_items, failed_items, total_items
+                FROM execution_batches
+                WHERE status IN ('running', 'in_progress')
+                """
+            ).fetchall()
+            for row in stuck_exec:
+                bid = int(row["id"])
+                if bid in live_atomic_ids:
+                    continue
+                processed = int(row["succeeded_items"] or 0) + int(row["failed_items"] or 0)
+                total = int(row["total_items"] or 0)
+                err_msg = f"Interrupted by container restart at {processed}/{total}"
+                wconn.execute(
+                    """
+                    UPDATE execution_batches
+                    SET status = 'interrupted',
+                        completed_at = COALESCE(completed_at, ?),
+                        error_message = ?
+                    WHERE id = ?
+                    """,
+                    (now, err_msg, bid),
+                )
+                exec_recovered += 1
+
+    return {
+        "music_batches_recovered": music_recovered,
+        "execution_batches_recovered": exec_recovered,
+        "total_recovered": music_recovered + exec_recovered,
+    }
+
+
 def finish_atomic_batch_live(
     status: str,
     *,
@@ -321,6 +689,7 @@ def finish_atomic_batch_live(
     with _ATOMIC_LIVE_LOCK:
         if batch_id is not None:
             _ATOMIC_LIVE["batch_id"] = batch_id
+            _ACTIVE_ATOMIC_BATCH_IDS.discard(int(batch_id))
         if total is not None:
             _ATOMIC_LIVE["total"] = total
             _ATOMIC_LIVE["processed"] = total
@@ -384,13 +753,13 @@ def execute_approved_batch(
                     "library_root": str(ir["library_root"]),
                     "current_path": cur_path,
                     "proposed_path": str(ir["proposed_path"]),
-                    "artist": ir["proposed_artist"],
-                    "album_artist": ir["proposed_album_artist"],
-                    "album": ir["proposed_album"],
-                    "title": ir["proposed_title"],
-                    "year": ir["proposed_year"],
-                    "disc_no": ir["proposed_disc_no"],
-                    "track_no": ir["proposed_track_no"],
+                    "artist": _unwrap_tag_value(ir["proposed_artist"]),
+                    "album_artist": _unwrap_tag_value(ir["proposed_album_artist"]),
+                    "album": _unwrap_tag_value(ir["proposed_album"]),
+                    "title": _unwrap_tag_value(ir["proposed_title"]),
+                    "year": _unwrap_tag_value(ir["proposed_year"]),
+                    "disc_no": _unwrap_tag_value(ir["proposed_disc_no"]),
+                    "track_no": _unwrap_tag_value(ir["proposed_track_no"]),
                 }
             else:
                 # Prefer later explicit consolidation/normalization values if non-null
@@ -405,7 +774,9 @@ def execute_approved_batch(
                     ("track_no", "proposed_track_no"),
                 ):
                     if ir[col_name] is not None:
-                        existing[field_name] = ir[col_name]
+                        unwrapped = _unwrap_tag_value(ir[col_name])
+                        if unwrapped is not None:
+                            existing[field_name] = unwrapped
                 existing["proposed_path"] = str(ir["proposed_path"])
 
     work_items = list(work_by_path.values())
@@ -446,6 +817,8 @@ def execute_approved_batch(
     )
     batch_id = int(cur.lastrowid)
     conn.commit()
+    with _ATOMIC_LIVE_LOCK:
+        _ACTIVE_ATOMIC_BATCH_IDS.add(batch_id)
     _update_atomic_live(
         status="running",
         batch_id=batch_id,
@@ -471,7 +844,8 @@ def execute_approved_batch(
     mirrored_c4_paths: set[str] = set()
     pending_dir_cleanup: list[tuple[Path, Path, int]] = []  # (src_dir, dst_dir, rollback_item_id)
 
-    for _idx, work in enumerate(work_items, 1):
+    try:
+      for _idx, work in enumerate(work_items, 1):
         _rel_disp = "/".join(Path(work["current_path"]).parts[-3:])
         _update_atomic_live(
             phase="writing_tags",
@@ -487,13 +861,13 @@ def execute_approved_batch(
         orig_path = Path(work["current_path"])
 
         applied_tags = {
-            "artist": work["artist"],
-            "album_artist": work["album_artist"],
-            "album": work["album"],
-            "title": work["title"],
-            "year": work["year"],
-            "disc_no": work["disc_no"],
-            "track_no": work["track_no"],
+            "artist": _unwrap_tag_value(work["artist"]),
+            "album_artist": _unwrap_tag_value(work["album_artist"]),
+            "album": _unwrap_tag_value(work["album"]),
+            "title": _unwrap_tag_value(work["title"]),
+            "year": _unwrap_tag_value(work["year"]),
+            "disc_no": _unwrap_tag_value(work["disc_no"]),
+            "track_no": _unwrap_tag_value(work["track_no"]),
         }
 
         snapshot_dict: dict[str, Any] = {}
@@ -582,26 +956,21 @@ def execute_approved_batch(
                 ),
             )
 
-            # Update tracks table index to reflect updated path & tags immediately
-            conn.execute(
-                """
-                UPDATE tracks
-                SET path = ?, folder_path = ?, artist = ?, album_artist = ?,
-                    album = ?, title = ?, track_no = ?, disc_no = ?, year = ?
-                WHERE path = ?
-                """,
-                (
-                    final_path_str,
-                    Path(final_path_str).parent.as_posix(),
-                    applied_tags["artist"],
-                    applied_tags["album_artist"],
-                    applied_tags["album"],
-                    applied_tags["title"],
-                    applied_tags["track_no"],
-                    applied_tags["disc_no"],
-                    applied_tags["year"],
-                    resolved_src.as_posix(),
-                ),
+            # Update both `music_tracks` and `tracks` in the same transaction
+            final_stat = Path(final_path_str).stat() if Path(final_path_str).is_file() else None
+            _sync_track_tables(
+                conn,
+                lookup_path=resolved_src.as_posix(),
+                new_path=final_path_str,
+                artist=applied_tags["artist"],
+                album_artist=applied_tags["album_artist"],
+                album=applied_tags["album"],
+                title=applied_tags["title"],
+                track_no=applied_tags["track_no"],
+                disc_no=applied_tags["disc_no"],
+                year=applied_tags["year"],
+                mtime=float(final_stat.st_mtime) if final_stat else None,
+                file_size=int(final_stat.st_size) if final_stat else None,
             )
             conn.commit()
             succeeded += 1
@@ -673,23 +1042,20 @@ def execute_approved_batch(
                             """,
                             (c4_art_backup, c4_art_mime, c4_art_orig, c4_art_new, c4_rb_id),
                         )
-                        conn.execute(
-                            """
-                            UPDATE tracks
-                            SET artist = ?, album_artist = ?, album = ?, title = ?,
-                                track_no = ?, disc_no = ?, year = ?
-                            WHERE path = ?
-                            """,
-                            (
-                                applied_tags["artist"],
-                                applied_tags["album_artist"],
-                                applied_tags["album"],
-                                applied_tags["title"],
-                                applied_tags["track_no"],
-                                applied_tags["disc_no"],
-                                applied_tags["year"],
-                                c4_file.as_posix(),
-                            ),
+                        c4_stat = c4_file.stat() if c4_file.is_file() else None
+                        _sync_track_tables(
+                            conn,
+                            lookup_path=c4_file.as_posix(),
+                            new_path=c4_file.as_posix(),
+                            artist=applied_tags["artist"],
+                            album_artist=applied_tags["album_artist"],
+                            album=applied_tags["album"],
+                            title=applied_tags["title"],
+                            track_no=applied_tags["track_no"],
+                            disc_no=applied_tags["disc_no"],
+                            year=applied_tags["year"],
+                            mtime=float(c4_stat.st_mtime) if c4_stat else None,
+                            file_size=int(c4_stat.st_size) if c4_stat else None,
                         )
                         conn.commit()
                         mirrored_count += 1
@@ -754,83 +1120,86 @@ def execute_approved_batch(
                 )
             conn.commit()
 
-    _update_atomic_live(
-        phase="finalizing",
-        processed=len(work_items),
-        succeeded=succeeded,
-        failed=failed,
-        art_optimized=art_opt_count,
-        current_file="Relocating sidecars & finalizing batch...",
-    )
-    # 6. RELOCATE ALBUM ART SIDECARS & PRUNE EMPTIED SOURCE DIRECTORIES
-    processed_src_dirs: set[Path] = set()
-    for src_dir, dst_dir, rb_id in pending_dir_cleanup:
-        if src_dir in processed_src_dirs:
-            continue
-        processed_src_dirs.add(src_dir)
-        try:
-            moved_sidecars = relocate_album_sidecars(src_dir, dst_dir, allowed_roots)
-            if moved_sidecars:
-                conn.execute(
-                    "UPDATE rollback_items SET sidecar_moves_json = ? WHERE id = ?",
-                    (json.dumps(moved_sidecars), rb_id),
-                )
-            # Determine matching root to stop directory pruning cleanly
-            stop_root = next(
-                (r for r in allowed_roots if src_dir == r or r in src_dir.parents),
-                None,
-            )
-            if stop_root is not None:
-                prune_empty_directories(src_dir, stop_root)
-        except Exception:
-            # Sidecar cleanup must never corrupt completed audio items
-            pass
+      _update_atomic_live(
+          phase="finalizing",
+          processed=len(work_items),
+          succeeded=succeeded,
+          failed=failed,
+          art_optimized=art_opt_count,
+          current_file="Relocating sidecars & finalizing batch...",
+      )
+      # 6. RELOCATE ALBUM ART SIDECARS & PRUNE EMPTIED SOURCE DIRECTORIES
+      processed_src_dirs: set[Path] = set()
+      for src_dir, dst_dir, rb_id in pending_dir_cleanup:
+          if src_dir in processed_src_dirs:
+              continue
+          processed_src_dirs.add(src_dir)
+          try:
+              moved_sidecars = relocate_album_sidecars(src_dir, dst_dir, allowed_roots)
+              if moved_sidecars:
+                  conn.execute(
+                      "UPDATE rollback_items SET sidecar_moves_json = ? WHERE id = ?",
+                      (json.dumps(moved_sidecars), rb_id),
+                  )
+              # Determine matching root to stop directory pruning cleanly
+              stop_root = next(
+                  (r for r in allowed_roots if src_dir == r or r in src_dir.parents),
+                  None,
+              )
+              if stop_root is not None:
+                  prune_empty_directories(src_dir, stop_root)
+          except Exception:
+              # Sidecar cleanup must never corrupt completed audio items
+              pass
 
-    total_executed = succeeded + failed
-    if failed == 0 and succeeded > 0:
-        final_status = "completed"
-    elif succeeded > 0 and failed > 0:
-        final_status = "completed_with_errors"
-    else:
-        final_status = "failed"
+      total_executed = succeeded + failed
+      if failed == 0 and succeeded > 0:
+          final_status = "completed"
+      elif succeeded > 0 and failed > 0:
+          final_status = "completed_with_errors"
+      else:
+          final_status = "failed"
 
-    completed_at = _utc_now()
-    conn.execute(
-        """
-        UPDATE execution_batches
-        SET status = ?, completed_at = ?, total_items = ?, succeeded_items = ?,
-            failed_items = ?, artwork_optimized_count = ?, artwork_bytes_saved = ?,
-            mirrored_items_count = ?
-        WHERE id = ?
-        """,
-        (
-            final_status,
-            completed_at,
-            total_executed,
-            succeeded,
-            failed,
-            art_opt_count,
-            art_bytes_saved,
-            mirrored_count,
-            batch_id,
-        ),
-    )
+      completed_at = _utc_now()
+      conn.execute(
+          """
+          UPDATE execution_batches
+          SET status = ?, completed_at = ?, total_items = ?, succeeded_items = ?,
+              failed_items = ?, artwork_optimized_count = ?, artwork_bytes_saved = ?,
+              mirrored_items_count = ?
+          WHERE id = ?
+          """,
+          (
+              final_status,
+              completed_at,
+              total_executed,
+              succeeded,
+              failed,
+              art_opt_count,
+              art_bytes_saved,
+              mirrored_count,
+              batch_id,
+          ),
+      )
 
-    # Mark consumed proposals as 'applied' when at least one item succeeded
-    if succeeded > 0 and selected_proposal_ids:
-        for id_chunk in chunk_ids(selected_proposal_ids):
-            placeholders = ",".join("?" for _ in id_chunk)
-            conn.execute(
-                f"UPDATE proposals SET status = 'applied', updated_at = ? WHERE id IN ({placeholders})",
-                [completed_at, *id_chunk],
-            )
-    if succeeded > 0:
-        increment_control4_dirty(delta=succeeded, conn=conn)
+      # Mark consumed proposals as 'applied' when at least one item succeeded
+      if succeeded > 0 and selected_proposal_ids:
+          for id_chunk in chunk_ids(selected_proposal_ids):
+              placeholders = ",".join("?" for _ in id_chunk)
+              conn.execute(
+                  f"UPDATE proposals SET status = 'applied', updated_at = ? WHERE id IN ({placeholders})",
+                  [completed_at, *id_chunk],
+              )
+      if succeeded > 0:
+          increment_control4_dirty(delta=succeeded, conn=conn)
 
-    conn.commit()
-    batch = get_execution_batch(conn, batch_id)
-    assert batch is not None
-    return batch
+      conn.commit()
+      batch = get_execution_batch(conn, batch_id)
+      assert batch is not None
+      return batch
+    finally:
+      with _ATOMIC_LIVE_LOCK:
+        _ACTIVE_ATOMIC_BATCH_IDS.discard(batch_id)
 
 
 def list_execution_batches(conn: sqlite3.Connection) -> ExecutionBatchListResponse:
@@ -959,28 +1328,19 @@ def rollback_execution_batch(
                 (now, item_id),
             )
             refreshed = extract_tags_readonly(moved_back, library_root=str(ir["library_root"]))
-            conn.execute(
-                """
-                UPDATE tracks
-                SET path = ?, folder_path = ?, artist = ?, album_artist = ?,
-                    album = ?, title = ?, track_no = ?, disc_no = ?, year = ?,
-                    mtime = ?, file_size = ?
-                WHERE path = ?
-                """,
-                (
-                    refreshed["path"],
-                    refreshed["folder_path"],
-                    refreshed["artist"],
-                    refreshed["album_artist"],
-                    refreshed["album"],
-                    refreshed["title"],
-                    refreshed["track_no"],
-                    refreshed["disc_no"],
-                    refreshed["year"],
-                    refreshed["mtime"],
-                    refreshed["file_size"],
-                    new_path.as_posix(),
-                ),
+            _sync_track_tables(
+                conn,
+                lookup_path=new_path.as_posix(),
+                new_path=refreshed["path"],
+                artist=refreshed["artist"],
+                album_artist=refreshed["album_artist"],
+                album=refreshed["album"],
+                title=refreshed["title"],
+                track_no=refreshed["track_no"],
+                disc_no=refreshed["disc_no"],
+                year=refreshed["year"],
+                mtime=refreshed["mtime"],
+                file_size=refreshed["file_size"],
             )
             restored += 1
         except Exception as exc:
@@ -1135,44 +1495,10 @@ def _row_to_music_rollback_batch(
         "jellyfin_refresh_status": row["jellyfin_refresh_status"] if "jellyfin_refresh_status" in keys else None,
         "finding_ids": json.loads(row["finding_ids_json"] or "[]") if "finding_ids_json" in keys else [],
         "proposal_ids": json.loads(row["proposal_ids_json"] or "[]") if "proposal_ids_json" in keys else [],
+        "resumed_from_batch_id": row["resumed_from_batch_id"] if "resumed_from_batch_id" in keys else None,
         "error_message": row["error_message"],
         "items": items if items is not None else [],
     }
-
-
-def _unwrap_tag_value(val: Any) -> Any:
-    import ast
-    cur = val
-    for _ in range(20):
-        if isinstance(cur, dict):
-            if "to" in cur:
-                cur = cur["to"]
-                continue
-            if "value" in cur:
-                cur = cur["value"]
-                continue
-            if "target" in cur:
-                cur = cur["target"]
-                continue
-            return None
-        if isinstance(cur, str):
-            s = cur.strip()
-            if s.startswith("{") and s.endswith("}") and ("'from'" in s or '"from"' in s) and ("'to'" in s or '"to"' in s):
-                parsed = None
-                try:
-                    parsed = json.loads(s)
-                except Exception:
-                    try:
-                        parsed = ast.literal_eval(s)
-                    except Exception:
-                        parsed = None
-                if isinstance(parsed, dict) and ("to" in parsed or "value" in parsed or "target" in parsed):
-                    cur = parsed
-                    continue
-        break
-    if isinstance(cur, (dict, list)):
-        return None
-    return cur
 
 
 def _extract_tags_from_diff(diff: dict[str, Any]) -> dict[str, Any]:
@@ -1223,18 +1549,19 @@ def _resolve_music_apply_work_items(
         target_path: Optional[str] = None,
     ) -> None:
         cleaned_path = Path(path_str).as_posix()
+        clean_tags = sanitize_tag_fields(tags)
         if cleaned_path not in work_by_path:
             work_by_path[cleaned_path] = {
                 "path": cleaned_path,
                 "track_id": track_id,
                 "finding_id": finding_id,
                 "proposal_id": proposal_id,
-                "tags": dict(tags),
+                "tags": dict(clean_tags),
                 "target_path": Path(target_path).as_posix() if target_path else None,
             }
         else:
             existing = work_by_path[cleaned_path]
-            existing["tags"].update(tags)
+            existing["tags"].update(clean_tags)
             if track_id is not None and existing["track_id"] is None:
                 existing["track_id"] = track_id
             if finding_id is not None and existing["finding_id"] is None:
@@ -1406,6 +1733,7 @@ def create_music_apply_batch(
     relocate_files: bool = False,
     strip_mb_ids: bool = True,
     trigger_jellyfin_refresh_flag: bool = True,
+    resumed_from_batch_id: Optional[int] = None,
     music_root: Optional[Path] = None,
     roots: Optional[list[tuple[str, Path]]] = None,
 ) -> tuple[int, str, list[dict[str, Any]], list[int], list[int]]:
@@ -1445,8 +1773,9 @@ def create_music_apply_batch(
                 status, created_at, started_at, description, job_id,
                 relocate_files, total_items, processed_items,
                 succeeded_items, skipped_items, failed_items,
-                trigger_jellyfin_refresh, finding_ids_json, proposal_ids_json, notes
-            ) VALUES ('in_progress', ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, ?, ?)
+                trigger_jellyfin_refresh, finding_ids_json, proposal_ids_json,
+                work_items_json, resumed_from_batch_id, notes
+            ) VALUES ('in_progress', ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, ?, ?, ?, ?)
             """,
             (
                 now,
@@ -1458,6 +1787,8 @@ def create_music_apply_batch(
                 1 if trigger_jellyfin_refresh_flag else 0,
                 json.dumps(resolved_fids),
                 json.dumps(resolved_pids),
+                json.dumps(work_items),
+                resumed_from_batch_id,
                 desc,
             ),
         )
@@ -1489,6 +1820,7 @@ def execute_music_apply_batch(
       4. Control4 SMB dirty counter increment & automatic Jellyfin Music FullRefresh when configured.
     """
     allowed_roots = _resolve_music_allowed_roots(music_root=music_root, roots=roots)
+    total_work = len(work_items)
     processed = 0
     succeeded = 0
     skipped = 0
@@ -1497,10 +1829,30 @@ def execute_music_apply_batch(
     track_db_updates: list[dict[str, Any]] = []
     pending_dir_cleanup: list[Path] = []
 
-    for work in work_items:
+    with _MUSIC_LIVE_LOCK:
+        _ACTIVE_MUSIC_WORKERS[batch_id] = threading.current_thread()
+    _update_music_live(
+        active=True,
+        batch_id=batch_id,
+        processed=0,
+        total=total_work,
+        current_file=None,
+        status="in_progress",
+    )
+
+    try:
+      for work in work_items:
         executed_at = _utc_now()
         raw_path = Path(str(work["path"]))
-        applied_tags = dict(work.get("tags") or {})
+        _update_music_live(
+            active=True,
+            batch_id=batch_id,
+            processed=processed,
+            total=total_work,
+            current_file=raw_path.name,
+            status="in_progress",
+        )
+        applied_tags = sanitize_tag_fields(work.get("tags") or {})
         track_id = work.get("track_id")
         finding_id = work.get("finding_id")
         proposal_id = work.get("proposal_id")
@@ -1727,143 +2079,115 @@ def execute_music_apply_batch(
                     (processed, succeeded, skipped, failed, batch_id),
                 )
 
-    # Prune newly emptied directories if files were relocated
-    for src_dir in pending_dir_cleanup:
-        stop_root = next((r for r in allowed_roots if src_dir == r or r in src_dir.parents), None)
-        if stop_root is not None:
-            prune_empty_directories(src_dir, stop_root)
+      # Prune newly emptied directories if files were relocated
+      for src_dir in pending_dir_cleanup:
+          stop_root = next((r for r in allowed_roots if src_dir == r or r in src_dir.parents), None)
+          if stop_root is not None:
+              prune_empty_directories(src_dir, stop_root)
 
-    # 4. CHUNKED SQLITE WAL BEGIN IMMEDIATE CATALOG SYNC (<= 400 IDs per query)
-    completed_at = _utc_now()
-    for upd_chunk in chunk_ids(track_db_updates):
-        with db_write_session(db_path) as wconn:
-            for upd in upd_chunk:
-                wconn.execute(
-                    """
-                    UPDATE music_tracks
-                    SET path = ?, filename = ?, artist = ?, album_artist = ?,
-                        album = ?, title = ?, track_no = ?, disc_no = ?, year = ?,
-                        mtime = ?, file_size = ?
-                    WHERE path = ?
-                    """,
-                    (
-                        upd["new_path"],
-                        upd["filename"],
-                        upd["artist"],
-                        upd["album_artist"],
-                        upd["album"],
-                        upd["title"],
-                        upd["track_no"],
-                        upd["disc_no"],
-                        upd["year"],
-                        upd["mtime"],
-                        upd["file_size"],
-                        upd["orig_path"],
-                    ),
-                )
-                wconn.execute(
-                    """
-                    UPDATE tracks
-                    SET path = ?, folder_path = ?, artist = ?, album_artist = ?,
-                        album = ?, title = ?, track_no = ?, disc_no = ?, year = ?,
-                        mtime = ?, file_size = ?
-                    WHERE path = ?
-                    """,
-                    (
-                        upd["new_path"],
-                        Path(upd["new_path"]).parent.as_posix(),
-                        upd["artist"],
-                        upd["album_artist"],
-                        upd["album"],
-                        upd["title"],
-                        upd["track_no"],
-                        upd["disc_no"],
-                        upd["year"],
-                        upd["mtime"],
-                        upd["file_size"],
-                        upd["orig_path"],
-                    ),
-                )
+      # 4. CHUNKED SQLITE WAL BEGIN IMMEDIATE CATALOG SYNC (<= 400 IDs per query)
+      completed_at = _utc_now()
+      for upd_chunk in chunk_ids(track_db_updates):
+          with db_write_session(db_path) as wconn:
+              for upd in upd_chunk:
+                  _sync_track_tables(
+                      wconn,
+                      lookup_path=upd["orig_path"],
+                      new_path=upd["new_path"],
+                      artist=upd["artist"],
+                      album_artist=upd["album_artist"],
+                      album=upd["album"],
+                      title=upd["title"],
+                      track_no=upd["track_no"],
+                      disc_no=upd["disc_no"],
+                      year=upd["year"],
+                      mtime=upd["mtime"],
+                      file_size=upd["file_size"],
+                  )
 
-    if succeeded > 0 and finding_ids:
-        for fid_chunk in chunk_ids(finding_ids):
-            placeholders = ",".join("?" for _ in fid_chunk)
-            with db_write_session(db_path) as wconn:
-                wconn.execute(
-                    f"""
-                    UPDATE music_audit_findings
-                    SET status = 'resolved', resolved_at = ?
-                    WHERE id IN ({placeholders})
-                    """,
-                    [completed_at, *fid_chunk],
-                )
+      if succeeded > 0 and finding_ids:
+          for fid_chunk in chunk_ids(finding_ids):
+              placeholders = ",".join("?" for _ in fid_chunk)
+              with db_write_session(db_path) as wconn:
+                  wconn.execute(
+                      f"""
+                      UPDATE music_audit_findings
+                      SET status = 'resolved', resolved_at = ?
+                      WHERE id IN ({placeholders})
+                      """,
+                      [completed_at, *fid_chunk],
+                  )
 
-    if succeeded > 0 and proposal_ids:
-        for pid_chunk in chunk_ids(proposal_ids):
-            placeholders = ",".join("?" for _ in pid_chunk)
-            with db_write_session(db_path) as wconn:
-                wconn.execute(
-                    f"""
-                    UPDATE proposals
-                    SET status = 'applied', updated_at = ?
-                    WHERE id IN ({placeholders})
-                    """,
-                    [completed_at, *pid_chunk],
-                )
+      if succeeded > 0 and proposal_ids:
+          for pid_chunk in chunk_ids(proposal_ids):
+              placeholders = ",".join("?" for _ in pid_chunk)
+              with db_write_session(db_path) as wconn:
+                  wconn.execute(
+                      f"""
+                      UPDATE proposals
+                      SET status = 'applied', updated_at = ?
+                      WHERE id IN ({placeholders})
+                      """,
+                      [completed_at, *pid_chunk],
+                  )
 
-    # 5. MARK CONTROL4 DIRTY & AUTO-TRIGGER JELLYFIN MUSIC FULLREFRESH (when configured)
-    jf_status = "skipped"
-    if succeeded > 0:
-        increment_control4_dirty(db_path=db_path, delta=succeeded)
-        if trigger_jellyfin_refresh_flag:
-            jf_url = os.environ.get("JELLYFIN_URL", "").strip()
-            jf_key = os.environ.get("JELLYFIN_API_KEY", "").strip()
-            if jf_url and jf_key:
-                try:
-                    trigger_jellyfin_refresh(
-                        scope="music",
-                        client=jellyfin_client,
-                        db_path=db_path,
-                    )
-                    jf_status = "triggered"
-                except Exception as jf_exc:
-                    jf_status = f"error: {jf_exc}"
-            else:
-                jf_status = "unconfigured"
+      # 5. MARK CONTROL4 DIRTY & AUTO-TRIGGER JELLYFIN MUSIC FULLREFRESH (when configured)
+      jf_status = "skipped"
+      if succeeded > 0:
+          increment_control4_dirty(db_path=db_path, delta=succeeded)
+          if trigger_jellyfin_refresh_flag:
+              jf_url = os.environ.get("JELLYFIN_URL", "").strip()
+              jf_key = os.environ.get("JELLYFIN_API_KEY", "").strip()
+              if jf_url and jf_key:
+                  try:
+                      trigger_jellyfin_refresh(
+                          scope="music",
+                          client=jellyfin_client,
+                          db_path=db_path,
+                      )
+                      jf_status = "triggered"
+                  except Exception as jf_exc:
+                      jf_status = f"error: {jf_exc}"
+              else:
+                  jf_status = "unconfigured"
 
-    if failed == 0 and (succeeded > 0 or skipped > 0):
-        final_status = "completed"
-    elif failed > 0 and (succeeded > 0 or skipped > 0):
-        final_status = "completed_with_errors"
-    else:
-        final_status = "failed"
+      if failed == 0 and (succeeded > 0 or skipped > 0):
+          final_status = "completed"
+      elif failed > 0 and (succeeded > 0 or skipped > 0):
+          final_status = "completed_with_errors"
+      else:
+          final_status = "failed"
 
-    err_summary = f"{failed} track(s) failed during apply" if failed > 0 else None
-    with db_write_session(db_path) as wconn:
-        wconn.execute(
-            """
-            UPDATE music_rollback_batches
-            SET status = ?, completed_at = ?, processed_items = ?,
-                succeeded_items = ?, skipped_items = ?, failed_items = ?,
-                jellyfin_refresh_status = ?, error_message = ?
-            WHERE id = ?
-            """,
-            (
-                final_status,
-                completed_at,
-                processed,
-                succeeded,
-                skipped,
-                failed,
-                jf_status,
-                err_summary,
-                batch_id,
-            ),
-        )
+      err_summary = f"{failed} track(s) failed during apply" if failed > 0 else None
+      with db_write_session(db_path) as wconn:
+          wconn.execute(
+              """
+              UPDATE music_rollback_batches
+              SET status = ?, completed_at = ?, processed_items = ?,
+                  succeeded_items = ?, skipped_items = ?, failed_items = ?,
+                  jellyfin_refresh_status = ?, error_message = ?
+              WHERE id = ?
+              """,
+              (
+                  final_status,
+                  completed_at,
+                  processed,
+                  succeeded,
+                  skipped,
+                  failed,
+                  jf_status,
+                  err_summary,
+                  batch_id,
+              ),
+          )
 
-    result = get_music_rollback_batch(db_path=db_path, batch_id=batch_id, include_items=True)
-    assert result is not None
-    return result
+      result = get_music_rollback_batch(db_path=db_path, batch_id=batch_id, include_items=True)
+      assert result is not None
+      return result
+    finally:
+      _clear_music_live(batch_id)
+      with _MUSIC_LIVE_LOCK:
+          _ACTIVE_MUSIC_WORKERS.pop(batch_id, None)
 
 
 def _run_music_apply_worker_safe(batch_id: int, work_items: list[dict[str, Any]], **kwargs: Any) -> None:
@@ -1950,9 +2274,309 @@ def start_music_apply_job(
         name=f"mm-music-apply-{batch_id}",
         daemon=True,
     )
+    with _MUSIC_LIVE_LOCK:
+        _ACTIVE_MUSIC_WORKERS[batch_id] = worker
+    _update_music_live(
+        active=True,
+        batch_id=batch_id,
+        processed=0,
+        total=len(work_items),
+        current_file=None,
+        status="in_progress",
+    )
     worker.start()
 
     initial = get_music_rollback_batch(db_path=db_path, batch_id=batch_id, include_items=False)
+    assert initial is not None
+    return initial
+
+
+def _reconstruct_batch_work_items(
+    conn: sqlite3.Connection,
+    batch_row: sqlite3.Row,
+) -> list[dict[str, Any]]:
+    """
+    Reconstruct the full ordered work list for a previously created
+    `music_rollback_batches` record so an interrupted/failed batch can resume
+    only remaining unprocessed tracks.
+    """
+    keys = set(batch_row.keys())
+    if "work_items_json" in keys and batch_row["work_items_json"]:
+        try:
+            raw_list = json.loads(batch_row["work_items_json"] or "[]")
+            if isinstance(raw_list, list) and raw_list:
+                cleaned: list[dict[str, Any]] = []
+                for entry in raw_list:
+                    if not isinstance(entry, dict) or not entry.get("path"):
+                        continue
+                    cleaned.append(
+                        {
+                            "path": Path(str(entry["path"])).as_posix(),
+                            "track_id": entry.get("track_id"),
+                            "finding_id": entry.get("finding_id"),
+                            "proposal_id": entry.get("proposal_id"),
+                            "tags": sanitize_tag_fields(entry.get("tags") or {}),
+                            "target_path": (
+                                Path(str(entry["target_path"])).as_posix()
+                                if entry.get("target_path")
+                                else None
+                            ),
+                        }
+                    )
+                if cleaned:
+                    return cleaned
+        except (ValueError, TypeError):
+            pass
+
+    fids = json.loads(batch_row["finding_ids_json"] or "[]") if "finding_ids_json" in keys else []
+    pids = json.loads(batch_row["proposal_ids_json"] or "[]") if "proposal_ids_json" in keys else []
+
+    work_by_path: dict[str, dict[str, Any]] = {}
+
+    if fids:
+        resolved_items, _, _ = _resolve_music_apply_work_items(
+            conn,
+            finding_ids=[int(x) for x in fids],
+            proposal_ids=[],
+        )
+        for w in resolved_items:
+            work_by_path[Path(str(w["path"])).as_posix()] = w
+
+    if pids:
+        unique_pids = sorted({int(p) for p in pids})
+        for pid_chunk in chunk_ids(unique_pids):
+            placeholders = ",".join("?" for _ in pid_chunk)
+            pi_rows = conn.execute(
+                f"SELECT * FROM proposal_items WHERE proposal_id IN ({placeholders}) ORDER BY id ASC",
+                pid_chunk,
+            ).fetchall()
+            for ir in pi_rows:
+                p_str = Path(str(ir["current_path"])).as_posix()
+                tags = sanitize_tag_fields(
+                    {
+                        "artist": ir["proposed_artist"],
+                        "album_artist": ir["proposed_album_artist"],
+                        "album": ir["proposed_album"],
+                        "title": ir["proposed_title"],
+                        "year": ir["proposed_year"],
+                        "disc_no": ir["proposed_disc_no"],
+                        "track_no": ir["proposed_track_no"],
+                    }
+                )
+                if p_str not in work_by_path:
+                    work_by_path[p_str] = {
+                        "path": p_str,
+                        "track_id": ir["track_id"],
+                        "finding_id": None,
+                        "proposal_id": int(ir["proposal_id"]),
+                        "tags": tags,
+                        "target_path": (
+                            Path(str(ir["proposed_path"])).as_posix()
+                            if ir["proposed_path"]
+                            else None
+                        ),
+                    }
+                else:
+                    work_by_path[p_str]["tags"].update(tags)
+
+    # Fallback for batches created with explicit items before Pass 7: recover any failed/in-progress item rows
+    if not work_by_path:
+        item_rows = conn.execute(
+            """
+            SELECT * FROM music_rollback_items
+            WHERE batch_id = ? AND status NOT IN ('completed', 'skipped', 'rolled_back')
+            ORDER BY id ASC
+            """,
+            (int(batch_row["id"]),),
+        ).fetchall()
+        for ir in item_rows:
+            p_str = Path(str(ir["original_path"])).as_posix()
+            raw_tags = json.loads(ir["applied_tags_json"] or "{}")
+            work_by_path[p_str] = {
+                "path": p_str,
+                "track_id": ir["track_id"],
+                "finding_id": ir["finding_id"],
+                "proposal_id": ir["proposal_id"],
+                "tags": sanitize_tag_fields(raw_tags if isinstance(raw_tags, dict) else {}),
+                "target_path": (
+                    Path(str(ir["new_path"])).as_posix()
+                    if ir["new_path"] and str(ir["new_path"]) != str(ir["original_path"])
+                    else None
+                ),
+            }
+
+    return list(work_by_path.values())
+
+
+def resume_music_apply_batch(
+    batch_id: int,
+    *,
+    db_path: Optional[Path] = None,
+    wait: bool = False,
+    strip_mb_ids: bool = True,
+    music_root: Optional[Path] = None,
+    roots: Optional[list[tuple[str, Path]]] = None,
+    jellyfin_client: Optional[Any] = None,
+) -> Optional[dict[str, Any]]:
+    """
+    Resume an `interrupted` or `failed` `music_rollback_batches` run by computing
+    remaining unprocessed tracks (skipping items already `completed` or `skipped`),
+    creating a brand-new child rollback batch that preserves the original batch's
+    audit history intact, and launching a fresh background worker for remaining work.
+    """
+    init_db(db_path)
+    with db_session(db_path) as conn:
+        batch_row = conn.execute(
+            "SELECT * FROM music_rollback_batches WHERE id = ?",
+            (int(batch_id),),
+        ).fetchone()
+        if batch_row is None:
+            return None
+
+        orig_status = str(batch_row["status"])
+        if orig_status not in {"interrupted", "failed"}:
+            raise ValueError(
+                f"Music batch #{batch_id} has status '{orig_status}'; only 'interrupted' or 'failed' batches can be resumed"
+            )
+
+        all_work = _reconstruct_batch_work_items(conn, batch_row)
+        done_rows = conn.execute(
+            """
+            SELECT original_path, new_path
+            FROM music_rollback_items
+            WHERE batch_id = ? AND status IN ('completed', 'skipped')
+            """,
+            (int(batch_id),),
+        ).fetchall()
+
+    done_paths: set[str] = set()
+    for dr in done_rows:
+        if dr["original_path"]:
+            done_paths.add(Path(str(dr["original_path"])).as_posix())
+        if dr["new_path"]:
+            done_paths.add(Path(str(dr["new_path"])).as_posix())
+
+    remaining_work = [
+        w for w in all_work if Path(str(w["path"])).as_posix() not in done_paths
+    ]
+    if not remaining_work:
+        raise ValueError(f"Music batch #{batch_id} has no remaining unprocessed tracks to resume")
+
+    keys = set(batch_row.keys())
+    relocate_files = bool(batch_row["relocate_files"])
+    trigger_jf = (
+        bool(batch_row["trigger_jellyfin_refresh"])
+        if "trigger_jellyfin_refresh" in keys
+        else True
+    )
+    orig_fids = [
+        int(x)
+        for x in (
+            json.loads(batch_row["finding_ids_json"] or "[]")
+            if "finding_ids_json" in keys
+            else []
+        )
+    ]
+    orig_pids = [
+        int(x)
+        for x in (
+            json.loads(batch_row["proposal_ids_json"] or "[]")
+            if "proposal_ids_json" in keys
+            else []
+        )
+    ]
+
+    # Confine all remaining paths inside allowed music roots before spawning worker
+    allowed_roots = _resolve_music_allowed_roots(music_root=music_root, roots=roots)
+    for work in remaining_work:
+        ensure_within_roots(Path(work["path"]), allowed_roots)
+        if relocate_files and work.get("target_path"):
+            ensure_within_roots(Path(work["target_path"]), allowed_roots)
+
+    now = _utc_now()
+    job_id = f"mm-music-{uuid.uuid4().hex[:12]}"
+    desc = (
+        f"Resumed from batch #{batch_id} "
+        f"({len(remaining_work)} remaining track{'s' if len(remaining_work) != 1 else ''})"
+    )
+
+    with db_write_session(db_path) as write_conn:
+        cur = write_conn.execute(
+            """
+            INSERT INTO music_rollback_batches (
+                status, created_at, started_at, description, job_id,
+                relocate_files, total_items, processed_items,
+                succeeded_items, skipped_items, failed_items,
+                trigger_jellyfin_refresh, finding_ids_json, proposal_ids_json,
+                work_items_json, resumed_from_batch_id, notes
+            ) VALUES ('in_progress', ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                now,
+                now,
+                desc,
+                job_id,
+                1 if relocate_files else 0,
+                len(remaining_work),
+                1 if trigger_jf else 0,
+                json.dumps(orig_fids),
+                json.dumps(orig_pids),
+                json.dumps(remaining_work),
+                int(batch_id),
+                desc,
+            ),
+        )
+        new_batch_id = int(cur.lastrowid)
+
+    if wait:
+        return execute_music_apply_batch(
+            new_batch_id,
+            remaining_work,
+            db_path=db_path,
+            relocate_files=relocate_files,
+            strip_mb_ids=strip_mb_ids,
+            trigger_jellyfin_refresh_flag=trigger_jf,
+            finding_ids=orig_fids,
+            proposal_ids=orig_pids,
+            music_root=music_root,
+            roots=roots,
+            jellyfin_client=jellyfin_client,
+        )
+
+    worker = threading.Thread(
+        target=_run_music_apply_worker_safe,
+        args=(new_batch_id, remaining_work),
+        kwargs={
+            "db_path": db_path,
+            "relocate_files": relocate_files,
+            "strip_mb_ids": strip_mb_ids,
+            "trigger_jellyfin_refresh_flag": trigger_jf,
+            "finding_ids": orig_fids,
+            "proposal_ids": orig_pids,
+            "music_root": music_root,
+            "roots": roots,
+            "jellyfin_client": jellyfin_client,
+        },
+        name=f"mm-music-apply-{new_batch_id}",
+        daemon=True,
+    )
+    with _MUSIC_LIVE_LOCK:
+        _ACTIVE_MUSIC_WORKERS[new_batch_id] = worker
+    _update_music_live(
+        active=True,
+        batch_id=new_batch_id,
+        processed=0,
+        total=len(remaining_work),
+        current_file=None,
+        status="in_progress",
+    )
+    worker.start()
+
+    initial = get_music_rollback_batch(
+        db_path=db_path,
+        batch_id=new_batch_id,
+        include_items=False,
+    )
     assert initial is not None
     return initial
 
@@ -2142,51 +2766,19 @@ def rollback_music_batch(
     for tr_chunk in chunk_ids(track_restores):
         with db_write_session(db_path) as wconn:
             for tr in tr_chunk:
-                wconn.execute(
-                    """
-                    UPDATE music_tracks
-                    SET path = ?, filename = ?, artist = ?, album_artist = ?,
-                        album = ?, title = ?, track_no = ?, disc_no = ?, year = ?,
-                        mtime = ?, file_size = ?
-                    WHERE path = ?
-                    """,
-                    (
-                        tr["orig_path"],
-                        tr["filename"],
-                        tr["artist"],
-                        tr["album_artist"],
-                        tr["album"],
-                        tr["title"],
-                        tr["track_no"],
-                        tr["disc_no"],
-                        tr["year"],
-                        tr["mtime"],
-                        tr["file_size"],
-                        tr["lookup_path"],
-                    ),
-                )
-                wconn.execute(
-                    """
-                    UPDATE tracks
-                    SET path = ?, folder_path = ?, artist = ?, album_artist = ?,
-                        album = ?, title = ?, track_no = ?, disc_no = ?, year = ?,
-                        mtime = ?, file_size = ?
-                    WHERE path = ?
-                    """,
-                    (
-                        tr["orig_path"],
-                        Path(tr["orig_path"]).parent.as_posix(),
-                        tr["artist"],
-                        tr["album_artist"],
-                        tr["album"],
-                        tr["title"],
-                        tr["track_no"],
-                        tr["disc_no"],
-                        tr["year"],
-                        tr["mtime"],
-                        tr["file_size"],
-                        tr["lookup_path"],
-                    ),
+                _sync_track_tables(
+                    wconn,
+                    lookup_path=tr["lookup_path"],
+                    new_path=tr["orig_path"],
+                    artist=tr["artist"],
+                    album_artist=tr["album_artist"],
+                    album=tr["album"],
+                    title=tr["title"],
+                    track_no=tr["track_no"],
+                    disc_no=tr["disc_no"],
+                    year=tr["year"],
+                    mtime=tr["mtime"],
+                    file_size=tr["file_size"],
                 )
 
     # Reopen resolved audit findings & proposals if rollback completed cleanly

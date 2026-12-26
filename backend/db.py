@@ -742,6 +742,27 @@ def _migration_007_mm_pass6_intake(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_008_mm_pass7_batch_resume(conn: sqlite3.Connection) -> None:
+    _add_column_if_missing(
+        conn, "music_rollback_batches", "work_items_json", "TEXT"
+    )
+    _add_column_if_missing(
+        conn, "music_rollback_batches", "resumed_from_batch_id", "INTEGER"
+    )
+
+
+def _migration_009_mm_pass9_integrity_and_double_verify(conn: sqlite3.Connection) -> None:
+    _add_column_if_missing(
+        conn, "video_files", "corrupt_zero_offset", "INTEGER"
+    )
+    _add_column_if_missing(
+        conn, "video_jobs", "double_verified", "INTEGER NOT NULL DEFAULT 0"
+    )
+    _add_column_if_missing(
+        conn, "video_jobs", "verification_summary", "TEXT"
+    )
+
+
 MIGRATIONS: tuple[tuple[int, str, object], ...] = (
     (1, "legacy_music_tables", _migration_001_legacy_music_tables),
     (2, "media_medic_unified_schema", _migration_002_media_medic_unified_schema),
@@ -750,6 +771,8 @@ MIGRATIONS: tuple[tuple[int, str, object], ...] = (
     (5, "mm_pass4_video_inspector_and_arr", _migration_005_mm_pass4_video_inspector_and_arr),
     (6, "mm_pass5_video_worker", _migration_006_mm_pass5_video_worker),
     (7, "mm_pass6_intake", _migration_007_mm_pass6_intake),
+    (8, "mm_pass7_batch_resume", _migration_008_mm_pass7_batch_resume),
+    (9, "mm_pass9_integrity_and_double_verify", _migration_009_mm_pass9_integrity_and_double_verify),
 )
 
 

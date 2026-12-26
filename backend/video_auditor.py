@@ -163,6 +163,80 @@ def run_ffprobe(file_path: Path, *, timeout: float = 30.0) -> dict[str, Any]:
     return payload
 
 
+_ZERO_SLICE_4K: bytes = b"\x00" * 4096
+
+
+def _format_byte_offset(offset: Optional[int]) -> str:
+    if offset is None or offset < 0:
+        return "0 B"
+    if offset >= 1024 ** 3:
+        return f"{offset / (1024 ** 3):.2f} GB ({offset:,} B)"
+    if offset >= 1024 ** 2:
+        return f"{offset / (1024 ** 2):.2f} MB ({offset:,} B)"
+    if offset >= 1024:
+        return f"{offset / 1024:.1f} KB ({offset:,} B)"
+    return f"{offset:,} B"
+
+
+def check_file_nonzero_slices(path: str | Path, slices: int = 12) -> tuple[bool, Optional[int]]:
+    """
+    Fast zero-fill & truncation detector.
+    Samples 4KB at `slices` (default 12) evenly spaced byte offsets from 5% to 99.5% of file size
+    (completes in <20ms even on 50+ GB 4K remuxes).
+    Returns `(False, bad_offset)` if any sampled 4KB block is 100% `0x00` zero bytes,
+    or `(True, None)` if every sampled slice contains non-zero media data.
+    """
+    block_size = 4096
+    file_path = Path(path)
+    try:
+        file_size = int(file_path.stat().st_size)
+    except OSError:
+        return False, 0
+
+    if file_size <= 0:
+        return False, 0
+
+    n_slices = max(1, int(slices))
+    try:
+        with open(file_path, "rb") as fh:
+            if file_size <= block_size:
+                chunk = fh.read(file_size)
+                if not chunk or chunk == (b"\x00" * len(chunk)):
+                    return False, 0
+                return True, None
+
+            max_offset = max(0, file_size - block_size)
+            start_pct = 0.05
+            end_pct = 0.995
+            offsets: list[int] = []
+            seen: set[int] = set()
+            for idx in range(n_slices):
+                frac = (
+                    0.5
+                    if n_slices == 1
+                    else start_pct + (end_pct - start_pct) * (idx / (n_slices - 1))
+                )
+                off = min(int(file_size * frac), max_offset)
+                if off not in seen:
+                    seen.add(off)
+                    offsets.append(off)
+
+            for offset in offsets:
+                fh.seek(offset)
+                chunk = fh.read(block_size)
+                if not chunk:
+                    return False, offset
+                if len(chunk) == block_size:
+                    if chunk == _ZERO_SLICE_4K:
+                        return False, offset
+                elif chunk == (b"\x00" * len(chunk)):
+                    return False, offset
+    except OSError:
+        return False, 0
+
+    return True, None
+
+
 def parse_ffprobe_payload(
     payload: dict[str, Any],
     *,
@@ -1346,6 +1420,9 @@ def _row_to_video_record(
         "is_foreign_film": bool(row["is_foreign_film"]),
         "review_required": bool(row["review_required"]),
         "roku_status": str(row["roku_status"] or "REVIEW_REQUIRED"),
+        "corrupt_zero_offset": row["corrupt_zero_offset"]
+        if "corrupt_zero_offset" in row.keys()
+        else None,
         "last_probed_at": row["last_probed_at"] or row["inspected_at"],
         "probe_error": row["probe_error"],
         "streams": streams,
@@ -1516,8 +1593,29 @@ def inspect_and_upsert_video_file(
 
         roku_status = plan["roku_status"]
         findings = list(plan["findings"])
+        corrupt_zero_offset: Optional[int] = None
+
+        if abs_path.is_file():
+            slices_ok, bad_offset = check_file_nonzero_slices(str(abs_path), slices=12)
+            if not slices_ok:
+                corrupt_zero_offset = int(bad_offset) if bad_offset is not None else 0
+                roku_status = "CORRUPT_FILE"
+                findings.insert(
+                    0,
+                    {
+                        "code": "CORRUPT_FILE",
+                        "severity": "HIGH",
+                        "summary": (
+                            f"Zero-filled or truncated media detected at offset "
+                            f"{_format_byte_offset(corrupt_zero_offset)}."
+                        ),
+                        "recommended_action": "Replace or re-acquire this corrupt media file; remux queueing is disabled.",
+                    },
+                )
+
         if probe_error:
-            roku_status = "REVIEW_REQUIRED"
+            if roku_status != "CORRUPT_FILE":
+                roku_status = "REVIEW_REQUIRED"
             findings.append(
                 {
                     "code": "FFPROBE_ERROR",
@@ -1540,7 +1638,7 @@ def inspect_and_upsert_video_file(
                 INSERT INTO video_files (
                     library_type, path, file_path, rel_path, title, year,
                     file_size, size_bytes, mtime_ns, duration_sec, container,
-                    video_codec, overall_bitrate, roku_status,
+                    video_codec, overall_bitrate, roku_status, corrupt_zero_offset,
                     origin_lang, origin_confidence, origin_source,
                     is_foreign_film, review_required, origin_reasons_json,
                     radarr_movie_id, sonarr_series_id, sonarr_episode_file_id,
@@ -1549,7 +1647,7 @@ def inspect_and_upsert_video_file(
                 ) VALUES (
                     ?, ?, ?, ?, ?, ?,
                     ?, ?, ?, ?, ?,
-                    ?, ?, ?,
+                    ?, ?, ?, ?,
                     ?, ?, ?,
                     ?, ?, ?,
                     ?, ?, ?,
@@ -1572,6 +1670,7 @@ def inspect_and_upsert_video_file(
                     file_meta["video_codec"],
                     file_meta["overall_bitrate"],
                     roku_status,
+                    corrupt_zero_offset,
                     origin.origin_lang,
                     origin.origin_confidence,
                     origin.origin_source,
@@ -1600,7 +1699,7 @@ def inspect_and_upsert_video_file(
                 UPDATE video_files
                 SET library_type = ?, path = ?, file_path = ?, rel_path = ?, title = ?, year = ?,
                     file_size = ?, size_bytes = ?, mtime_ns = ?, duration_sec = ?, container = ?,
-                    video_codec = ?, overall_bitrate = ?, roku_status = ?,
+                    video_codec = ?, overall_bitrate = ?, roku_status = ?, corrupt_zero_offset = ?,
                     origin_lang = ?, origin_confidence = ?, origin_source = ?,
                     is_foreign_film = ?, review_required = ?, origin_reasons_json = ?,
                     radarr_movie_id = ?, sonarr_series_id = ?, sonarr_episode_file_id = ?,
@@ -1624,6 +1723,7 @@ def inspect_and_upsert_video_file(
                     file_meta["video_codec"],
                     file_meta["overall_bitrate"],
                     roku_status,
+                    corrupt_zero_offset,
                     origin.origin_lang,
                     origin.origin_confidence,
                     origin.origin_source,
@@ -1747,6 +1847,7 @@ def scan_video_libraries(
         "REMUX_AUDIO_ONLY": 0,
         "VIDEO_TRANSCODE_NEEDED": 0,
         "REVIEW_REQUIRED": 0,
+        "CORRUPT_FILE": 0,
     }
     foreign_count = 0
     roots_present: dict[str, bool] = {}
@@ -1868,6 +1969,7 @@ def list_video_library(
             "REMUX_AUDIO_ONLY": 0,
             "VIDEO_TRANSCODE_NEEDED": 0,
             "REVIEW_REQUIRED": 0,
+            "CORRUPT_FILE": 0,
         }
         library_counts: dict[str, int] = {"movie": 0, "tv": 0}
         foreign_total = 0
@@ -1950,6 +2052,14 @@ def get_video_plan(
         foreign_default_audio=foreign_default_audio or row["user_default_audio"],
     )
 
+    corrupt_offset = (
+        row["corrupt_zero_offset"] if "corrupt_zero_offset" in row.keys() else None
+    )
+    if str(row["roku_status"] or "") == "CORRUPT_FILE" or corrupt_offset is not None:
+        plan["roku_status"] = "CORRUPT_FILE"
+        plan["action_needed"] = False
+        plan["corrupt_zero_offset"] = corrupt_offset
+
     return {
         "video": _row_to_video_record(row, streams, findings),
         **plan,
@@ -2013,6 +2123,31 @@ def override_video_origin(
             foreign_default_audio=effective_default,
         )
 
+        existing_corrupt_offset = (
+            row["corrupt_zero_offset"] if "corrupt_zero_offset" in row.keys() else None
+        )
+        effective_roku_status = (
+            "CORRUPT_FILE"
+            if (str(row["roku_status"] or "") == "CORRUPT_FILE" or existing_corrupt_offset is not None)
+            else plan["roku_status"]
+        )
+        effective_findings = list(plan["findings"])
+        if effective_roku_status == "CORRUPT_FILE":
+            plan["roku_status"] = "CORRUPT_FILE"
+            plan["action_needed"] = False
+            effective_findings.insert(
+                0,
+                {
+                    "code": "CORRUPT_FILE",
+                    "severity": "HIGH",
+                    "summary": (
+                        f"Zero-filled or truncated media detected at offset "
+                        f"{_format_byte_offset(existing_corrupt_offset)}."
+                    ),
+                    "recommended_action": "Replace or re-acquire this corrupt media file; remux queueing is disabled.",
+                },
+            )
+
         conn.execute(
             """
             UPDATE video_files
@@ -2032,7 +2167,7 @@ def override_video_origin(
                 origin.origin_confidence,
                 1 if origin.is_foreign_film else 0,
                 json.dumps(list(origin.reasons)),
-                plan["roku_status"],
+                effective_roku_status,
                 effective_default,
                 now_iso,
                 video_id,
@@ -2040,7 +2175,7 @@ def override_video_origin(
         )
 
         conn.execute("DELETE FROM video_audit_findings WHERE video_file_id = ?", (video_id,))
-        for f in plan["findings"]:
+        for f in effective_findings:
             conn.execute(
                 """
                 INSERT INTO video_audit_findings (
@@ -2066,3 +2201,79 @@ def override_video_origin(
         "video": _row_to_video_record(updated_row, streams, stored_findings),
         "plan": plan,
     }
+
+
+def reprobe_video_files(
+    video_file_ids: list[int],
+    *,
+    db_path: Optional[Path] = None,
+    settings: Optional[RuntimeSettings] = None,
+    probe_fn: Optional[ProbeFn] = None,
+) -> dict[str, Any]:
+    """Targeted ffprobe re-inspection for a specific list of video_files IDs."""
+    cfg = settings or get_settings()
+    target_db = db_path or get_db_path()
+    init_db(target_db)
+
+    unique_ids: list[int] = []
+    seen: set[int] = set()
+    for raw_id in video_file_ids:
+        vid = int(raw_id)
+        if vid > 0 and vid not in seen:
+            seen.add(vid)
+            unique_ids.append(vid)
+
+    if not unique_ids:
+        return {"reprobed": 0, "failed": 0, "items": [], "errors": []}
+
+    rows_by_id: dict[int, dict[str, Any]] = {}
+    placeholders = ",".join("?" for _ in unique_ids)
+    with db_session(target_db) as conn:
+        for row in conn.execute(
+            f"SELECT id, file_path, path, library_type FROM video_files WHERE id IN ({placeholders})",
+            tuple(unique_ids),
+        ).fetchall():
+            rows_by_id[int(row["id"])] = dict(row)
+
+    items: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+
+    for vid in unique_ids:
+        row = rows_by_id.get(vid)
+        if row is None:
+            errors.append({"video_file_id": vid, "error": "Video file not found"})
+            continue
+
+        file_path_str = str(row.get("file_path") or row.get("path") or "").strip()
+        if not file_path_str:
+            errors.append({"video_file_id": vid, "error": "Missing file path"})
+            continue
+
+        fpath = Path(file_path_str)
+        if not fpath.exists():
+            errors.append({"video_file_id": vid, "error": f"File not found on disk: {file_path_str}"})
+            continue
+
+        lib_type = str(row.get("library_type") or "movie").lower()
+        lib_root = cfg.tv_root if lib_type == "tv" else cfg.movies_root
+        try:
+            res = inspect_and_upsert_video_file(
+                fpath,
+                library_type=lib_type if lib_type in {"movie", "tv"} else "movie",
+                library_root=lib_root,
+                db_path=target_db,
+                settings=cfg,
+                probe_fn=probe_fn,
+                force_reprobe=True,
+            )
+            items.append(res["video"])
+        except Exception as exc:
+            errors.append({"video_file_id": vid, "error": str(exc)})
+
+    return {
+        "reprobed": len(items),
+        "failed": len(errors),
+        "items": items,
+        "errors": errors,
+    }
+

@@ -1,6 +1,5 @@
 import {ChevronDown, ChevronRight} from 'lucide-react';
 import type {AlbumBlock, IssueType} from '../lib/api';
-import {createSpecularHandlers} from '../lib/specular-fx';
 import {
   cn,
   formatBitrate,
@@ -29,7 +28,6 @@ export function AlbumBlockCard({
   onToggle,
   nested = false,
 }: AlbumBlockCardProps) {
-  const specular = createSpecularHandlers<HTMLButtonElement>();
   const hasSplit = block.issue_types.includes('split_album');
   const hasIssues = block.issue_types.length > 0;
   const staggerSlot =
@@ -56,8 +54,7 @@ export function AlbumBlockCard({
             ? `Hide tracks for album ${block.album} by ${block.album_artist}`
             : `Inspect tracks for album ${block.album} by ${block.album_artist}`
         }
-        {...specular}
-        className="archival-specular archival-tab-transition flex w-full items-start justify-between gap-4 px-4 py-3.5 text-left hover:bg-surface-elevated/60 cursor-pointer"
+        className="archival-tab-transition flex w-full items-start justify-between gap-4 px-4 py-3.5 text-left hover:bg-surface-elevated/60 cursor-pointer"
       >
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">

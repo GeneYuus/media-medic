@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import ast
 import base64
 import hashlib
+import json
 import logging
 import os
 import struct
@@ -207,19 +209,116 @@ def _should_strip_mb_ids(tags: dict[str, Any], strip_mb_ids: bool) -> bool:
     return "album" in tags or "album_artist" in tags
 
 
-def _clean_text(value: Any) -> Optional[str]:
-    if value is None:
+def _looks_like_diff_dict_str(s: str) -> bool:
+    if not (s.startswith("{") and s.endswith("}")):
+        return False
+    has_from_to = ("'from'" in s or '"from"' in s) and ("'to'" in s or '"to"' in s)
+    has_wrapper_key = (
+        "'to'" in s
+        or '"to"' in s
+        or "'value'" in s
+        or '"value"' in s
+        or "'target'" in s
+        or '"target"' in s
+    )
+    return has_from_to or has_wrapper_key
+
+
+def unwrap_tag_value(val: Any) -> Any:
+    """
+    Recursively unwrap diff dicts ({"from": ..., "to": ...}, "value", "target")
+    or stringified diff dicts up to 30 iterations. Rejects any remaining dict/list
+    (or unparseable diff-dict string) by returning None instead of stringifying it.
+    """
+    cur = val
+    for _ in range(30):
+        if isinstance(cur, dict):
+            if "to" in cur:
+                cur = cur["to"]
+                continue
+            if "value" in cur:
+                cur = cur["value"]
+                continue
+            if "target" in cur:
+                cur = cur["target"]
+                continue
+            return None
+        if isinstance(cur, str):
+            s = cur.strip()
+            if _looks_like_diff_dict_str(s):
+                parsed = None
+                try:
+                    parsed = json.loads(s)
+                except Exception:
+                    try:
+                        parsed = ast.literal_eval(s)
+                    except Exception:
+                        parsed = None
+                if isinstance(parsed, dict) and (
+                    "to" in parsed or "value" in parsed or "target" in parsed
+                ):
+                    cur = parsed
+                    continue
+                if ("'from'" in s or '"from"' in s) and ("'to'" in s or '"to"' in s):
+                    return None
+        break
+
+    if isinstance(cur, (dict, list, tuple, set)):
         return None
-    text = str(value).strip()
+    if isinstance(cur, str):
+        s = cur.strip()
+        if (
+            s.startswith("{")
+            and s.endswith("}")
+            and ("'from'" in s or '"from"' in s)
+            and ("'to'" in s or '"to"' in s)
+        ):
+            return None
+    return cur
+
+
+def sanitize_tag_fields(
+    tags: Optional[dict[str, Any]],
+    *,
+    drop_none: bool = False,
+) -> dict[str, Any]:
+    """
+    Apply `unwrap_tag_value` across every tag entry in a dict.
+    - Explicit None values are preserved unless `drop_none=True`.
+    - Non-None values that unwrap to None (e.g., raw dict/list/corrupt diff strings)
+      are rejected and omitted so they can never overwrite valid tags or enter SQLite.
+    """
+    cleaned: dict[str, Any] = {}
+    for key, raw_val in (tags or {}).items():
+        if raw_val is None:
+            if not drop_none:
+                cleaned[key] = None
+            continue
+        val = unwrap_tag_value(raw_val)
+        if val is None:
+            logger.warning("Rejected non-scalar/corrupt tag value for key '%s'", key)
+            continue
+        cleaned[key] = val
+    return cleaned
+
+
+def _clean_text(value: Any) -> Optional[str]:
+    unwrapped = unwrap_tag_value(value)
+    if unwrapped is None or isinstance(unwrapped, (dict, list, tuple, set)):
+        return None
+    text = str(unwrapped).strip()
     return text if text else None
 
 
 def _parse_int_prefix(value: Any) -> Optional[int]:
-    if value is None:
+    unwrapped = unwrap_tag_value(value)
+    if unwrapped is None or isinstance(unwrapped, (dict, list, tuple, set)):
         return None
-    if isinstance(value, int):
-        return value
-    s = str(value).strip()
+    if isinstance(unwrapped, bool):
+        return None
+    if isinstance(unwrapped, int):
+        return unwrapped
+    s = str(unwrapped).strip()
     if not s:
         return None
     head = s.split("/", 1)[0].strip()
@@ -230,15 +329,21 @@ def _parse_int_prefix(value: Any) -> Optional[int]:
 
 
 def _format_part_string(num: Any, total: Any = None) -> Optional[str]:
-    if num is None:
+    clean_num = unwrap_tag_value(num)
+    if clean_num is None or isinstance(clean_num, (dict, list, tuple, set)):
         return None
-    s_num = str(num).strip()
+    s_num = str(clean_num).strip()
     if not s_num:
         return None
     if "/" in s_num:
         return s_num
-    if total is not None and str(total).strip():
-        return f"{s_num}/{str(total).strip()}"
+    clean_total = unwrap_tag_value(total)
+    if (
+        clean_total is not None
+        and not isinstance(clean_total, (dict, list, tuple, set))
+        and str(clean_total).strip()
+    ):
+        return f"{s_num}/{str(clean_total).strip()}"
     return s_num
 
 
@@ -759,7 +864,8 @@ def write_audio_tags(
             ),
         )
 
-    fields = dict(tags or {})
+    # Universal tag-unwrap guard right before mutagen/stdlib file writer executes
+    fields = sanitize_tag_fields(tags)
     stripped_mb: dict[str, list[str]] = {}
     id3_version: Optional[str] = None
 
@@ -1428,5 +1534,7 @@ __all__ = [
     "is_appledouble_path",
     "read_audio_tags_snapshot",
     "restore_audio_tags_snapshot",
+    "sanitize_tag_fields",
+    "unwrap_tag_value",
     "write_audio_tags",
 ]

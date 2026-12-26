@@ -1,5 +1,17 @@
-import {Check, CheckCheck, ChevronDown, ChevronRight, Play, RefreshCw, RotateCcw, Search, X} from 'lucide-react';
-import {useCallback, useEffect, useState} from 'react';
+import {
+  CheckCheck,
+  ChevronDown,
+  ChevronRight,
+  Layers,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  X,
+} from 'lucide-react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {BulkActionBar, FluentCheckbox} from '../components/BulkActionBar';
+import {useActivity} from '../context/ActivityContext';
 import {
   applyMusicFindings,
   dismissMusicAuditFinding,
@@ -92,6 +104,8 @@ export function MusicAnomalyAuditor({
   onTriggerScan,
   onFindingsApplied,
 }: MusicAnomalyAuditorProps) {
+  const {startActivity, updateActivity, completeActivity, failActivity, pushNotice} = useActivity();
+
   const [statusFilter, setStatusFilter] = useState<AuditFindingStatusFilter>('open');
   const [severityFilter, setSeverityFilter] = useState<AuditSeverityFilter>('ALL');
   const [codeFilter, setCodeFilter] = useState<DetectorCodeFilter>('ALL');
@@ -103,15 +117,16 @@ export function MusicAnomalyAuditor({
   const [lastRun, setLastRun] = useState<MusicAuditRunResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
-  const [applyingSelected, setApplyingSelected] = useState(false);
-  const [applyStatusMessage, setApplyStatusMessage] = useState<string | null>(null);
-  const [selectedMap, setSelectedMap] = useState(() => new Map<number, MusicAuditFindingRecord>());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [selectedMap, setSelectedMap] = useState(
+    () => new Map<number, MusicAuditFindingRecord>(),
+  );
   const [selectingAll, setSelectingAll] = useState(false);
-  const selectedIds = selectedMap;
   const [mutatingId, setMutatingId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [expandedIds, setExpandedIds] = useState<Set<number>>(() => new Set());
+  const [expandedIds, setExpandedIds] = useState(() => new Set<number>());
   const [dismissReasons, setDismissReasons] = useState<Record<number, string>>({});
+  const anchorIdRef = useRef<number | null>(null);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -145,20 +160,51 @@ export function MusicAnomalyAuditor({
     void loadFindings();
   }, [loadFindings]);
 
+  // Escape key clears selection when not editing an input
+  useEffect(() => {
+    if (selectedMap.size === 0) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      setSelectedMap(new Map());
+      anchorIdRef.current = null;
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedMap.size]);
+
   const handleRunAudit = useCallback(async () => {
     setRunning(true);
     setError(null);
+    const actId = startActivity({
+      kind: 'scan',
+      label: 'Music Anomaly Audit',
+      stage: 'Auditing',
+      percent: null,
+    });
     try {
       const res = await runMusicAudit();
       setLastRun(res);
       setPage(1);
       await loadFindings();
+      completeActivity(actId, `${res.total_open} open finding(s)`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to execute music anomaly audit');
+      const msg = err instanceof Error ? err.message : 'Failed to execute music anomaly audit';
+      setError(msg);
+      failActivity(actId, msg);
     } finally {
       setRunning(false);
     }
-  }, [loadFindings]);
+  }, [loadFindings, startActivity, completeActivity, failActivity]);
 
   const handleDismiss = useCallback(
     async (findingId: number) => {
@@ -167,14 +213,21 @@ export function MusicAnomalyAuditor({
       try {
         const reason = dismissReasons[findingId]?.trim() || undefined;
         await dismissMusicAuditFinding(findingId, reason);
+        setSelectedMap((prev) => {
+          if (!prev.has(findingId)) return prev;
+          const next = new Map(prev);
+          next.delete(findingId);
+          return next;
+        });
         await loadFindings();
+        onFindingsApplied?.();
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to dismiss finding');
       } finally {
         setMutatingId(null);
       }
     },
-    [dismissReasons, loadFindings],
+    [dismissReasons, loadFindings, onFindingsApplied],
   );
 
   const handleReopen = useCallback(
@@ -184,13 +237,14 @@ export function MusicAnomalyAuditor({
       try {
         await reopenMusicAuditFinding(findingId);
         await loadFindings();
+        onFindingsApplied?.();
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to reopen finding');
       } finally {
         setMutatingId(null);
       }
     },
-    [loadFindings],
+    [loadFindings, onFindingsApplied],
   );
 
   const toggleExpand = (id: number) => {
@@ -202,11 +256,23 @@ export function MusicAnomalyAuditor({
     });
   };
 
-  const [stagedAnomalies, setStagedAnomalies] = useState<StagedAnomalyItem[]>(() => getStagedAnomalies());
-  useEffect(() => subscribeStagedAnomalies(() => setStagedAnomalies(getStagedAnomalies())), []);
-  const stagedIds = new Set(stagedAnomalies.map((x) => x.id));
+  const [stagedAnomalies, setStagedAnomalies] = useState<StagedAnomalyItem[]>(() =>
+    getStagedAnomalies(),
+  );
+  useEffect(
+    () => subscribeStagedAnomalies(() => setStagedAnomalies(getStagedAnomalies())),
+    [],
+  );
+  const stagedIds = useMemo(
+    () => new Set(stagedAnomalies.map((x) => x.id)),
+    [stagedAnomalies],
+  );
   const rawItems = data?.items ?? [];
-  const items = statusFilter === 'open' ? rawItems.filter((f) => !stagedIds.has(f.id)) : rawItems;
+  const items = useMemo(
+    () =>
+      statusFilter === 'open' ? rawItems.filter((f) => !stagedIds.has(f.id)) : rawItems,
+    [statusFilter, rawItems, stagedIds],
+  );
   const counts = data?.counts;
   const openCount = counts?.by_status.open ?? 0;
   const dismissedCount = counts?.by_status.dismissed ?? 0;
@@ -214,15 +280,37 @@ export function MusicAnomalyAuditor({
   const mediumCount = counts?.by_severity.MEDIUM ?? 0;
   const lowCount = counts?.by_severity.LOW ?? 0;
 
-  const openPageItems = items.filter((f) => f.status === 'open');
+  const openPageItems = useMemo(
+    () => items.filter((f) => f.status === 'open'),
+    [items],
+  );
   const allPageSelected =
     openPageItems.length > 0 && openPageItems.every((f) => selectedMap.has(f.id));
+  const somePageSelected =
+    !allPageSelected && openPageItems.some((f) => selectedMap.has(f.id));
 
-  const toggleSelectFinding = (finding: MusicAuditFindingRecord) => {
+  const toggleSelectFinding = (finding: MusicAuditFindingRecord, shiftKey = false) => {
     setSelectedMap((prev) => {
       const next = new Map(prev);
+      if (shiftKey && anchorIdRef.current !== null) {
+        const ordered = openPageItems;
+        const aIdx = ordered.findIndex((f) => f.id === anchorIdRef.current);
+        const bIdx = ordered.findIndex((f) => f.id === finding.id);
+        if (aIdx !== -1 && bIdx !== -1) {
+          const [lo, hi] = aIdx < bIdx ? [aIdx, bIdx] : [bIdx, aIdx];
+          const shouldSelect = !prev.has(finding.id);
+          for (let i = lo; i <= hi; i += 1) {
+            const target = ordered[i];
+            if (shouldSelect) next.set(target.id, target);
+            else next.delete(target.id);
+          }
+          anchorIdRef.current = finding.id;
+          return next;
+        }
+      }
       if (next.has(finding.id)) next.delete(finding.id);
       else next.set(finding.id, finding);
+      anchorIdRef.current = finding.id;
       return next;
     });
   };
@@ -245,7 +333,7 @@ export function MusicAnomalyAuditor({
     try {
       const next = new Map<number, MusicAuditFindingRecord>();
       const totalPages = Math.max(1, data?.total_pages ?? 1);
-      for (let p = 1; p <= totalPages; p++) {
+      for (let p = 1; p <= totalPages; p += 1) {
         const res =
           p === page && data
             ? data
@@ -271,21 +359,6 @@ export function MusicAnomalyAuditor({
     }
   };
 
-  const handleSelectHighConfidence = () => {
-    const next = new Map<number, MusicAuditFindingRecord>();
-    for (const f of items) {
-      if (
-        f.status === 'open' &&
-        (f.severity === 'HIGH' ||
-          f.detector_code === 'SINGLE_ARTIST_AA_MISMATCH' ||
-          f.detector_code === 'CATALOG_OR_DATE_IN_AA')
-      ) {
-        next.set(f.id, f);
-      }
-    }
-    setSelectedMap(next);
-  };
-
   const handleQueueSelected = () => {
     const picked = Array.from(selectedMap.values());
     if (picked.length === 0) return;
@@ -301,17 +374,18 @@ export function MusicAnomalyAuditor({
     );
     setStagedAnomalies(updated);
     setSelectedMap(new Map());
-    setApplyStatusMessage(
-      `Queued ${picked.length} anomaly fix(es) to Apply Batch (${updated.length} total waiting in Apply Batch).`,
+    anchorIdRef.current = null;
+    pushNotice(
+      `Queued ${picked.length} finding(s) to Apply Batch (${updated.length} staged)`,
+      'success',
     );
   };
 
   const handleApplySelected = async () => {
     const picked = Array.from(selectedMap.values());
-    if (picked.length === 0) return;
-    setApplyingSelected(true);
+    if (picked.length === 0 || bulkBusy) return;
+    setBulkBusy(true);
     setError(null);
-    setApplyStatusMessage(`Starting tag update batch for ${picked.length} finding(s)...`);
     try {
       const res = await applyMusicFindings({
         finding_ids: picked.map((f) => f.id),
@@ -320,48 +394,65 @@ export function MusicAnomalyAuditor({
       });
       window.dispatchEvent(new Event('mm:music-batch-started'));
       setSelectedMap(new Map());
-      setApplyStatusMessage(
-        `Batch #${res.batch_id} started for ${picked.length} finding(s). Writing tags...`,
+      anchorIdRef.current = null;
+      pushNotice(
+        `Tag Batch #${res.batch_id} started for ${picked.length} finding(s)`,
+        'info',
       );
-      for (let attempt = 0; attempt < 300; attempt++) {
-        await new Promise((r) => window.setTimeout(r, 1000));
-        const pollResp = await fetch(`/api/music/rollback/${res.batch_id}`);
-        if (!pollResp.ok) break;
-        const status = (await pollResp.json()) as {
-          status?: string;
-          total_items?: number;
-          processed_items?: number;
-          succeeded_items?: number;
-          skipped_items?: number;
-          failed_items?: number;
-          progress_pct?: number;
-          jellyfin_refresh_status?: string | null;
-        };
-        const done = status.processed_items ?? 0;
-        const total = status.total_items ?? 0;
-        const ok = status.succeeded_items ?? 0;
-        const skip = status.skipped_items ?? 0;
-        const fail = status.failed_items ?? 0;
-        const pct = typeof status.progress_pct === 'number' ? ` (${status.progress_pct.toFixed(0)}%)` : '';
-        if (status.status === 'completed' || status.status === 'failed') {
-          const jf = status.jellyfin_refresh_status ? ` | Jellyfin: ${status.jellyfin_refresh_status}` : '';
-          setApplyStatusMessage(
-            `Batch #${res.batch_id} ${status.status}: ${ok} updated, ${skip} skipped, ${fail} failed (${total} track(s))${jf}.`,
-          );
-          break;
-        }
-        setApplyStatusMessage(
-          `Batch #${res.batch_id} running: ${done}/${total} tracks${pct} (${ok} updated, ${skip} skipped, ${fail} failed)...`,
-        );
-      }
       await loadFindings();
       onFindingsApplied?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to apply selected anomaly fixes');
+      const msg = err instanceof Error ? err.message : 'Failed to apply selected anomaly fixes';
+      setError(msg);
+      pushNotice(msg, 'danger');
     } finally {
-      setApplyingSelected(false);
+      setBulkBusy(false);
     }
   };
+
+  const handleDismissSelected = async () => {
+    const picked = Array.from(selectedMap.values());
+    if (picked.length === 0 || bulkBusy) return;
+    setBulkBusy(true);
+    setError(null);
+    const actId = startActivity({
+      kind: 'bulk_op',
+      label: `Dismiss Findings (${picked.length})`,
+      stage: 'Dismissing',
+      percent: 0,
+      detail: `0 / ${picked.length}`,
+    });
+    let ok = 0;
+    let failed = 0;
+    for (let i = 0; i < picked.length; i += 1) {
+      const f = picked[i];
+      try {
+        await dismissMusicAuditFinding(f.id, dismissReasons[f.id]?.trim() || undefined);
+        ok += 1;
+      } catch {
+        failed += 1;
+      }
+      updateActivity(actId, {
+        percent: Math.round(((i + 1) / picked.length) * 100),
+        detail: `${i + 1} / ${picked.length} dismissed`,
+      });
+    }
+    if (failed > 0 && ok === 0) {
+      failActivity(actId, `Failed to dismiss ${failed} finding(s)`);
+    } else {
+      completeActivity(
+        actId,
+        `${ok} dismissed${failed > 0 ? ` (${failed} failed)` : ''}`,
+      );
+    }
+    setSelectedMap(new Map());
+    anchorIdRef.current = null;
+    await loadFindings();
+    onFindingsApplied?.();
+    setBulkBusy(false);
+  };
+
+  const totalMatchingOpen = data?.total ?? openCount;
 
   return (
     <section aria-label="Music Library Anomaly Auditor" className="space-y-6">
@@ -379,7 +470,7 @@ export function MusicAnomalyAuditor({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {stagedAnomalies.length > 0 && (
             <span className="fluent-tabular text-[12px] font-medium text-[var(--fluent-accent)] whitespace-nowrap">
-              {stagedAnomalies.length} queued in Apply Batch
+              {stagedAnomalies.length} staged
             </span>
           )}
           {lastRun && (
@@ -387,39 +478,34 @@ export function MusicAnomalyAuditor({
               {lastRun.elapsed_ms.toFixed(1)} ms · {lastRun.total_open} open
             </span>
           )}
-          <button
-            type="button"
-            onClick={() => {
-              if (selectedIds.size > 0) setSelectedMap(new Map());
-              else void handleSelectAllMatching();
-            }}
-            disabled={(openCount === 0 && selectedIds.size === 0) || selectingAll || applyingSelected}
-            className="fluent-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-45"
-          >
-            {selectedIds.size > 0 ? (
-              <X className="h-3.5 w-3.5" aria-hidden="true" />
-            ) : (
-              <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            <span>
-              {selectingAll
-                ? 'Selecting...'
-                : selectedIds.size > 0
-                  ? `Clear (${selectedIds.size})`
-                  : `Select All (${data?.total ?? openCount})`}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleApplySelected()}
-            disabled={selectedIds.size === 0 || applyingSelected}
-            className="fluent-btn-primary h-[34px] px-3.5 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-45"
-          >
-            <Play className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>
-              {applyingSelected ? 'Applying...' : `Apply Tags (${selectedIds.size})`}
-            </span>
-          </button>
+          {statusFilter === 'open' && totalMatchingOpen > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedMap.size > 0) {
+                  setSelectedMap(new Map());
+                  anchorIdRef.current = null;
+                } else {
+                  void handleSelectAllMatching();
+                }
+              }}
+              disabled={selectingAll || bulkBusy}
+              className="fluent-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-45"
+            >
+              {selectedMap.size > 0 ? (
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span className="fluent-tabular">
+                {selectingAll
+                  ? 'Selecting…'
+                  : selectedMap.size > 0
+                    ? `Clear (${selectedMap.size})`
+                    : `Select All (${totalMatchingOpen})`}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void handleRunAudit()}
@@ -435,32 +521,16 @@ export function MusicAnomalyAuditor({
         </div>
       </div>
 
-      {applyStatusMessage && (
-        <div
-          role="status"
-          className="fluent-card px-4 py-2.5 text-[13px] text-[var(--fluent-success)] flex items-center justify-between gap-2"
-        >
-          <span>{applyStatusMessage}</span>
-          <button
-            type="button"
-            onClick={() => setApplyStatusMessage(null)}
-            className="text-muted-foreground hover:text-foreground cursor-pointer"
-          >
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-        </div>
-      )}
-
       {error && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 border border-danger-border bg-danger-surface px-4 py-2.5 text-[13px] text-danger"
+          className="flex flex-wrap items-center justify-between gap-3 border border-danger-border bg-danger-surface px-4 py-2.5 text-[13px] text-danger rounded-[8px]"
         >
           <span>{error}</span>
           <button
             type="button"
             onClick={() => void loadFindings()}
-            className="border border-danger-border px-3 py-1 text-[12px] font-medium hover:bg-background cursor-pointer"
+            className="border border-danger-border px-3 py-1 text-[12px] font-medium hover:bg-background cursor-pointer rounded-[6px]"
           >
             Retry
           </button>
@@ -468,7 +538,7 @@ export function MusicAnomalyAuditor({
       )}
 
       {/* 4-Column Severity & Dismissal KPI Strip */}
-      <div className="archival-card grid grid-cols-2 bg-surface sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-border-side">
+      <div className="archival-card grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-border-side overflow-hidden">
         <button
           type="button"
           onClick={() => {
@@ -477,8 +547,8 @@ export function MusicAnomalyAuditor({
             setPage(1);
           }}
           className={cn(
-            'px-4 py-3 text-left space-y-0.5 transition-colors cursor-pointer hover:bg-background/60',
-            statusFilter === 'open' && severityFilter === 'HIGH' && 'bg-background',
+            'px-4 py-3 text-left space-y-0.5 transition-colors cursor-pointer hover:bg-[var(--fluent-layer-1-hover)]',
+            statusFilter === 'open' && severityFilter === 'HIGH' && 'bg-[var(--fluent-layer-1-hover)]',
           )}
         >
           <p className="text-[12px] text-muted-foreground">High Severity</p>
@@ -496,8 +566,8 @@ export function MusicAnomalyAuditor({
             setPage(1);
           }}
           className={cn(
-            'px-4 py-3 text-left space-y-0.5 transition-colors cursor-pointer hover:bg-background/60',
-            statusFilter === 'open' && severityFilter === 'MEDIUM' && 'bg-background',
+            'px-4 py-3 text-left space-y-0.5 transition-colors cursor-pointer hover:bg-[var(--fluent-layer-1-hover)]',
+            statusFilter === 'open' && severityFilter === 'MEDIUM' && 'bg-[var(--fluent-layer-1-hover)]',
           )}
         >
           <p className="text-[12px] text-muted-foreground">Medium Severity</p>
@@ -515,8 +585,8 @@ export function MusicAnomalyAuditor({
             setPage(1);
           }}
           className={cn(
-            'px-4 py-3 text-left space-y-0.5 transition-colors cursor-pointer hover:bg-background/60',
-            statusFilter === 'open' && severityFilter === 'LOW' && 'bg-background',
+            'px-4 py-3 text-left space-y-0.5 transition-colors cursor-pointer hover:bg-[var(--fluent-layer-1-hover)]',
+            statusFilter === 'open' && severityFilter === 'LOW' && 'bg-[var(--fluent-layer-1-hover)]',
           )}
         >
           <p className="text-[12px] text-muted-foreground">Low Severity</p>
@@ -534,8 +604,8 @@ export function MusicAnomalyAuditor({
             setPage(1);
           }}
           className={cn(
-            'px-4 py-3 text-left space-y-0.5 transition-colors cursor-pointer hover:bg-background/60',
-            statusFilter === 'dismissed' && 'bg-background',
+            'px-4 py-3 text-left space-y-0.5 transition-colors cursor-pointer hover:bg-[var(--fluent-layer-1-hover)]',
+            statusFilter === 'dismissed' && 'bg-[var(--fluent-layer-1-hover)]',
           )}
         >
           <p className="text-[12px] text-muted-foreground">Dismissed Exceptions</p>
@@ -553,7 +623,7 @@ export function MusicAnomalyAuditor({
           <div
             role="tablist"
             aria-label="Finding status filter"
-            className="inline-flex items-center border border-border-side bg-surface p-0.5 gap-0.5"
+            className="inline-flex items-center border border-border-side bg-surface p-0.5 gap-0.5 rounded-[7px]"
           >
             {(
               [
@@ -574,7 +644,7 @@ export function MusicAnomalyAuditor({
                     setPage(1);
                   }}
                   className={cn(
-                    'archival-tab-transition inline-flex items-baseline gap-1.5 px-2.5 py-1.5 text-[12px] whitespace-nowrap cursor-pointer',
+                    'archival-tab-transition inline-flex items-baseline gap-1.5 px-2.5 py-1.5 text-[12px] whitespace-nowrap cursor-pointer rounded-[5px]',
                     active
                       ? 'bg-background font-medium text-foreground'
                       : 'text-muted-foreground hover:text-foreground',
@@ -599,9 +669,11 @@ export function MusicAnomalyAuditor({
                 setCodeFilter(e.target.value as DetectorCodeFilter);
                 setPage(1);
               }}
-              className="border border-border-side bg-background px-2.5 py-1.5 text-[12px] text-foreground cursor-pointer"
+              className="fluent-input px-2.5 py-1.5 text-[12px] text-foreground cursor-pointer"
             >
-              <option value="ALL">All Detectors ({openCount + (statusFilter === 'all' ? dismissedCount : 0)})</option>
+              <option value="ALL">
+                All Detectors ({openCount + (statusFilter === 'all' ? dismissedCount : 0)})
+              </option>
               {ALL_DETECTOR_OPTIONS.map((code) => (
                 <option key={code} value={code}>
                   {DETECTOR_LABELS[code]} ({counts?.by_code[code] ?? 0})
@@ -614,7 +686,7 @@ export function MusicAnomalyAuditor({
           <div
             role="tablist"
             aria-label="Severity filter"
-            className="inline-flex items-center border border-border-side bg-surface p-0.5 gap-0.5"
+            className="inline-flex items-center border border-border-side bg-surface p-0.5 gap-0.5 rounded-[7px]"
           >
             {(['ALL', 'HIGH', 'MEDIUM', 'LOW'] as const).map((sev) => {
               const active = severityFilter === sev;
@@ -629,7 +701,7 @@ export function MusicAnomalyAuditor({
                     setPage(1);
                   }}
                   className={cn(
-                    'archival-tab-transition px-2.5 py-1.5 text-[12px] whitespace-nowrap cursor-pointer',
+                    'archival-tab-transition px-2.5 py-1.5 text-[12px] whitespace-nowrap cursor-pointer rounded-[5px]',
                     active
                       ? 'bg-background font-medium text-foreground'
                       : 'text-muted-foreground hover:text-foreground',
@@ -654,7 +726,7 @@ export function MusicAnomalyAuditor({
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder="Search folder, artist, catalog ID…"
-            className="w-full border border-border-side bg-background py-1.5 pl-8 pr-3 text-[13px] text-foreground placeholder:text-muted-foreground"
+            className="fluent-input w-full py-1.5 pl-8 pr-3 text-[13px] text-foreground placeholder:text-muted-foreground"
           />
         </label>
       </div>
@@ -663,11 +735,11 @@ export function MusicAnomalyAuditor({
       {loading ? (
         <div className="space-y-2" aria-busy="true">
           {Array.from({length: 5}).map((_, i) => (
-            <div key={i} className="archival-card h-[44px] bg-surface" />
+            <div key={i} className="archival-card h-[44px]" />
           ))}
         </div>
       ) : items.length === 0 ? (
-        <div className="archival-card bg-surface px-6 py-10 text-center space-y-3">
+        <div className="archival-card px-6 py-10 text-center space-y-3">
           <p className="text-[14px] font-medium text-foreground">
             {openCount === 0 && dismissedCount === 0
               ? 'No anomaly findings recorded yet'
@@ -685,14 +757,14 @@ export function MusicAnomalyAuditor({
                   type="button"
                   onClick={() => void handleRunAudit()}
                   disabled={running}
-                  className="border border-accent bg-accent px-4 py-2 text-[12px] font-medium text-accent-foreground hover:opacity-90 cursor-pointer disabled:opacity-50"
+                  className="fluent-btn-primary h-[34px] px-4 text-[12px] cursor-pointer disabled:opacity-50"
                 >
                   {running ? 'Running Audit…' : 'Run Anomaly Audit'}
                 </button>
                 <button
                   type="button"
                   onClick={onTriggerScan}
-                  className="border border-border bg-background px-3.5 py-2 text-[12px] font-medium text-foreground hover:border-border-strong cursor-pointer"
+                  className="fluent-btn-secondary h-[34px] px-3.5 text-[12px] font-medium cursor-pointer"
                 >
                   Scan Music Root
                 </button>
@@ -707,7 +779,7 @@ export function MusicAnomalyAuditor({
                   setSearchInput('');
                   setPage(1);
                 }}
-                className="border border-border bg-background px-3.5 py-1.5 text-[12px] font-medium text-foreground hover:border-border-strong cursor-pointer"
+                className="fluent-btn-secondary h-[32px] px-3.5 text-[12px] font-medium cursor-pointer"
               >
                 Reset Filters
               </button>
@@ -716,28 +788,24 @@ export function MusicAnomalyAuditor({
         </div>
       ) : (
         <div className="space-y-3">
-          <div className="border border-border-side bg-background overflow-x-auto">
+          <div className="fluent-card overflow-x-auto">
             <table className="w-full border-collapse text-left text-[13px]">
               <thead>
-                <tr className="border-b border-border bg-surface text-[12px] text-muted-foreground">
+                <tr className="border-b border-border text-[12px] text-muted-foreground">
                   <th className="py-2.5 pl-4 pr-3 font-medium">
-                    <div className="inline-flex items-center gap-2">
-                      <button
-                        type="button"
-                        role="checkbox"
-                        aria-checked={allPageSelected}
-                        aria-label="Select all findings on this page"
-                        disabled={openPageItems.length === 0 || applyingSelected}
-                        onClick={toggleSelectPage}
-                        className={cn(
-                          'h-4.5 w-4.5 rounded-[4px] border inline-flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-30',
+                    <div className="inline-flex items-center gap-2.5">
+                      <FluentCheckbox
+                        checked={allPageSelected}
+                        indeterminate={somePageSelected}
+                        disabled={openPageItems.length === 0 || bulkBusy}
+                        title={
                           allPageSelected
-                            ? 'bg-[var(--fluent-accent)] border-[var(--fluent-accent)] text-[var(--fluent-accent-fg)]'
-                            : 'border-border-strong bg-transparent',
-                        )}
-                      >
-                        {allPageSelected && <Check className="h-3 w-3" aria-hidden="true" />}
-                      </button>
+                            ? 'Clear page selection'
+                            : 'Select all open findings on this page (Shift+Click rows for range)'
+                        }
+                        ariaLabel="Select all open findings on this page"
+                        onToggle={toggleSelectPage}
+                      />
                       <span>Severity &amp; Detector</span>
                     </div>
                   </th>
@@ -749,6 +817,7 @@ export function MusicAnomalyAuditor({
               <tbody className="divide-y divide-border">
                 {items.map((finding) => {
                   const isExpanded = expandedIds.has(finding.id);
+                  const isSelected = selectedMap.has(finding.id);
                   const sev = severityMeta(finding.severity);
                   const diff = finding.proposed_diff || {};
                   const stripTags = Array.isArray(diff.strip_tags)
@@ -767,28 +836,26 @@ export function MusicAnomalyAuditor({
                   return (
                     <tr
                       key={finding.id}
-                      className="align-top hover:bg-surface/60 transition-colors"
+                      className={cn(
+                        'align-top hover:bg-[var(--fluent-layer-1-hover)] transition-colors',
+                        isSelected && 'bg-[var(--fluent-accent-surface)]/45',
+                      )}
                     >
                       <td className="py-2.5 pl-4 pr-3 whitespace-nowrap">
-                        <div className="flex items-start gap-2">
-                          <button
-                            type="button"
-                            role="checkbox"
-                            aria-checked={selectedIds.has(finding.id)}
-                            aria-label={`Select finding ${finding.id}`}
-                            disabled={finding.status !== 'open'}
-                            onClick={() => toggleSelectFinding(finding)}
-                            className={cn(
-                              'mt-0.5 h-4.5 w-4.5 rounded-[4px] border inline-flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-30',
-                              selectedIds.has(finding.id)
-                                ? 'bg-[var(--fluent-accent)] border-[var(--fluent-accent)] text-[var(--fluent-accent-fg)]'
-                                : 'border-border-strong bg-transparent',
-                            )}
-                          >
-                            {selectedIds.has(finding.id) && (
-                              <Check className="h-3 w-3" aria-hidden="true" />
-                            )}
-                          </button>
+                        <div className="flex items-start gap-2.5">
+                          <div className="mt-0.5">
+                            <FluentCheckbox
+                              checked={isSelected}
+                              disabled={finding.status !== 'open'}
+                              title={
+                                finding.status !== 'open'
+                                  ? 'Only open findings can be selected'
+                                  : 'Click to select · Shift+Click for range'
+                              }
+                              ariaLabel={`Select finding ${finding.id}`}
+                              onToggle={(shiftKey) => toggleSelectFinding(finding, shiftKey)}
+                            />
+                          </div>
                           <button
                             type="button"
                             onClick={() => toggleExpand(finding.id)}
@@ -920,13 +987,13 @@ export function MusicAnomalyAuditor({
                                       }))
                                     }
                                     placeholder="Optional exception note (e.g. legit VA compilation)…"
-                                    className="flex-1 min-w-[200px] border border-border-side bg-background px-2.5 py-1 text-[12px] text-foreground placeholder:text-muted-foreground"
+                                    className="fluent-input flex-1 min-w-[200px] px-2.5 py-1 text-[12px] text-foreground placeholder:text-muted-foreground"
                                   />
                                   <button
                                     type="button"
                                     onClick={() => void handleDismiss(finding.id)}
                                     disabled={mutatingId === finding.id}
-                                    className="border border-border bg-surface px-2.5 py-1 text-[12px] font-medium text-foreground hover:border-border-strong cursor-pointer disabled:opacity-50"
+                                    className="fluent-btn-secondary h-[28px] px-2.5 text-[12px] font-medium cursor-pointer disabled:opacity-50"
                                   >
                                     Dismiss Exception
                                   </button>
@@ -947,7 +1014,7 @@ export function MusicAnomalyAuditor({
                             type="button"
                             onClick={() => void handleReopen(finding.id)}
                             disabled={mutatingId === finding.id}
-                            className="inline-flex items-center gap-1.5 border border-border bg-background px-2.5 py-1 text-[12px] text-foreground hover:border-border-strong cursor-pointer disabled:opacity-50"
+                            className="fluent-btn-secondary h-[28px] px-2.5 inline-flex items-center gap-1.5 text-[12px] cursor-pointer disabled:opacity-50"
                           >
                             <RotateCcw className="h-3 w-3" aria-hidden="true" />
                             <span>Reopen</span>
@@ -957,7 +1024,7 @@ export function MusicAnomalyAuditor({
                             type="button"
                             onClick={() => void handleDismiss(finding.id)}
                             disabled={mutatingId === finding.id}
-                            className="inline-flex items-center gap-1.5 border border-border bg-background px-2.5 py-1 text-[12px] text-muted-foreground hover:text-foreground hover:border-border-strong cursor-pointer disabled:opacity-50"
+                            className="fluent-btn-secondary h-[28px] px-2.5 inline-flex items-center gap-1.5 text-[12px] text-muted-foreground hover:text-foreground cursor-pointer disabled:opacity-50"
                           >
                             <X className="h-3 w-3" aria-hidden="true" />
                             <span>Dismiss</span>
@@ -982,7 +1049,7 @@ export function MusicAnomalyAuditor({
                   type="button"
                   disabled={page <= 1}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  className="border border-border bg-background px-3 py-1 text-foreground hover:border-border-strong cursor-pointer disabled:opacity-40"
+                  className="fluent-btn-secondary h-[30px] px-3 text-[12px] cursor-pointer disabled:opacity-40"
                 >
                   Previous
                 </button>
@@ -990,7 +1057,7 @@ export function MusicAnomalyAuditor({
                   type="button"
                   disabled={page >= data.total_pages}
                   onClick={() => setPage((p) => Math.min(data.total_pages, p + 1))}
-                  className="border border-border bg-background px-3 py-1 text-foreground hover:border-border-strong cursor-pointer disabled:opacity-40"
+                  className="fluent-btn-secondary h-[30px] px-3 text-[12px] cursor-pointer disabled:opacity-40"
                 >
                   Next
                 </button>
@@ -999,6 +1066,47 @@ export function MusicAnomalyAuditor({
           )}
         </div>
       )}
+
+      {/* Floating Bottom-Center Bulk Action Bar */}
+      <BulkActionBar
+        selectedCount={selectedMap.size}
+        totalSelectableCount={totalMatchingOpen}
+        onSelectAll={() => void handleSelectAllMatching()}
+        onClear={() => {
+          setSelectedMap(new Map());
+          anchorIdRef.current = null;
+        }}
+      >
+        <button
+          type="button"
+          disabled={bulkBusy}
+          onClick={() => void handleApplySelected()}
+          className="fluent-btn-primary h-[30px] px-3 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+        >
+          <Play className="h-3 w-3" aria-hidden="true" />
+          <span className="fluent-tabular">Apply Tags ({selectedMap.size})</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={bulkBusy}
+          onClick={handleQueueSelected}
+          className="fluent-btn-secondary h-[30px] px-2.5 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+        >
+          <Layers className="h-3 w-3" aria-hidden="true" />
+          <span className="fluent-tabular">Queue to Batch ({selectedMap.size})</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={bulkBusy}
+          onClick={() => void handleDismissSelected()}
+          className="fluent-btn-secondary h-[30px] px-2.5 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+        >
+          <X className="h-3 w-3" aria-hidden="true" />
+          <span className="fluent-tabular">Dismiss Selected ({selectedMap.size})</span>
+        </button>
+      </BulkActionBar>
     </section>
   );
 }

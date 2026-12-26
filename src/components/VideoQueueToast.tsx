@@ -237,7 +237,14 @@ export function VideoQueueToast() {
       }
     };
 
+    const onWake = () => {
+      if (!document.hidden) {
+        void poll();
+      }
+    };
+
     document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('mm:video-jobs-poll', onWake);
     void poll();
     return () => {
       disposed = true;
@@ -245,6 +252,7 @@ export function VideoQueueToast() {
       if (doneTimerRef.current) clearTimeout(doneTimerRef.current);
       controller?.abort();
       document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('mm:video-jobs-poll', onWake);
     };
   }, []);
 

@@ -1,6 +1,7 @@
-import {CheckCircle2, Info, X, XCircle} from 'lucide-react';
-import {useCallback, useEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useState} from 'react';
+import {ActivityToastStack} from './components/ActivityToastStack';
 import {AudioQuickFixFlyout} from './components/AudioQuickFixFlyout';
+import {C4RebuildToast} from './components/C4RebuildToast';
 import {FluentSegmentedControl} from './components/FluentControls';
 import {FluentNavShell, type HubSection} from './components/FluentNavShell';
 import {
@@ -8,8 +9,12 @@ import {
   MediaDropzone,
   type ActiveUploadProgress,
 } from './components/MediaDropzone';
-import {TopBar} from './components/TopBar';
+import {MusicBatchToast} from './components/MusicBatchToast';
+import {ScanProgressToast} from './components/ScanProgressToast';
+import {TopBar, type JellyfinDiagnosticNotice} from './components/TopBar';
 import {VideoPlanDrawer} from './components/VideoPlanDrawer';
+import {VideoQueueToast} from './components/VideoQueueToast';
+import {ActivityProvider, useActivity} from './context/ActivityContext';
 import {useTheme} from './hooks/use-theme';
 import {
   fetchAuditSummary,
@@ -20,14 +25,14 @@ import {
   fetchRuntimeSettings,
   fetchSyncStatus,
   fetchSystemInfo,
-  fetchVideoJobs,
   fetchVideoLibrary,
   fetchVideoPlan,
+  formatJellyfinErrorMessage,
   inspectIntakePath,
-  markControl4Scanned,
   runMusicAudit,
   scanVideoLibraries,
   syncArrLibraries,
+  triggerC4Rebuild,
   triggerJellyfinRefreshScope,
   triggerMusicSovereigntyScan,
   triggerScan,
@@ -55,21 +60,20 @@ import {MusicAnomalyAuditor} from './pages/MusicAnomalyAuditor';
 import {SettingsIntegrations} from './pages/SettingsIntegrations';
 import {TriageQueue} from './pages/TriageQueue';
 import {VideoHubOverview} from './pages/VideoHubOverview';
-import {VideoQueueToast} from './components/VideoQueueToast';
-import {C4RebuildToast} from './components/C4RebuildToast';
-import {MusicBatchToast} from './components/MusicBatchToast';
-import {ScanProgressToast} from './components/ScanProgressToast';
 
 type MusicTabId = 'folders' | 'auditor' | 'discs' | 'triage' | 'apply' | 'aliases';
 
-interface ToastState {
-  id: number;
-  message: string;
-  tone: 'success' | 'danger' | 'info';
-}
-
-export default function App() {
+function AppShell() {
   const {mode, toggleTheme} = useTheme();
+  const {
+    activeVideoJobsCount,
+    startActivity,
+    updateActivity,
+    completeActivity,
+    failActivity,
+    pushNotice,
+    refreshVideoJobsNow,
+  } = useActivity();
 
   // Confirmed launch behavior: Always open directly on Intake & Hub
   const [activeSection, setActiveSection] = useState<HubSection>('intake');
@@ -83,6 +87,8 @@ export default function App() {
   // Core runtime & sync state
   const [systemInfo, setSystemInfo] = useState<SystemInfoResponse | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatusResponse | null>(null);
+  const [jellyfinDiagnostic, setJellyfinDiagnostic] =
+    useState<JellyfinDiagnosticNotice | null>(null);
   const [runtimeSettings, setRuntimeSettings] = useState<RuntimeSettingsRecord | null>(null);
   const [summary, setSummary] = useState<AuditSummary | null>(null);
 
@@ -96,9 +102,8 @@ export default function App() {
   const [readyToApplyCount, setReadyToApplyCount] = useState(0);
   const [musicFindingsCount, setMusicFindingsCount] = useState(0);
 
-  // Video & Jobs badge counts + refresh triggers
+  // Video badge counts + refresh triggers
   const [videoNeedsActionCount, setVideoNeedsActionCount] = useState(0);
-  const [activeJobsCount, setActiveJobsCount] = useState(0);
   const [videoRefreshToken, setVideoRefreshToken] = useState(0);
 
   // Intake items & multi-file batch queue flyout state
@@ -109,7 +114,7 @@ export default function App() {
   const [activeBatchIdx, setActiveBatchIdx] = useState(0);
   const [intakeFlyoutOpen, setIntakeFlyoutOpen] = useState(false);
 
-  // Direct library video planner drawer (when clicking Plan / Remux in Movies & TV)
+  // Direct library video planner drawer
   const [libraryPlannerVideo, setLibraryPlannerVideo] = useState<VideoFileRecord | null>(null);
 
   // Busy flags for 1-click actions
@@ -122,18 +127,12 @@ export default function App() {
     control4Mark?: boolean;
   }>({});
 
-  // Acrylic toast notifications
-  const [toast, setToast] = useState<ToastState | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
-
-  const notify = useCallback((message: string, tone: 'success' | 'danger' | 'info' = 'info') => {
-    const id = Date.now();
-    setToast({id, message, tone});
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast((curr) => (curr?.id === id ? null : curr));
-    }, 4200);
-  }, []);
+  const notify = useCallback(
+    (message: string, tone: 'success' | 'danger' | 'info' = 'info') => {
+      pushNotice(message, tone);
+    },
+    [pushNotice],
+  );
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearch(globalSearch), 150);
@@ -155,14 +154,24 @@ export default function App() {
     const onC4Finished = () => {
       void loadSystemAndSync();
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchSyncStatus()
+          .then((next) => setSyncStatus(next))
+          .catch(() => undefined);
+      }
+    };
     window.addEventListener('mm:c4-rebuild-finished', onC4Finished);
-    return () => window.removeEventListener('mm:c4-rebuild-finished', onC4Finished);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('mm:c4-rebuild-finished', onC4Finished);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [loadSystemAndSync]);
 
   const loadBadgesAndCounts = useCallback(async () => {
-    const [videoRes, jobsRes, auditRes, proposalsRes, intakeRes, sumRes] = await Promise.all([
+    const [videoRes, auditRes, proposalsRes, intakeRes, sumRes] = await Promise.all([
       fetchVideoLibrary().catch(() => null),
-      fetchVideoJobs().catch(() => null),
       fetchMusicAuditFindings({status: 'open', pageSize: 1}).catch(() => null),
       fetchProposals('pending', 'all', '').catch(() => null),
       fetchIntakeItems(25).catch(() => null),
@@ -174,10 +183,6 @@ export default function App() {
       const review = videoRes.counts.by_status.REVIEW_REQUIRED || 0;
       const transcode = videoRes.counts.by_status.VIDEO_TRANSCODE_NEEDED || 0;
       setVideoNeedsActionCount(remux + review + transcode);
-    }
-    if (jobsRes) {
-      const active = (jobsRes.counts.queued || 0) + (jobsRes.counts.running || 0);
-      setActiveJobsCount(active);
     }
     if (auditRes) {
       setMusicFindingsCount(auditRes.counts.by_status.open || 0);
@@ -211,26 +216,13 @@ export default function App() {
     void Promise.all([loadSystemAndSync(), loadBadgesAndCounts(), loadFolders('ALL', '')]);
   }, [loadSystemAndSync, loadBadgesAndCounts, loadFolders]);
 
-  // Light background badge poll for active jobs (3s when not on Jobs tab)
-  useEffect(() => {
-    if (activeSection === 'jobs') return undefined;
-    const timer = window.setInterval(() => {
-      void fetchVideoJobs()
-        .then((jobsRes) => {
-          setActiveJobsCount((jobsRes.counts.queued || 0) + (jobsRes.counts.running || 0));
-        })
-        .catch(() => {});
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [activeSection]);
-
   // Refetch Music folders on filter/search
   useEffect(() => {
     const q = folderSearch || (debouncedSearch.startsWith('/') ? '' : debouncedSearch);
     void loadFolders(folderRoleFilter, q);
   }, [folderRoleFilter, folderSearch, debouncedSearch, loadFolders]);
 
-  // Multi-file upload handler: streams files sequentially, opens flyout immediately with batch switcher
+  // Multi-file upload handler: streams files sequentially with live progress in Activity Toast
   const handleFilesSelected = useCallback(
     async (files: File[]) => {
       if (files.length === 0 || uploading) return;
@@ -240,6 +232,13 @@ export default function App() {
 
       for (let i = 0; i < files.length; i += 1) {
         const file = files[i];
+        const actId = startActivity({
+          kind: 'upload',
+          label: file.name,
+          stage: files.length > 1 ? `Uploading ${i + 1}/${files.length}` : 'Uploading',
+          percent: 0,
+        });
+
         setUploadProgress({
           filename: file.name,
           fileIndex: i + 1,
@@ -247,6 +246,7 @@ export default function App() {
           percent: 0,
           mbps: 0,
         });
+
         try {
           const result = await uploadIntakeFileWithProgress(file, (prog) => {
             setUploadProgress({
@@ -256,13 +256,18 @@ export default function App() {
               percent: prog.percent,
               mbps: prog.mbps,
             });
+            updateActivity(actId, {
+              percent: Math.round(prog.percent),
+              detail: `${prog.mbps.toFixed(1)} MB/s`,
+            });
           });
           uploadedBatch.push(result);
+          completeActivity(actId, 'Ready for inspection', 'Inspected');
         } catch (err) {
           failedCount += 1;
-          notify(
+          failActivity(
+            actId,
             err instanceof Error ? err.message : `Failed to upload ${file.name}`,
-            'danger',
           );
         }
       }
@@ -277,21 +282,35 @@ export default function App() {
         setIntakeFlyoutOpen(true);
         setVideoRefreshToken((v) => v + 1);
         void loadBadgesAndCounts();
-        notify(
-          uploadedBatch.length === 1
-            ? `Inspected ${uploadedBatch[0].intake.filename}`
-            : `Inspected ${uploadedBatch.length} media files${failedCount ? ` (${failedCount} skipped)` : ''}`,
-          'success',
-        );
+        if (failedCount > 0) {
+          pushNotice(
+            `Inspected ${uploadedBatch.length} media file(s) (${failedCount} skipped)`,
+            'info',
+          );
+        }
       }
     },
-    [uploading, notify, loadBadgesAndCounts],
+    [
+      uploading,
+      startActivity,
+      updateActivity,
+      completeActivity,
+      failActivity,
+      pushNotice,
+      loadBadgesAndCounts,
+    ],
   );
 
   // Instant server path inspection (/media/... or /staging/...)
   const handleInspectServerPath = useCallback(
     async (serverPath: string) => {
       setInspectingPath(true);
+      const actId = startActivity({
+        kind: 'scan',
+        label: serverPath.split('/').pop() || serverPath,
+        stage: 'Probing',
+        percent: null,
+      });
       try {
         const res = await inspectIntakePath(serverPath);
         setLibraryPlannerVideo(null);
@@ -300,14 +319,17 @@ export default function App() {
         setIntakeFlyoutOpen(true);
         setVideoRefreshToken((v) => v + 1);
         void loadBadgesAndCounts();
-        notify(`Inspected ${res.intake.filename}`, 'success');
+        completeActivity(actId, `Inspected ${res.intake.filename}`, 'Inspected');
       } catch (err) {
-        notify(err instanceof Error ? err.message : 'Unable to inspect server path', 'danger');
+        failActivity(
+          actId,
+          err instanceof Error ? err.message : 'Unable to inspect server path',
+        );
       } finally {
         setInspectingPath(false);
       }
     },
-    [notify, loadBadgesAndCounts],
+    [startActivity, completeActivity, failActivity, loadBadgesAndCounts],
   );
 
   // Open an existing intake item from the Recent Intake table
@@ -351,24 +373,39 @@ export default function App() {
     [notify],
   );
 
-  // 1-Click global actions
+  // 1-Click global actions routed through ActivityContext
   const handleScanVideos = useCallback(async () => {
     setBusyActions((b) => ({...b, videoScan: true}));
+    const actId = startActivity({
+      kind: 'scan',
+      label: 'Movies & TV Scan',
+      stage: 'Scanning',
+      percent: null,
+      detail: 'Probing /media/movies & /media/tv',
+    });
     try {
       const res = await scanVideoLibraries('all', false);
       setVideoRefreshToken((v) => v + 1);
       await Promise.all([loadBadgesAndCounts(), loadSystemAndSync()]);
-      notify(`Scanned ${res.total_scanned} video files`, 'success');
+      completeActivity(actId, `${res.total_scanned} video files audited`);
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Video scan failed', 'danger');
+      failActivity(actId, err instanceof Error ? err.message : 'Video scan failed');
     } finally {
       setBusyActions((b) => ({...b, videoScan: false}));
     }
-  }, [loadBadgesAndCounts, loadSystemAndSync, notify]);
+  }, [startActivity, completeActivity, failActivity, loadBadgesAndCounts, loadSystemAndSync]);
 
   const handleScanMusic = useCallback(async () => {
     setBusyActions((b) => ({...b, musicScan: true}));
+    const actId = startActivity({
+      kind: 'scan',
+      label: 'Music Library Scan',
+      stage: 'Scanning',
+      percent: null,
+      detail: 'Indexing folders & tags',
+    });
     try {
+      window.dispatchEvent(new Event('mm:scan-started'));
       const [sovRes] = await Promise.all([
         triggerMusicSovereigntyScan(),
         triggerScan().catch(() => null),
@@ -379,77 +416,117 @@ export default function App() {
         loadBadgesAndCounts(),
         loadSystemAndSync(),
       ]);
-      notify(`Scanned ${sovRes.folders_scanned} folders (${sovRes.tracks_indexed} tracks)`, 'success');
+      completeActivity(
+        actId,
+        `${sovRes.folders_scanned} folders · ${sovRes.tracks_indexed} tracks`,
+      );
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Music scan failed', 'danger');
+      failActivity(actId, err instanceof Error ? err.message : 'Music scan failed');
     } finally {
       setBusyActions((b) => ({...b, musicScan: false}));
     }
-  }, [folderRoleFilter, folderSearch, loadFolders, loadBadgesAndCounts, loadSystemAndSync, notify]);
+  }, [
+    startActivity,
+    completeActivity,
+    failActivity,
+    folderRoleFilter,
+    folderSearch,
+    loadFolders,
+    loadBadgesAndCounts,
+    loadSystemAndSync,
+  ]);
 
   const handleSyncArr = useCallback(async () => {
     setBusyActions((b) => ({...b, arrSync: true}));
+    const actId = startActivity({
+      kind: 'arr_sync',
+      label: 'Radarr & Sonarr Sync',
+      stage: 'Syncing',
+      percent: null,
+    });
     try {
       const res = await syncArrLibraries();
       const total =
         res.radarr.synced_movies + res.sonarr.synced_series + res.sonarr.synced_episodes;
       setVideoRefreshToken((v) => v + 1);
       await Promise.all([loadBadgesAndCounts(), loadSystemAndSync()]);
-      notify(`Radarr & Sonarr synced (${total} records)`, 'success');
+      completeActivity(actId, `${total} records synced`);
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Arr sync failed', 'danger');
+      failActivity(actId, err instanceof Error ? err.message : 'Arr sync failed');
     } finally {
       setBusyActions((b) => ({...b, arrSync: false}));
     }
-  }, [loadBadgesAndCounts, loadSystemAndSync, notify]);
+  }, [startActivity, completeActivity, failActivity, loadBadgesAndCounts, loadSystemAndSync]);
 
   const handleRunMusicAudit = useCallback(async () => {
     setBusyActions((b) => ({...b, musicAudit: true}));
+    const actId = startActivity({
+      kind: 'scan',
+      label: 'Music Anomaly Audit',
+      stage: 'Auditing',
+      percent: null,
+    });
     try {
       const res = await runMusicAudit();
       setMusicFindingsCount(res.total_open);
       setActiveSection('music');
       setMusicTab('auditor');
-      notify(`Music audit complete: ${res.total_open} open finding(s)`, 'success');
+      completeActivity(actId, `${res.total_open} open finding(s)`);
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Music audit failed', 'danger');
+      failActivity(actId, err instanceof Error ? err.message : 'Music audit failed');
     } finally {
       setBusyActions((b) => ({...b, musicAudit: false}));
     }
-  }, [notify]);
+  }, [startActivity, completeActivity, failActivity]);
 
   const handleRefreshJellyfin = useCallback(
     async (scope: 'music' | 'video') => {
       setBusyActions((b) => ({...b, jellyfinRefresh: true}));
+      const label = scope === 'music' ? 'Jellyfin Music Refresh' : 'Jellyfin Video Refresh';
+      const actId = startActivity({
+        kind: 'jellyfin',
+        label,
+        stage: 'Triggering',
+        percent: null,
+      });
       try {
         const res = await triggerJellyfinRefreshScope(scope);
+        const msg =
+          res.message ||
+          (res.already_running ? 'Jellyfin scan already running' : 'Refresh triggered');
+        setJellyfinDiagnostic({
+          tone: res.already_running ? 'info' : 'success',
+          text: msg,
+        });
         await loadSystemAndSync();
-        notify(
-          res.message || `Triggered Jellyfin ${scope === 'music' ? 'Music' : 'Movies & TV'} refresh`,
-          'success',
-        );
+        completeActivity(actId, msg, res.already_running ? 'Running' : 'Triggered');
       } catch (err) {
-        notify(err instanceof Error ? err.message : 'Jellyfin refresh failed', 'danger');
+        const msg = formatJellyfinErrorMessage(err);
+        setJellyfinDiagnostic({tone: 'danger', text: msg});
+        failActivity(actId, msg);
       } finally {
         setBusyActions((b) => ({...b, jellyfinRefresh: false}));
       }
     },
-    [loadSystemAndSync, notify],
+    [startActivity, completeActivity, failActivity, loadSystemAndSync],
   );
 
-  const handleMarkControl4Scanned = useCallback(async () => {
+  const handleRebuildControl4 = useCallback(async () => {
     setBusyActions((b) => ({...b, control4Mark: true}));
     try {
-      const resp = await fetch('/api/sync/control4/rebuild', {method: 'POST'});
-      if (!resp.ok) throw new Error(`Rebuild request failed (${resp.status})`);
+      await triggerC4Rebuild();
       window.dispatchEvent(new Event('mm:c4-rebuild-started'));
-      notify('Control4 Music DB rebuild started', 'info');
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Unable to start Control4 DB rebuild', 'danger');
+      window.dispatchEvent(new Event('mm:c4-rebuild-updated'));
+      pushNotice(
+        'Control4 Rebuild Pre-Flight Failed',
+        'danger',
+        err instanceof Error ? err.message : 'Unable to start Control4 DB rebuild',
+      );
     } finally {
       setBusyActions((b) => ({...b, control4Mark: false}));
     }
-  }, [notify]);
+  }, [pushNotice]);
 
   const handleProposalCountsChange = useCallback((counts: ProposalCounts) => {
     setPendingProposalsCount(counts.pending);
@@ -476,7 +553,7 @@ export default function App() {
         intake: intakeItems.filter((i) => i.status !== 'committed').length,
         video: videoNeedsActionCount,
         music: musicFindingsCount + pendingProposalsCount,
-        jobs: activeJobsCount,
+        jobs: activeVideoJobsCount,
       }}
       topBar={
         <TopBar
@@ -488,12 +565,13 @@ export default function App() {
           onToggleTheme={toggleTheme}
           systemInfo={systemInfo}
           syncStatus={syncStatus}
+          jellyfinDiagnostic={jellyfinDiagnostic}
           refreshingJellyfin={Boolean(busyActions.jellyfinRefresh)}
           syncingArr={Boolean(busyActions.arrSync)}
           markingControl4={Boolean(busyActions.control4Mark)}
           onRefreshJellyfin={(scope) => void handleRefreshJellyfin(scope)}
           onSyncArr={() => void handleSyncArr()}
-          onMarkControl4Scanned={() => void handleMarkControl4Scanned()}
+          onRebuildControl4={() => void handleRebuildControl4()}
         />
       }
       overlay={
@@ -512,6 +590,7 @@ export default function App() {
               batchCount={intakeBatch.length}
               onSelectBatchIndex={setActiveBatchIdx}
               onJobQueued={() => {
+                void refreshVideoJobsNow();
                 void loadBadgesAndCounts();
               }}
               onVideoUpdated={() => {
@@ -547,6 +626,7 @@ export default function App() {
               videoId={libraryPlannerVideo.id}
               initialVideo={libraryPlannerVideo}
               onJobQueued={() => {
+                void refreshVideoJobsNow();
                 void loadBadgesAndCounts();
               }}
               onVideoUpdated={() => {
@@ -558,31 +638,17 @@ export default function App() {
             />
           )}
 
-          {/* Acrylic Toast Banner */}
-          {toast && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="fixed bottom-16 md:bottom-5 right-4 z-50 fluent-acrylic rounded-[10px] px-4 py-3 max-w-[380px] flex items-center gap-2.5 text-[13px]"
-            >
-              {toast.tone === 'success' ? (
-                <CheckCircle2 className="h-4 w-4 text-[var(--fluent-success)] shrink-0" aria-hidden="true" />
-              ) : toast.tone === 'danger' ? (
-                <XCircle className="h-4 w-4 text-[var(--fluent-danger)] shrink-0" aria-hidden="true" />
-              ) : (
-                <Info className="h-4 w-4 text-[var(--fluent-accent)] shrink-0" aria-hidden="true" />
-              )}
-              <span className="text-foreground flex-1">{toast.message}</span>
-              <button
-                type="button"
-                onClick={() => setToast(null)}
-                aria-label="Dismiss notification"
-                className="text-muted-foreground hover:text-foreground cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            </div>
-          )}
+          {/* Single Coordinated Bottom-Right Toast Stack */}
+          <aside
+            aria-label="Background progress and notifications"
+            className="fixed bottom-[70px] md:bottom-4 right-4 z-50 flex flex-col gap-2.5 items-end pointer-events-none w-[360px] max-w-[calc(100vw-2rem)]"
+          >
+            <MusicBatchToast />
+            <C4RebuildToast />
+            <VideoQueueToast />
+            <ScanProgressToast />
+            <ActivityToastStack />
+          </aside>
         </>
       }
     >
@@ -597,7 +663,7 @@ export default function App() {
           busyActions={busyActions}
           videoNeedsRemuxCount={videoNeedsActionCount}
           musicFindingsCount={musicFindingsCount}
-          activeJobsCount={activeJobsCount}
+          activeJobsCount={activeVideoJobsCount}
           onFilesSelected={(files) => void handleFilesSelected(files)}
           onInspectPath={handleInspectServerPath}
           onOpenIntakeItem={(item) => void handleOpenIntakeItem(item)}
@@ -623,7 +689,10 @@ export default function App() {
             setLibraryPlannerVideo(video);
           }}
           onRuntimeSettingsUpdated={setRuntimeSettings}
-          onJobsChanged={() => void loadBadgesAndCounts()}
+          onJobsChanged={() => {
+            void refreshVideoJobsNow();
+            void loadBadgesAndCounts();
+          }}
           onRefreshSystemInfo={() => void loadSystemAndSync()}
           onNotify={notify}
         />
@@ -674,6 +743,10 @@ export default function App() {
                 loading={foldersLoading}
                 scanning={Boolean(busyActions.musicScan)}
                 onTriggerScan={() => void handleScanMusic()}
+                onFindingsApplied={() => {
+                  void loadBadgesAndCounts();
+                  void loadSystemAndSync();
+                }}
               />
             )}
 
@@ -731,16 +804,18 @@ export default function App() {
           onRefreshSystemInfo={() => void loadSystemAndSync()}
           onRefreshJellyfin={(scope) => void handleRefreshJellyfin(scope)}
           onSyncArr={() => void handleSyncArr()}
-          onMarkControl4Scanned={() => void handleMarkControl4Scanned()}
+          onMarkControl4Scanned={() => void handleRebuildControl4()}
           onNotify={notify}
         />
       )}
-      <div className="fixed bottom-4 right-4 left-4 sm:left-auto z-30 flex flex-col-reverse gap-2.5 sm:w-[352px] max-h-[calc(100dvh-2rem)] pointer-events-none">
-        <C4RebuildToast />
-        <MusicBatchToast />
-        <VideoQueueToast />
-        <ScanProgressToast />
-      </div>
     </FluentNavShell>
+  );
+}
+
+export default function App() {
+  return (
+    <ActivityProvider>
+      <AppShell />
+    </ActivityProvider>
   );
 }

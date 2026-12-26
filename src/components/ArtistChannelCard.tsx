@@ -1,6 +1,5 @@
 import {ChevronDown, ChevronRight} from 'lucide-react';
 import type {ArtistChannel, IssueType} from '../lib/api';
-import {createSpecularHandlers} from '../lib/specular-fx';
 import {cn} from '../lib/utils';
 import {AlbumBlockCard} from './AlbumBlockCard';
 
@@ -27,7 +26,6 @@ export function ArtistChannelCard({
   expandedAlbums,
   onToggleAlbum,
 }: ArtistChannelCardProps) {
-  const specular = createSpecularHandlers<HTMLButtonElement>();
   const staggerSlot =
     staggerIndex !== undefined && staggerIndex >= 0 && staggerIndex < 8
       ? String(staggerIndex)
@@ -52,8 +50,7 @@ export function ArtistChannelCard({
             ? `Collapse artist channel ${channel.canonical_display}`
             : `Inspect artist channel ${channel.canonical_display}`
         }
-        {...specular}
-        className="archival-specular archival-tab-transition flex w-full items-start justify-between gap-4 px-4 py-3.5 text-left hover:bg-surface/70 cursor-pointer"
+        className="archival-tab-transition flex w-full items-start justify-between gap-4 px-4 py-3.5 text-left hover:bg-surface/70 cursor-pointer"
       >
         <div className="min-w-0 flex-1 space-y-1.5">
           <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">

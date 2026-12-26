@@ -2,13 +2,13 @@ import {cva} from 'class-variance-authority';
 import {Check, ChevronDown, ChevronRight, Pencil, RotateCcw, X} from 'lucide-react';
 import {useEffect, useRef, useState} from 'react';
 import type {ProposalPatchPayload, ProposalRecord} from '../lib/api';
-import {createSpecularHandlers} from '../lib/specular-fx';
 import {cn} from '../lib/utils';
+import {FluentCheckbox} from './BulkActionBar';
 import {FluentToggleSwitch} from './FluentControls';
 import {TagDiffTable} from './TagDiffTable';
 
 const actionButtonVariants = cva(
-  'archival-tab-transition inline-flex items-center gap-1.5 border px-3 py-1.5 text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed',
+  'archival-tab-transition inline-flex items-center gap-1.5 border rounded-[7px] px-3 py-1.5 text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed',
   {
     variants: {
       intent: {
@@ -58,6 +58,8 @@ interface ProposalCardProps {
   expanded: boolean;
   editing: boolean;
   busy: boolean;
+  selected?: boolean;
+  onToggleSelect?: (shiftKey: boolean) => void;
   onFocus: () => void;
   onToggleExpand: () => void;
   onToggleEdit: (editing: boolean) => void;
@@ -74,6 +76,8 @@ export function ProposalCard({
   expanded,
   editing,
   busy,
+  selected = false,
+  onToggleSelect,
   onFocus,
   onToggleExpand,
   onToggleEdit,
@@ -84,7 +88,6 @@ export function ProposalCard({
 }: ProposalCardProps) {
   const cardRef = useRef<HTMLElement | null>(null);
   const artistInputRef = useRef<HTMLInputElement | null>(null);
-  const specular = createSpecularHandlers<HTMLDivElement>();
 
   const [editArtist, setEditArtist] = useState(proposal.target_album_artist ?? '');
   const [editAlbum, setEditAlbum] = useState(proposal.target_album ?? '');
@@ -173,7 +176,8 @@ export function ProposalCard({
       data-focused={focused ? 'true' : 'false'}
       data-stagger-slot={staggerSlot}
       className={cn(
-        'archival-list-item archival-card archival-tab-transition bg-surface',
+        'archival-list-item archival-card archival-tab-transition',
+        selected && 'bg-[var(--fluent-accent-surface)]/45 border-[var(--fluent-accent-border)]',
         focused
           ? 'border-focus ring-1 ring-focus'
           : expanded || editing
@@ -182,12 +186,21 @@ export function ProposalCard({
       )}
     >
       {/* Layer 1: Tight archival decision summary, hairline provenance chips, immediate triage actions */}
-      <div
-        {...specular}
-        className="archival-specular px-4 py-3.5 sm:px-5 sm:py-4 space-y-3"
-      >
+      <div className="px-4 py-3.5 sm:px-5 sm:py-4 space-y-3">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
-          <div className="min-w-0 flex-1 space-y-1.5">
+          <div className="flex items-start gap-3 min-w-0 flex-1">
+            {onToggleSelect && (
+              <div className="pt-0.5">
+                <FluentCheckbox
+                  checked={selected}
+                  disabled={busy}
+                  title="Click to select · Shift+Click for range"
+                  ariaLabel={`Select proposal: ${proposal.summary}`}
+                  onToggle={onToggleSelect}
+                />
+              </div>
+            )}
+            <div className="min-w-0 flex-1 space-y-1.5">
             <h3 className="text-[15px] font-medium leading-snug tracking-[-0.015em] text-foreground">
               {proposal.summary}
             </h3>
@@ -252,6 +265,7 @@ export function ProposalCard({
                 )}
               </div>
             )}
+            </div>
           </div>
 
           {/* Primary triage controls */}

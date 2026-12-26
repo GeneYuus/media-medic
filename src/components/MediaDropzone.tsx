@@ -9,7 +9,6 @@ import {
 } from 'lucide-react';
 import {useEffect, useRef, useState, type ChangeEvent, type DragEvent} from 'react';
 import {cn} from '../lib/utils';
-import {FluentProgressBar} from './FluentControls';
 
 export interface ActiveUploadProgress {
   filename: string;
@@ -117,22 +116,14 @@ export function MediaDropzone({
           className="fluent-btn-secondary h-[32px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
         >
           <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{uploading ? 'Uploading…' : 'Browse Files'}</span>
+          <span className="fluent-tabular">
+            {uploading && progress
+              ? `Uploading ${progress.percent.toFixed(0)}%`
+              : uploading
+                ? 'Uploading…'
+                : 'Browse Files'}
+          </span>
         </button>
-
-        {uploading && progress && (
-          <div className="w-full space-y-1 pt-1">
-            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-              <span className="truncate max-w-[65%] text-foreground font-medium">
-                {progress.filename} ({progress.fileIndex}/{progress.totalFiles})
-              </span>
-              <span className="fluent-tabular">
-                {progress.percent.toFixed(0)}% · {progress.mbps.toFixed(1)} MB/s
-              </span>
-            </div>
-            <FluentProgressBar value={progress.percent} />
-          </div>
-        )}
       </div>
     );
   }
@@ -196,26 +187,15 @@ export function MediaDropzone({
             className="fluent-btn-primary h-[36px] px-4 text-[13px] inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
             <FolderOpen className="h-4 w-4" aria-hidden="true" />
-            <span>{uploading ? 'Uploading…' : 'Browse Media'}</span>
+            <span className="fluent-tabular">
+              {uploading && progress
+                ? `Uploading ${progress.percent.toFixed(0)}%`
+                : uploading
+                  ? 'Uploading…'
+                  : 'Browse Media'}
+            </span>
           </button>
         </div>
-
-        {uploading && progress && (
-          <div className="mt-5 pt-4 border-t border-border space-y-2">
-            <div className="flex items-center justify-between gap-3 text-[12px]">
-              <span className="text-foreground font-medium truncate">
-                Streaming {progress.filename}{' '}
-                <span className="text-muted-foreground font-normal">
-                  ({progress.fileIndex} of {progress.totalFiles})
-                </span>
-              </span>
-              <span className="fluent-tabular text-muted-foreground whitespace-nowrap">
-                {progress.percent.toFixed(0)}% · {progress.mbps.toFixed(1)} MB/s
-              </span>
-            </div>
-            <FluentProgressBar value={progress.percent} />
-          </div>
-        )}
       </div>
 
       {/* 1-Click Library Action Bar */}

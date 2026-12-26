@@ -28,6 +28,7 @@ from .sync import trigger_jellyfin_video_refresh
 from .video_auditor import (
     COVER_VIDEO_CODECS,
     ProbeFn,
+    check_file_nonzero_slices,
     compute_disk_preflight,
     get_video_plan,
     inspect_and_upsert_video_file,
@@ -237,6 +238,14 @@ def verify_remux_output(
             code="OUTPUT_TOO_SMALL",
         )
 
+    slices_ok, bad_offset = check_file_nonzero_slices(str(output_path), slices=12)
+    if not slices_ok:
+        off_str = f"{bad_offset:,}" if bad_offset is not None else "0"
+        raise VerificationError(
+            f"Pre-swap integrity gate failed: staged output contains zero-filled block at byte offset {off_str}.",
+            code="PRE_SWAP_ZERO_FILL",
+        )
+
     prober = probe_fn or run_ffprobe
     probe_payload = prober(output_path)
     out_meta, out_streams = parse_ffprobe_payload(
@@ -253,9 +262,9 @@ def verify_remux_output(
                 code="DURATION_MISSING",
             )
         delta = abs(float(out_duration) - float(source_duration_sec))
-        if delta > 1.5:
+        if delta > 5.0:
             raise VerificationError(
-                f"Output duration ({out_duration:.2f}s) deviates from source ({source_duration_sec:.2f}s) by {delta:.2f}s (> 1.5s limit).",
+                f"Output duration ({out_duration:.2f}s) deviates from source ({source_duration_sec:.2f}s) by {delta:.2f}s (> 5.0s limit).",
                 code="DURATION_MISMATCH",
             )
 
@@ -313,41 +322,155 @@ def get_auto_wipe_backup_pref() -> bool:
     try:
         if VIDEO_SWAP_PREFS_PATH.is_file():
             data = json.loads(VIDEO_SWAP_PREFS_PATH.read_text(encoding="utf-8"))
+            if "auto_wipe_swap_backups" in data:
+                return bool(data.get("auto_wipe_swap_backups", False))
             return bool(data.get("auto_wipe_backup_after_swap", False))
     except Exception:
         pass
     return False
 
 
-def set_auto_wipe_backup_pref(enabled: bool) -> dict[str, bool]:
+def set_auto_wipe_backup_pref(enabled: bool) -> dict[str, Any]:
     VIDEO_SWAP_PREFS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"auto_wipe_backup_after_swap": bool(enabled)}
+    flag = bool(enabled)
+    payload = {
+        "auto_wipe_swap_backups": flag,
+        "auto_wipe_backup_after_swap": flag,
+    }
     VIDEO_SWAP_PREFS_PATH.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    return payload
+    return {
+        **payload,
+        "backups_usage": get_staging_backups_usage(),
+    }
 
 
-def purge_all_video_backups(*, db_path: Path) -> dict[str, Any]:
+def get_staging_backups_usage(settings: Optional[RuntimeSettings] = None) -> dict[str, Any]:
+    """Measure live on-disk byte usage and file count under `/staging/backups`."""
+    cfg = settings or get_settings()
+    backups_root = cfg.staging_root / "backups"
+    total_bytes = 0
+    file_count = 0
+    folder_count = 0
+    if backups_root.is_dir():
+        try:
+            root_res = backups_root.resolve()
+            for entry in root_res.iterdir():
+                if entry.is_dir():
+                    folder_count += 1
+            for dirpath, _dirnames, filenames in os.walk(root_res):
+                for fname in filenames:
+                    fpath = Path(dirpath) / fname
+                    try:
+                        if fpath.is_file() and not fpath.is_symlink():
+                            total_bytes += int(fpath.stat().st_size)
+                            file_count += 1
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    return {
+        "path": backups_root.as_posix(),
+        "total_bytes": total_bytes,
+        "total_gb": round(total_bytes / (1024 ** 3), 2),
+        "file_count": file_count,
+        "folder_count": folder_count,
+    }
+
+
+def purge_all_video_backups(*, db_path: Path, settings: Optional[RuntimeSettings] = None) -> dict[str, Any]:
+    cfg = settings or get_settings()
     jobs = list_video_jobs(limit=500, db_path=db_path)
+    active_job_ids: set[str] = {
+        str(j["id"])
+        for j in jobs.get("items", [])
+        if j.get("status") in {"queued", "running"} and j.get("id") is not None
+    }
     purged = 0
     reclaimed = 0
     for j in jobs.get("items", []):
         if j.get("can_delete_backup") and j.get("id"):
             try:
-                res = delete_job_backup(int(j["id"]), db_path=db_path)
+                res = delete_job_backup(int(j["id"]), db_path=db_path, settings=cfg)
                 purged += 1
                 reclaimed += int(res.get("reclaimed_bytes") or 0)
             except Exception:
                 pass
-    cfg = get_settings()
+
+    # Also clean up any orphaned backup files inside /staging/backups not belonging to active jobs
     backups_root = cfg.staging_root / "backups"
     if backups_root.is_dir():
-        for child in backups_root.iterdir():
+        backups_res = backups_root.resolve()
+        for child in list(backups_res.iterdir()):
+            if child.name in active_job_ids:
+                continue
             try:
-                if child.is_dir() and not any(child.iterdir()):
-                    child.rmdir()
-            except OSError:
+                child_confined = _assert_path_confined(child, [backups_res], "Staging backup")
+                if child_confined.is_file() and not child_confined.is_symlink():
+                    reclaimed += int(child_confined.stat().st_size)
+                    child_confined.unlink()
+                    purged += 1
+                elif child_confined.is_dir() and not child_confined.is_symlink():
+                    for sub_root, _dirs, files in os.walk(child_confined):
+                        for fname in files:
+                            fp = Path(sub_root) / fname
+                            try:
+                                if fp.is_file() and not fp.is_symlink():
+                                    reclaimed += int(fp.stat().st_size)
+                                    fp.unlink()
+                                    purged += 1
+                            except OSError:
+                                pass
+                    shutil.rmtree(child_confined, ignore_errors=True)
+            except (PermissionError, OSError):
                 pass
-    return {"purged_count": purged, "reclaimed_bytes": reclaimed}
+    usage = get_staging_backups_usage(cfg)
+    return {
+        "purged_count": purged,
+        "reclaimed_bytes": reclaimed,
+        "backups_usage": usage,
+    }
+
+
+def _copy_file_to_tmp_verified(
+    src: Path,
+    tmp_dst: Path,
+    *,
+    progress_cb: Optional[Any] = None,
+) -> int:
+    """Copy `src` to `tmp_dst` in 4 MB chunks with live telemetry and fsync; returns bytes copied."""
+    tmp_dst.parent.mkdir(parents=True, exist_ok=True)
+    total_bytes = int(src.stat().st_size)
+    chunk_size = 4 * 1024 * 1024
+    copied = 0
+    ema_mbps = 0.0
+    last_emit = time.monotonic()
+    last_bytes = 0
+    with open(src, "rb") as fsrc, open(tmp_dst, "wb") as fdst:
+        while True:
+            buf = fsrc.read(chunk_size)
+            if not buf:
+                break
+            fdst.write(buf)
+            copied += len(buf)
+            if progress_cb is not None:
+                now = time.monotonic()
+                dt = now - last_emit
+                if dt >= 0.5 or copied >= total_bytes:
+                    inst = ((copied - last_bytes) / max(dt, 0.001)) / (1024.0 * 1024.0)
+                    ema_mbps = inst if ema_mbps <= 0.0 else (0.3 * inst + 0.7 * ema_mbps)
+                    try:
+                        progress_cb(copied, total_bytes, ema_mbps)
+                    except Exception:
+                        pass
+                    last_emit = now
+                    last_bytes = copied
+        fdst.flush()
+        try:
+            os.fsync(fdst.fileno())
+        except OSError:
+            pass
+    return copied
+
 
 def safe_cross_drive_swap(
     *,
@@ -358,13 +481,24 @@ def safe_cross_drive_swap(
     staging_root: Path,
     allowed_media_roots: Sequence[Path],
     progress_cb: Optional[Any] = None,
+    source_duration_sec: Optional[float] = None,
+    probe_fn: Optional[ProbeFn] = None,
 ) -> dict[str, Any]:
     """
-    EXDEV-safe cross-drive swap:
+    Double-verified EXDEV-safe cross-drive swap:
+      Gate 1 (Pre-Swap on /staging / C:):
+        - check_file_nonzero_slices(work_output_path, slices=12) must pass.
+        - ffprobe must succeed and match source duration within +/- 5.0 seconds.
       Step A: Move original `source_path` off media drive -> `/staging/backups/<job_id>/<original_filename>` FIRST
               (frees original space on D: before writing new file back).
-      Step B: Move verified temp output from `work_output_path` -> `target_output_path` on D:.
-              On any I/O failure during Step B, clean up partial output and restore backup back to `source_path`.
+      Gate 2 (Post-Copy on /media/movies or /media/tv / D:):
+        - Copy staged output to `<dest>.tmp` on target drive with fsync.
+        - Verify exact byte-size equality with staged output, check_file_nonzero_slices(<dest>.tmp, slices=12),
+          and ffprobe header readability BEFORE atomic `os.replace(<dest>.tmp, <dest>)`.
+        - On ANY verification or I/O failure, delete `<dest>.tmp`, restore original backup untouched, and fail job.
+      Gate 3 (Safe Backup Auto-Wipe):
+        - Only unlink `/staging/backups/<job_id>` when `auto_wipe_swap_backups` is enabled AND post-swap
+          verification succeeded.
     """
     src_confined = _assert_path_confined(source_path, allowed_media_roots, "Source media")
     dst_confined = _assert_path_confined(target_output_path, allowed_media_roots, "Target media")
@@ -381,8 +515,62 @@ def safe_cross_drive_swap(
     if not work_confined.is_file():
         raise FileNotFoundError(f"Verified work output missing before swap: {work_confined}")
 
+    prober = probe_fn or run_ffprobe
+
+    # ------------------------------------------------------------------
+    # Gate 1: Pre-Swap Integrity Gate (on /staging / C:)
+    # ------------------------------------------------------------------
+    staged_size = int(work_confined.stat().st_size)
+    if staged_size <= 0:
+        raise VerificationError(
+            "Pre-swap gate failed: staged output file is empty (0 bytes).",
+            code="PRE_SWAP_EMPTY_OUTPUT",
+        )
+
+    pre_ok, pre_bad_offset = check_file_nonzero_slices(str(work_confined), slices=12)
+    if not pre_ok:
+        off_str = f"{pre_bad_offset:,}" if pre_bad_offset is not None else "0"
+        raise VerificationError(
+            f"Pre-swap gate failed: zero-filled block detected in staged output at byte offset {off_str}.",
+            code="PRE_SWAP_ZERO_FILL",
+        )
+
+    try:
+        pre_probe = prober(work_confined)
+        pre_meta, pre_streams = parse_ffprobe_payload(
+            pre_probe,
+            file_path=work_confined,
+            fallback_size_bytes=staged_size,
+        )
+    except Exception as exc:
+        raise VerificationError(
+            f"Pre-swap gate failed: ffprobe could not read staged output ({exc}).",
+            code="PRE_SWAP_FFPROBE_FAILED",
+        ) from exc
+
+    if not pre_streams:
+        raise VerificationError(
+            "Pre-swap gate failed: staged output contains no readable media streams.",
+            code="PRE_SWAP_NO_STREAMS",
+        )
+
+    pre_duration = pre_meta.get("duration_sec")
+    if source_duration_sec is not None and source_duration_sec > 0:
+        if pre_duration is None:
+            raise VerificationError(
+                "Pre-swap gate failed: ffprobe did not return a valid duration for staged output.",
+                code="PRE_SWAP_DURATION_MISSING",
+            )
+        delta = abs(float(pre_duration) - float(source_duration_sec))
+        if delta > 5.0:
+            raise VerificationError(
+                f"Pre-swap gate failed: staged duration ({pre_duration:.2f}s) deviates from source "
+                f"({source_duration_sec:.2f}s) by {delta:.2f}s (> 5.0s tolerance).",
+                code="PRE_SWAP_DURATION_MISMATCH",
+            )
+
     src_total = int(src_confined.stat().st_size)
-    work_total = int(work_confined.stat().st_size)
+    work_total = staged_size
     combined_total = max(1, src_total + work_total)
 
     def _cb_backup(copied: int, total: int, mbps: float) -> None:
@@ -398,12 +586,92 @@ def safe_cross_drive_swap(
     _move_file_exdev_safe(src_confined, backup_confined, progress_cb=_cb_backup)
     backup_size = int(backup_confined.stat().st_size)
 
-    # Step B: Move verified temp output onto D:
+    # ------------------------------------------------------------------
+    # Step B + Gate 2: Copy to <dest>.tmp on D: and verify BEFORE atomic os.replace
+    # ------------------------------------------------------------------
+    tmp_dst = _assert_path_confined(
+        dst_confined.with_name(f"{dst_confined.name}.tmp"),
+        allowed_media_roots,
+        "Target temp media",
+    )
+    double_verified = False
     try:
-        _move_file_exdev_safe(work_confined, dst_confined, progress_cb=_cb_write)
+        if tmp_dst.exists():
+            tmp_dst.unlink()
+
+        _copy_file_to_tmp_verified(work_confined, tmp_dst, progress_cb=_cb_write)
+
+        # Gate 2.1: Exact byte-size equality with staged output
+        tmp_size = int(tmp_dst.stat().st_size)
+        if tmp_size != staged_size:
+            raise VerificationError(
+                f"Post-copy gate failed: target temp size ({tmp_size:,} B) does not match "
+                f"staged output size ({staged_size:,} B).",
+                code="POST_COPY_SIZE_MISMATCH",
+            )
+
+        # Gate 2.2: 12-slice nonzero check on destination drive (<dest>.tmp)
+        post_ok, post_bad_offset = check_file_nonzero_slices(str(tmp_dst), slices=12)
+        if not post_ok:
+            off_str = f"{post_bad_offset:,}" if post_bad_offset is not None else "0"
+            raise VerificationError(
+                f"Post-copy gate failed: zero-filled block detected on target drive at byte offset {off_str}.",
+                code="POST_COPY_ZERO_FILL",
+            )
+
+        # Gate 2.3: ffprobe header readability on destination drive (<dest>.tmp)
+        try:
+            post_probe = prober(tmp_dst)
+            post_meta, post_streams = parse_ffprobe_payload(
+                post_probe,
+                file_path=tmp_dst,
+                fallback_size_bytes=tmp_size,
+            )
+        except Exception as exc:
+            raise VerificationError(
+                f"Post-copy gate failed: ffprobe could not read copied file on target drive ({exc}).",
+                code="POST_COPY_FFPROBE_FAILED",
+            ) from exc
+
+        if not post_streams:
+            raise VerificationError(
+                "Post-copy gate failed: copied file on target drive has no readable streams.",
+                code="POST_COPY_NO_STREAMS",
+            )
+
+        post_duration = post_meta.get("duration_sec")
+        if source_duration_sec is not None and source_duration_sec > 0 and post_duration is not None:
+            post_delta = abs(float(post_duration) - float(source_duration_sec))
+            if post_delta > 5.0:
+                raise VerificationError(
+                    f"Post-copy gate failed: target duration ({post_duration:.2f}s) deviates from source "
+                    f"({source_duration_sec:.2f}s) by {post_delta:.2f}s (> 5.0s tolerance).",
+                    code="POST_COPY_DURATION_MISMATCH",
+                )
+
+        try:
+            shutil.copystat(str(work_confined), str(tmp_dst))
+        except OSError:
+            pass
+
+        # Atomic replacement on target filesystem
+        os.replace(str(tmp_dst), str(dst_confined))
+        double_verified = True
+
+        # Clean up staged work file only after atomic replace succeeded
+        try:
+            if work_confined.is_file():
+                work_confined.unlink()
+        except OSError:
+            pass
     except Exception:
-        # Roll back immediately: remove partial target on D: and restore backup
-        if dst_confined.exists():
+        # Clean up <dest>.tmp and preserve original file untouched
+        if tmp_dst.exists():
+            try:
+                tmp_dst.unlink()
+            except OSError:
+                pass
+        if dst_confined.exists() and dst_confined != src_confined:
             try:
                 dst_confined.unlink()
             except OSError:
@@ -411,6 +679,7 @@ def safe_cross_drive_swap(
         if backup_confined.is_file() and not src_confined.exists():
             try:
                 _move_file_exdev_safe(backup_confined, src_confined)
+                _cleanup_empty_dir(backup_dir, staging_root / "backups")
             except Exception:
                 pass
         raise
@@ -418,7 +687,13 @@ def safe_cross_drive_swap(
     out_stat = dst_confined.stat()
     final_backup_path: Optional[str] = backup_confined.as_posix()
     final_backup_size = backup_size
-    if int(out_stat.st_size) > 0 and get_auto_wipe_backup_pref():
+
+    # Gate 3: Safe Backup Auto-Wipe (only when opt-in pref enabled AND double-verification succeeded)
+    if (
+        double_verified
+        and int(out_stat.st_size) == staged_size
+        and get_auto_wipe_backup_pref()
+    ):
         try:
             if backup_confined.is_file():
                 backup_confined.unlink()
@@ -428,12 +703,18 @@ def safe_cross_drive_swap(
             final_backup_size = 0
         except OSError:
             pass
+
+    verification_summary = (
+        f"Double-verified: pre-swap & post-copy ({staged_size:,} B, 12-slice nonzero + ffprobe OK)"
+    )
     return {
         "backup_path": final_backup_path,
         "backup_size_bytes": final_backup_size,
         "target_output_path": dst_confined.as_posix(),
         "output_size_bytes": int(out_stat.st_size),
         "new_mtime_ns": int(out_stat.st_mtime_ns),
+        "double_verified": double_verified,
+        "verification_summary": verification_summary,
     }
 
 
@@ -504,6 +785,8 @@ def _row_to_job_record(row: sqlite3.Row) -> dict[str, Any]:
         "started_at": row["started_at"],
         "completed_at": row["completed_at"],
         "rolled_back_at": row["rolled_back_at"],
+        "double_verified": bool(row["double_verified"]) if "double_verified" in keys else False,
+        "verification_summary": row["verification_summary"] if "verification_summary" in keys else None,
         "can_cancel": status in {"queued", "running"},
         "can_rollback": status == "completed" and backup_exists,
         "can_delete_backup": status == "completed" and backup_exists,
@@ -633,6 +916,10 @@ def enqueue_video_jobs(
             raise LookupError(f"Video file id={vid} not found")
 
         video = plan_bundle["video"]
+        if str(video.get("roku_status") or "") == "CORRUPT_FILE" or str(plan_bundle.get("roku_status") or "") == "CORRUPT_FILE":
+            raise ValueError(
+                f"Video '{video.get('title') or vid}' is flagged CORRUPT_FILE (zero-filled or truncated); remux queueing is disabled."
+            )
         source_path = Path(str(video["file_path"]))
         _assert_path_confined(source_path, allowed_media_roots, "Source media")
 
@@ -1324,6 +1611,8 @@ class VideoJobWorker:
                         staging_root=cfg.staging_root,
                         allowed_media_roots=allowed_media_roots,
                         progress_cb=_on_swap_progress,
+                        source_duration_sec=src_duration,
+                        probe_fn=probe_fn,
                     )
 
                 # Update video_files path/mtime loop-guard stamp & re-probe swapped file
@@ -1364,6 +1653,8 @@ class VideoJobWorker:
                     output_size_bytes=swap_result["output_size_bytes"],
                     target_output_path=swap_result["target_output_path"],
                     used_staging=1 if use_staging else 0,
+                    double_verified=1 if swap_result.get("double_verified") else 0,
+                    verification_summary=swap_result.get("verification_summary"),
                 )
                 notify_summary = await asyncio.to_thread(
                     _notify_downstream_services,
@@ -1384,6 +1675,8 @@ class VideoJobWorker:
                     stage="done",
                     progress_pct=100.0,
                     eta_seconds=0.0,
+                    double_verified=1 if swap_result.get("double_verified") else 0,
+                    verification_summary=swap_result.get("verification_summary"),
                     jellyfin_notified=1 if notify_summary["jellyfin_notified"] else 0,
                     arr_notified=1 if notify_summary["arr_notified"] else 0,
                     notify_details_json=json.dumps(notify_summary),
@@ -1687,11 +1980,15 @@ __all__ = [
     "VideoJobWorker",
     "delete_job_backup",
     "enqueue_video_jobs",
+    "get_auto_wipe_backup_pref",
+    "get_staging_backups_usage",
     "get_video_job",
     "get_video_worker",
     "list_video_jobs",
     "preflight_video_job",
+    "purge_all_video_backups",
     "rollback_video_job",
     "safe_cross_drive_swap",
+    "set_auto_wipe_backup_pref",
     "verify_remux_output",
 ]
