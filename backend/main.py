@@ -168,6 +168,8 @@ async def lifespan(_app: FastAPI):
     worker = get_video_worker()
     await worker.start(db_path=get_db_path())
     try:
+        _load_persisted_runtime_settings(get_db_path())
+        _start_outbound_notifier(get_db_path)
         yield
     finally:
         await worker.stop()
@@ -179,6 +181,13 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.include_router(intake_router)
+from .webhook_tracker import (
+    router as webhook_tracker_router,
+    load_persisted_runtime_settings as _load_persisted_runtime_settings,
+    save_persisted_runtime_settings as _save_persisted_runtime_settings,
+    start_outbound_notifier as _start_outbound_notifier,
+)
+app.include_router(webhook_tracker_router)
 
 
 def _row_to_scan_status(row) -> ScanRunStatus:
@@ -1191,6 +1200,8 @@ def api_get_runtime_settings() -> dict:
         "staging_space_multiplier": cfg.staging_space_multiplier,
         "video_max_concurrency": cfg.video_max_concurrency,
         "video_transcode_hw_accel": cfg.video_transcode_hw_accel,
+        "telegram_configured": bool(os.getenv("TELEGRAM_BOT_TOKEN", "").strip() and os.getenv("TELEGRAM_CHAT_ID", "").strip()),
+        "status_webhook_url": os.getenv("MM_STATUS_WEBHOOK_URL", "").strip(),
     }
 
 
@@ -1210,6 +1221,9 @@ def api_patch_runtime_settings(payload: dict = Body(...)) -> dict:
         os.environ["FOREIGN_DEFAULT_AUDIO"] = str(payload["foreign_default_audio"])
     if payload.get("video_transcode_hw_accel") in {"cpu", "nvenc", "qsv"}:
         os.environ["VIDEO_TRANSCODE_HW_ACCEL"] = str(payload["video_transcode_hw_accel"])
+    if "status_webhook_url" in payload and isinstance(payload["status_webhook_url"], str):
+        os.environ["MM_STATUS_WEBHOOK_URL"] = payload["status_webhook_url"].strip()
+    _save_persisted_runtime_settings(get_db_path(), payload)
     return api_get_runtime_settings()
 
 
