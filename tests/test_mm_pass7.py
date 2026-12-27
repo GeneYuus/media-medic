@@ -942,7 +942,7 @@ class TestMMPass7PipelineHardening(unittest.TestCase):
                         (sid, pth.as_posix(), pth.parent.as_posix(), fmt, aa, float(st.st_mtime), int(st.st_size)),
                     )
             with db_session(self.db_path) as conn:
-                _gen_proposals(conn, scan_run_id=sid, preserve_reviewed=False)
+                _gen_proposals(conn, preserve_reviewed=False)
                 p_items = conn.execute("SELECT current_path FROM proposal_items").fetchall()
                 for pi in p_items:
                     self.assertTrue(is_writable_audio_format(pi["current_path"]))
