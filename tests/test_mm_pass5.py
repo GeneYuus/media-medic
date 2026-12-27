@@ -549,21 +549,29 @@ class TestMmPass5VideoWorker(unittest.TestCase):
             self.assertFalse(pf_opt_out["always_use_staging"])
             self.assertFalse(pf_opt_out["use_staging_swap"])
 
-        # 4. Verify safe_cross_drive_swap moves original off D: to /staging/backups/ BEFORE moving output onto D:
-        move_order: list[tuple[str, str]] = []
+        # 4. Verify safe_cross_drive_swap moves original off D: to /staging/backups/ BEFORE verified copy onto D: (.tmp -> atomic replace)
+        op_order: list[tuple[str, str, str]] = []
         from backend import video_worker as vw_mod
 
         real_move = vw_mod._move_file_exdev_safe
+        real_copy = vw_mod._copy_file_to_tmp_verified
 
-        def _spy_move(src: Path, dst: Path) -> None:
-            move_order.append((src.as_posix(), dst.as_posix()))
-            real_move(src, dst)
+        def _spy_move(src: Path, dst: Path, **kwargs: Any) -> Any:
+            op_order.append(("backup_move", src.as_posix(), dst.as_posix()))
+            return real_move(src, dst, **kwargs)
+
+        def _spy_copy(src: Path, dst: Path, **kwargs: Any) -> Any:
+            op_order.append(("staged_copy", src.as_posix(), dst.as_posix()))
+            return real_copy(src, dst, **kwargs)
 
         work_file = self.staging_dir / "work" / "99.roku.mkv"
         work_file.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(movie_file, work_file)
 
-        with patch.object(vw_mod, "_move_file_exdev_safe", side_effect=_spy_move):
+        with (
+            patch.object(vw_mod, "_move_file_exdev_safe", side_effect=_spy_move),
+            patch.object(vw_mod, "_copy_file_to_tmp_verified", side_effect=_spy_copy),
+        ):
             swap_res = safe_cross_drive_swap(
                 job_id=99,
                 source_path=movie_file,
@@ -573,14 +581,19 @@ class TestMmPass5VideoWorker(unittest.TestCase):
                 allowed_media_roots=[self.movies_dir, self.tv_dir],
             )
 
-        self.assertEqual(len(move_order), 2)
-        # First move: source on D: -> /staging/backups/99/<filename>
-        self.assertEqual(move_order[0][0], movie_file.resolve().as_posix())
-        self.assertIn("/staging/backups/99/", move_order[0][1])
-        # Second move: /staging/work/99.roku.mkv -> D:
-        self.assertEqual(move_order[1][0], work_file.resolve().as_posix())
-        self.assertEqual(move_order[1][1], movie_file.resolve().as_posix())
+        expected_tmp = movie_file.resolve().with_name(f"{movie_file.name}.tmp")
+        self.assertEqual(len(op_order), 2)
+        # First op: move source off D: -> /staging/backups/99/<filename>
+        self.assertEqual(op_order[0][0], "backup_move")
+        self.assertEqual(op_order[0][1], movie_file.resolve().as_posix())
+        self.assertIn("/staging/backups/99/", op_order[0][2])
+        # Second op: verified copy /staging/work/99.roku.mkv -> D:<target>.tmp before atomic replace
+        self.assertEqual(op_order[1][0], "staged_copy")
+        self.assertEqual(op_order[1][1], work_file.resolve().as_posix())
+        self.assertEqual(op_order[1][2], expected_tmp.as_posix())
         self.assertTrue(Path(swap_res["backup_path"]).is_file())
+        self.assertTrue(movie_file.is_file())
+        self.assertFalse(expected_tmp.exists())
 
     def test_foreign_film_guard_aborts_swap_if_origin_language_missing(self) -> None:
         fake_out = self.staging_dir / "work" / "bad_foreign.roku.mkv"
