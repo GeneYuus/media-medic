@@ -102,7 +102,7 @@ class PipelineErrorBoundary extends React.Component<
     return this.props.children;
   }
 }
-function AppShell()) {
+function AppShell() {
   const {mode, resolvedTheme, setMode} = useTheme();
   const pipelineStream = usePipelineStream();
   const {
