@@ -295,9 +295,9 @@ export function IndexerWatchdogPanel({onStatusUpdated}: IndexerWatchdogPanelProp
   };
 
   const indexers = status?.indexers ?? [];
-  const suspendedCount = indexers.filter((i) => i.watchdog_suspended).length;
-  const protectedCount = indexers.filter((i) => i.protected).length;
-  const enabledCount = indexers.filter((i) => i.enable && !i.watchdog_suspended).length;
+  const suspendedCount = (indexers ?? []).filter((i) => i.watchdog_suspended).length;
+  const protectedCount = (indexers ?? []).filter((i) => i.protected).length;
+  const enabledCount = (indexers ?? []).filter((i) => i.enable && !i.watchdog_suspended).length;
 
   return (
     <div className="space-y-4">
@@ -431,7 +431,7 @@ export function IndexerWatchdogPanel({onStatusUpdated}: IndexerWatchdogPanelProp
           <>
             {/* Mobile stacked cards (<640px) — zero horizontal overflow at 360px */}
             <div className="divide-y divide-border sm:hidden">
-              {indexers.map((idx) => {
+              {(indexers ?? []).map((idx) => {
                 const st = statusMeta(idx);
                 const isUsenetProtected = idx.protocol.toLowerCase() === 'usenet' && protectUsenet;
                 return (
@@ -513,7 +513,7 @@ export function IndexerWatchdogPanel({onStatusUpdated}: IndexerWatchdogPanelProp
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {indexers.map((idx) => {
+                  {(indexers ?? []).map((idx) => {
                     const st = statusMeta(idx);
                     const isUsenetProtected =
                       idx.protocol.toLowerCase() === 'usenet' && protectUsenet;

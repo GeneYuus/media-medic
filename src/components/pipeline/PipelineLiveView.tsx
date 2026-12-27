@@ -92,7 +92,7 @@ export function PipelineLiveView({
   const activeDownloads = stream.downloads?.active_downloads ?? [];
   const activeRemuxCount = useMemo(
     () =>
-      stream.traces.filter(
+      stream.(traces ?? []).filter(
         (t) =>
           t.status === 'active' &&
           (t.stage === 'remux_queued' || t.stage === 'remuxing' || t.stage === 'swapping'),
@@ -106,13 +106,13 @@ export function PipelineLiveView({
   const suspendedIndexersCount = watchdogIndexers.filter((i) => i.watchdog_suspended).length;
 
   const finishedTracesCount = useMemo(
-    () => stream.traces.filter((t) => t.status !== 'active').length,
+    () => stream.(traces ?? []).filter((t) => t.status !== 'active').length,
     [stream.traces],
   );
 
   const filteredTraces = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return stream.traces.filter((item) => {
+    return stream.(traces ?? []).filter((item) => {
       if (filter !== 'all' && item.status !== filter) return false;
       if (q) {
         const hay = `${item.title} ${item.file_path || ''} ${item.source_client || ''} ${item.roku_status || ''}`.toLowerCase();

@@ -65,6 +65,43 @@ import {VideoHubOverview} from './pages/VideoHubOverview';
 
 type MusicTabId = 'folders' | 'auditor' | 'discs' | 'triage' | 'apply' | 'aliases';
 
+class PipelineErrorBoundary extends React.Component<
+  { children: React.ReactNode; onReset?: () => void },
+  { error: Error | null }
+> {
+  constructor(props: { children: React.ReactNode; onReset?: () => void }) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  componentDidCatch(error: Error) {
+    console.error('[PipelineWorkspace crash]', error);
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="fluent-card p-6 space-y-3 border border-[var(--fluent-danger)]">
+          <div className="text-sm font-semibold text-foreground">Pipeline UI encountered an error</div>
+          <pre className="text-xs text-muted-foreground whitespace-pre-wrap break-all">{this.state.error.message}</pre>
+          <button
+            type="button"
+            onClick={() => {
+              this.setState({ error: null });
+              this.props.onReset?.();
+            }}
+            className="min-h-[36px] px-3 rounded-[7px] border border-[var(--fluent-border-strong)] text-xs font-medium"
+          >
+            Reload Pipeline View
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 function AppShell() {
   const {mode, resolvedTheme, setMode} = useTheme();
   const pipelineStream = usePipelineStream();
@@ -548,7 +585,7 @@ function AppShell() {
   const activeIntakeItem =
     intakeFlyoutOpen && intakeBatch[activeBatchIdx] ? intakeBatch[activeBatchIdx] : null;
 
-  const activePipelineCount = pipelineStream.traces.filter((t) => t.status === 'active').length;
+  const activePipelineCount = (pipelineStream.traces ?? []).filter((t) => t.status === 'active').length;
   const gatekeeperDrift = Boolean(
     pipelineStream.stackAudit && !pipelineStream.stackAudit.gatekeeper_compliant,
   );
@@ -688,7 +725,7 @@ function AppShell() {
       )}
 
       {activeSection === 'pipeline' && (
-        <PipelineWorkspace stream={pipelineStream} onNotify={notify} />
+        <PipelineErrorBoundary onReset={() => void pipelineStream.refreshNow()}><PipelineWorkspace stream={pipelineStream} onNotify={notify} /></PipelineErrorBoundary>
       )}
 
       {activeSection === 'video' && (
