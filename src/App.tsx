@@ -65,11 +65,11 @@ import {VideoHubOverview} from './pages/VideoHubOverview';
 
 type MusicTabId = 'folders' | 'auditor' | 'discs' | 'triage' | 'apply' | 'aliases';
 
-class PipelineErrorBoundary extends React.Component<
-  { children: React.ReactNode; onReset?: () => void },
+class PipelineErrorBoundary extends Component<
+  { children: ReactNode; onReset?: () => void },
   { error: Error | null }
 > {
-  constructor(props: { children: React.ReactNode; onReset?: () => void }) {
+  constructor(props: { children: ReactNode; onReset?: () => void }) {
     super(props);
     this.state = { error: null };
   }
