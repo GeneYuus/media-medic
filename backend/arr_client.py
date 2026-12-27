@@ -16,6 +16,7 @@ except ImportError:  # pragma: no cover
     httpx = None  # type: ignore[assignment]
 
 from .config import RuntimeSettings, get_settings
+from .sync import trigger_jellyfin_video_refresh
 from .db import db_session, db_write_session, get_db_path, init_db
 from .foreign_detector import classify_video_origin, normalize_language_code
 from .video_auditor import (
@@ -435,6 +436,18 @@ def _maybe_enqueue_auto_remux(
         return int(cur.lastrowid)
 
 
+def _maybe_refresh_jellyfin_direct_play(
+    *,
+    scope: str,
+    db_path: Path,
+) -> Optional[dict[str, Any]]:
+    """Refresh Jellyfin immediately ONLY when an import is already DIRECT_PLAY_READY."""
+    try:
+        return trigger_jellyfin_video_refresh(scope=scope, db_path=db_path)
+    except Exception:
+        return None
+
+
 def handle_radarr_webhook(
     payload: dict[str, Any],
     *,
@@ -600,6 +613,8 @@ def handle_radarr_webhook(
         plan=plan,
         settings=cfg,
     )
+    if auto_job_id is None and video.get("roku_status") == "DIRECT_PLAY_READY":
+        _maybe_refresh_jellyfin_direct_play(scope="movies", db_path=target_db)
     action_taken = (
         f"probed_and_enqueued_job:{auto_job_id}"
         if auto_job_id is not None
@@ -763,6 +778,7 @@ def handle_sonarr_webhook(
     results: list[dict[str, Any]] = []
     last_event_id: Optional[int] = None
 
+    should_refresh_tv = False
     for ef in file_entries:
         raw_path = str(ef.get("path") or "").strip()
         if not raw_path and series.get("path") and ef.get("relativePath"):
@@ -828,6 +844,8 @@ def handle_sonarr_webhook(
             plan=plan,
             settings=cfg,
         )
+        if auto_job_id is None and video.get("roku_status") == "DIRECT_PLAY_READY":
+            should_refresh_tv = True
         action_taken = (
             f"probed_and_enqueued_job:{auto_job_id}"
             if auto_job_id is not None
@@ -860,6 +878,9 @@ def handle_sonarr_webhook(
         )
 
     primary = results[0]
+    if should_refresh_tv:
+        _maybe_refresh_jellyfin_direct_play(scope="tv", db_path=target_db)
+
     return {
         "ok": True,
         "source": "sonarr",
