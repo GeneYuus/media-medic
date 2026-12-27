@@ -143,6 +143,17 @@ export function FoldersExplorer({
       }
 
       for (const f of allFindings) {
+        const diff = f.proposed_diff || {};
+        const action = typeof diff.action === 'string' ? diff.action.toLowerCase() : '';
+        const isWritable =
+          typeof f.tag_writable === 'boolean'
+            ? f.tag_writable
+            : action !== 'safe_cleanup_confirmation' &&
+              action !== 'manual_inspection' &&
+              f.detector_code !== 'APPLEDOUBLE_OR_CORRUPT' &&
+              !(f.detector_code === 'CROSS_FOLDER_ALBUM_SPLIT' && diff.relocate_files !== true);
+        if (!isWritable) continue;
+
         const fPath = (f.folder_rel_path || '').toLowerCase();
         if (!fPath) continue;
         const matched = selectedPaths.some((sel) => {
@@ -153,7 +164,7 @@ export function FoldersExplorer({
       }
 
       if (matchingIds.length === 0) {
-        completeActivity(actId, 'No open findings in selected folders', 'Clean');
+        completeActivity(actId, 'No tag-writable findings in selected folders', 'Clean');
         selection.clear();
         return;
       }

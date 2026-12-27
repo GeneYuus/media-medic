@@ -42,7 +42,11 @@ except ImportError:  # pragma: no cover - stdlib-only environment fallback
     RollbackBatchResponse = None  # type: ignore[assignment]
     RollbackItemRecord = None  # type: ignore[assignment]
 
-from .music_auditor import compute_finding_state_hash_for_row, compute_tracks_state_hash
+from .music_auditor import (
+    compute_finding_state_hash_for_row,
+    compute_tracks_state_hash,
+    is_tag_writable_finding,
+)
 from .music_writer import (
     UNSUPPORTED_FORMAT_CODE,
     get_unsupported_format_reason,
@@ -1629,6 +1633,7 @@ def _resolve_music_apply_work_items_detailed(
     items: Optional[list[dict[str, Any]]] = None,
     finding_ids: Optional[list[int]] = None,
     proposal_ids: Optional[list[int]] = None,
+    relocate_files: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[int], list[int]]:
     """
     Merge explicit track mutations, Pass 2 audit findings (`music_audit_findings`),
@@ -1737,7 +1742,17 @@ def _resolve_music_apply_work_items_detailed(
             )
         for frow in finding_rows:
             fid = int(frow["id"])
-            diff = json.loads(frow["proposed_diff_json"] or "{}") if "proposed_diff_json" in frow.keys() else {}
+            frow_keys = set(frow.keys())
+            diff = json.loads(frow["proposed_diff_json"] or "{}") if "proposed_diff_json" in frow_keys else {}
+            detector_code = str(
+                (frow["detector_code"] if "detector_code" in frow_keys else None)
+                or (frow["finding_type"] if "finding_type" in frow_keys else "")
+                or ""
+            )
+            if not is_tag_writable_finding(
+                detector_code, diff, relocate_files=relocate_files
+            ):
+                continue
             tag_updates = _extract_tags_from_diff(diff)
             if not tag_updates:
                 continue
@@ -1893,6 +1908,7 @@ def _resolve_music_apply_work_items(
     items: Optional[list[dict[str, Any]]] = None,
     finding_ids: Optional[list[int]] = None,
     proposal_ids: Optional[list[int]] = None,
+    relocate_files: bool = False,
 ) -> tuple[list[dict[str, Any]], list[int], list[int]]:
     work_items, _unsupported_skips, resolved_fids, resolved_pids = (
         _resolve_music_apply_work_items_detailed(
@@ -1900,6 +1916,7 @@ def _resolve_music_apply_work_items(
             items=items,
             finding_ids=finding_ids,
             proposal_ids=proposal_ids,
+            relocate_files=relocate_files,
         )
     )
     return work_items, resolved_fids, resolved_pids
@@ -1932,6 +1949,7 @@ def create_music_apply_batch(
                 items=items,
                 finding_ids=finding_ids,
                 proposal_ids=proposal_ids,
+                relocate_files=relocate_files,
             )
         )
 

@@ -100,18 +100,31 @@ def scan_music_sovereignty(
 
     role_counts: dict[str, int] = defaultdict(int)
     with db_write_session(db_path) as conn:
-        # Snapshot dismissed & resolved findings so ON DELETE CASCADE on music_folders
-        # never loses user dismissals or applied-finding suppression hashes across re-scans
-        preserved_findings = conn.execute(
+        # Capture pre-rescan folder/track links for dismissed & resolved findings and detach
+        # their foreign keys BEFORE deleting music_tracks / music_folders so ON DELETE CASCADE
+        # never deletes or churns IDs on preserved suppression rows.
+        preserved_links = conn.execute(
             """
-            SELECT fingerprint, finding_type, detector_code, severity, summary,
-                   details_json, proposed_diff_json, status, created_at,
-                   resolved_at, dismissed_reason, dismissed_at,
-                   state_hash, suppressed_state_hash
-            FROM music_audit_findings
-            WHERE status IN ('dismissed', 'resolved') AND fingerprint IS NOT NULL
+            SELECT f.id,
+                   f.details_json,
+                   mf.rel_path AS linked_folder_rel_path,
+                   mt.rel_path AS linked_track_rel_path,
+                   mt.path AS linked_track_path
+            FROM music_audit_findings f
+            LEFT JOIN music_folders mf ON mf.id = f.folder_id
+            LEFT JOIN music_tracks mt ON mt.id = f.track_id
+            WHERE LOWER(f.status) IN ('dismissed', 'resolved')
             """
         ).fetchall()
+
+        if preserved_links:
+            conn.execute(
+                """
+                UPDATE music_audit_findings
+                SET folder_id = NULL, track_id = NULL
+                WHERE LOWER(status) IN ('dismissed', 'resolved')
+                """
+            )
 
         conn.execute("DELETE FROM music_tracks")
         conn.execute("DELETE FROM music_folders")
@@ -186,6 +199,8 @@ def scan_music_sovereignty(
                     )
                 )
 
+        track_id_by_rel: dict[str, tuple[int, int]] = {}
+        track_id_by_path: dict[str, tuple[int, int]] = {}
         if track_rows:
             conn.executemany(
                 """
@@ -197,48 +212,77 @@ def scan_music_sovereignty(
                 """,
                 track_rows,
             )
+            for tr in conn.execute(
+                "SELECT id, folder_id, rel_path, path FROM music_tracks"
+            ).fetchall():
+                pair = (int(tr["id"]), int(tr["folder_id"]))
+                if tr["rel_path"]:
+                    track_id_by_rel[str(tr["rel_path"])] = pair
+                if tr["path"]:
+                    track_id_by_path[str(tr["path"])] = pair
 
-        if preserved_findings:
-            restored_rows: list[tuple[Any, ...]] = []
-            for r in preserved_findings:
-                relinked_fid: Optional[int] = None
+        if preserved_links:
+            relink_updates: list[tuple[Optional[int], Optional[int], int]] = []
+            for r in preserved_links:
+                d_obj: dict[str, Any] = {}
                 try:
-                    d_obj = json.loads(r["details_json"] or "{}")
-                    if isinstance(d_obj, dict):
-                        f_rel = d_obj.get("folder_rel_path")
-                        if f_rel and str(f_rel) in folder_id_by_rel:
-                            relinked_fid = folder_id_by_rel[str(f_rel)]
+                    parsed = json.loads(r["details_json"] or "{}")
+                    if isinstance(parsed, dict):
+                        d_obj = parsed
                 except (ValueError, TypeError):
-                    relinked_fid = None
-                restored_rows.append(
-                    (
-                        relinked_fid,
-                        r["fingerprint"],
-                        r["finding_type"],
-                        r["detector_code"],
-                        r["severity"],
-                        r["summary"],
-                        r["details_json"],
-                        r["proposed_diff_json"],
-                        r["status"],
-                        r["created_at"],
-                        r["resolved_at"],
-                        r["dismissed_reason"],
-                        r["dismissed_at"],
-                        r["state_hash"],
-                        r["suppressed_state_hash"],
-                    )
-                )
+                    d_obj = {}
+
+                relinked_tid: Optional[int] = None
+                track_folder_id: Optional[int] = None
+                track_rel_candidates = [
+                    r["linked_track_rel_path"],
+                    d_obj.get("rel_path") if d_obj.get("kind") != "appledouble" else None,
+                ]
+                for t_rel in track_rel_candidates:
+                    if t_rel and str(t_rel) in track_id_by_rel:
+                        relinked_tid, track_folder_id = track_id_by_rel[str(t_rel)]
+                        break
+                if relinked_tid is None:
+                    track_path_candidates = [
+                        r["linked_track_path"],
+                        d_obj.get("abs_path") if d_obj.get("kind") != "appledouble" else None,
+                    ]
+                    for t_path in track_path_candidates:
+                        if t_path and str(t_path) in track_id_by_path:
+                            relinked_tid, track_folder_id = track_id_by_path[str(t_path)]
+                            break
+
+                relinked_fid: Optional[int] = None
+                folder_rel_candidates: list[Optional[str]] = [
+                    r["linked_folder_rel_path"],
+                    d_obj.get("folder_rel_path"),
+                ]
+                for multi_key in ("scattered_folders", "folders"):
+                    multi_val = d_obj.get(multi_key)
+                    if isinstance(multi_val, list):
+                        for item in multi_val:
+                            if item:
+                                folder_rel_candidates.append(str(item))
+                if d_obj.get("rel_path"):
+                    parent_from_rel = Path(str(d_obj["rel_path"])).parent.as_posix()
+                    folder_rel_candidates.append(parent_from_rel)
+
+                for f_rel in folder_rel_candidates:
+                    if f_rel and str(f_rel) in folder_id_by_rel:
+                        relinked_fid = folder_id_by_rel[str(f_rel)]
+                        break
+                if relinked_fid is None and track_folder_id is not None:
+                    relinked_fid = track_folder_id
+
+                relink_updates.append((relinked_fid, relinked_tid, int(r["id"])))
+
             conn.executemany(
                 """
-                INSERT OR IGNORE INTO music_audit_findings (
-                    folder_id, track_id, fingerprint, finding_type, detector_code,
-                    severity, summary, details_json, proposed_diff_json, status,
-                    created_at, resolved_at, dismissed_reason, dismissed_at,
-                    state_hash, suppressed_state_hash
-                ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                UPDATE music_audit_findings
+                SET folder_id = ?, track_id = ?
+                WHERE id = ?
                 """,
-                restored_rows,
+                relink_updates,
             )
 
     return {

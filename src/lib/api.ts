@@ -790,6 +790,7 @@ export interface MusicAuditFindingRecord {
   summary: string;
   details: Record<string, unknown>;
   proposed_diff: Record<string, unknown>;
+  tag_writable?: boolean;
   created_at: string;
   resolved_at: string | null;
   dismissed_reason: string | null;

@@ -568,6 +568,7 @@ class MusicAuditFindingRecord(BaseModel):
     summary: str
     details: dict = Field(default_factory=dict)
     proposed_diff: dict = Field(default_factory=dict)
+    tag_writable: bool = True
     created_at: str
     resolved_at: Optional[str] = None
     dismissed_reason: Optional[str] = None

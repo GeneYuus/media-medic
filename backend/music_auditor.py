@@ -19,12 +19,13 @@ except ImportError:  # pragma: no cover - fallback for stdlib-only test environm
 
 from .db import chunk_ids, db_session, db_write_session, init_db
 from .disc_normalizer import FLAT_DISC_TRACK_RE, resolve_unified_year
-from .folder_classifier import FolderRole, is_box_set_marker
+from .folder_classifier import AUDIO_EXTENSIONS, FolderRole, is_box_set_marker
 from .folder_parser import parse_folder_metadata
 from .music_writer import (
     UNSUPPORTED_FORMAT_CODE,
     is_writable_audio_format,
     make_unsupported_format_skip,
+    unwrap_tag_value,
 )
 
 DetectorCode = Literal[
@@ -85,9 +86,25 @@ _JOINT_COLLAB_SPLIT_RE = re.compile(
 _CATALOG_PREFIX_PAREN_RE = re.compile(r"^\(\s*[A-Z]{2,8}\s*\d+[A-Z0-9]*\s*\)", re.IGNORECASE)
 _CATALOG_PREFIX_BRACKET_RE = re.compile(r"^\[\s*[A-Z]{2,8}\s*\d+[A-Z0-9]*\s*\]", re.IGNORECASE)
 _CATALOG_BARE_PREFIX_RE = re.compile(r"^(?:HDTT\d+|[A-Z]{2,6}\d{2,5}[A-Z]?)\s*(?:[-–—]|$)", re.IGNORECASE)
+_CATALOG_SEGMENT_RE = re.compile(
+    r"^[\(\[]?\s*(?:HDTT\d+|[A-Z]{2,8}\s*[-]?\s*\d{2,5}[A-Z]?)\s*[\)\]]?$",
+    re.IGNORECASE,
+)
 _DATE_PREFIX_RE = re.compile(r"^\d{4}[.\-]\d{2}(?:[.\-]\d{2})?")
+_DATE_OR_YEAR_SEGMENT_RE = re.compile(
+    r"^[\(\[]?\s*(?:19|20)\d{2}(?:[.\-]\d{2}(?:[.\-]\d{2})?)?\s*[\)\]]?$"
+)
 _AA_FORMAT_SUFFIX_RE = re.compile(
     r"(?:\b(?:DVD-A|SACD|SA-CD|FLAC|VINYL|HDTracks|Remastered|24-\d+|16-\d+|MP3)\b|[\[\(](?:FLAC|VINYL|WEB|CD|SACD|DVD-A)[^\]\)]*[\]\)])",
+    re.IGNORECASE,
+)
+_GUEST_EXTENSION_TAIL_RE = re.compile(
+    r"^(?:[,;]\s*)?(?:[\(\[]\s*)?(?:(?:feat\.?|featuring|ft\.?|with|vs\.?|x|and)(?:\s+|$)|(?:w/|&|\+)\s*\S)",
+    re.IGNORECASE,
+)
+_ENSEMBLE_EXTENSION_TAIL_RE = re.compile(
+    r"^(?:[,;:\-]\s*)?(?:(?:the|his|her|their|its|all[- ]star|symphony|philharmonic|chamber|jazz|string|big|studio|festival|concert|new|electric|acoustic)\s+)*"
+    r"(?:trio|quartet|quintet|sextet|septet|octet|nonet|decet|ensemble|orchestra|philharmonic|symphony|band|group|project|collective|choir|chorus|singers|players|strings|horns|brass|all[- ]?stars?|experience|company|co\.?|friends|family|syndicate|revue|combo|consort|academy|gang|crew|brothers|sisters)\b",
     re.IGNORECASE,
 )
 _DISC_MARKER_STRIP_RE = re.compile(
@@ -98,6 +115,30 @@ _TRAILING_YEAR_STRIP_RE = re.compile(r"\s*[\(\[]\s*(?:19|20)\d{2}\s*[\)\]]\s*$")
 _PRESERVED_SHORT_ACRONYMS: frozenset[str] = frozenset(
     {"DJ", "MC", "PFM", "LTJ", "MF", "NWA", "UK", "US", "VA", "NYC", "LA", "II", "III", "IV", "DB"}
 )
+_AUDIO_MEDIA_EXTENSIONS: frozenset[str] = AUDIO_EXTENSIONS | {".aif"}
+NON_WRITABLE_DIFF_ACTIONS: frozenset[str] = frozenset(
+    {"safe_cleanup_confirmation", "manual_inspection"}
+)
+_TAG_DIFF_FIELDS: tuple[str, ...] = (
+    "artist",
+    "album_artist",
+    "album",
+    "title",
+    "track_no",
+    "disc_no",
+    "disc_total",
+    "year",
+)
+_TAG_DIFF_CANDIDATE_KEYS: dict[str, tuple[str, ...]] = {
+    "artist": ("artist", "proposed_artist"),
+    "album_artist": ("album_artist", "proposed_album_artist", "target_album_artist"),
+    "album": ("album", "proposed_album", "target_album"),
+    "title": ("title", "proposed_title"),
+    "track_no": ("track_no", "proposed_track_no"),
+    "disc_no": ("disc_no", "proposed_disc_no"),
+    "disc_total": ("disc_total", "proposed_disc_total"),
+    "year": ("year", "proposed_year", "target_year"),
+}
 
 
 def _utc_now_iso() -> str:
@@ -171,10 +212,64 @@ def normalize_display_artist(name: str) -> str:
     return " ".join(out_tokens)
 
 
-def is_catalog_or_date_in_aa(album_artist: Optional[str]) -> tuple[bool, Optional[str]]:
+def is_audio_or_audio_appledouble(filename_or_path: Optional[str]) -> bool:
+    """
+    Return True only for recognized audio files or macOS AppleDouble (`._*`) sidecars
+    whose underlying filename has a recognized audio extension. Non-audio DAW/project
+    sidecars such as `.ptx` or `.wfm` (and their `._*` forks) return False.
+    """
+    if not filename_or_path:
+        return False
+    name = Path(str(filename_or_path)).name
+    if not name:
+        return False
+    underlying = name[2:] if name.startswith("._") else name
+    ext = Path(underlying).suffix.lower()
+    return bool(ext and ext in _AUDIO_MEDIA_EXTENSIONS)
+
+
+def _segment_matches_album_title(
+    tail_segments: Sequence[str],
+    album_candidates: Sequence[Optional[str]],
+) -> bool:
+    norm_albums = [
+        na
+        for alb in album_candidates
+        if alb and (na := normalize_album_alnum(alb)) and len(na) >= 3
+    ]
+    if not norm_albums or not tail_segments:
+        return False
+
+    probes = list(tail_segments)
+    if len(tail_segments) >= 2:
+        probes.append(" - ".join(tail_segments))
+
+    for seg in probes:
+        seg_norm = normalize_album_alnum(seg)
+        if not seg_norm or len(seg_norm) < 3:
+            continue
+        for alb_norm in norm_albums:
+            if seg_norm == alb_norm:
+                return True
+            if len(alb_norm) >= 4 and alb_norm in seg_norm:
+                return True
+    return False
+
+
+def is_catalog_or_date_in_aa(
+    album_artist: Optional[str],
+    *,
+    album: Optional[str] = None,
+    parsed_album: Optional[str] = None,
+) -> tuple[bool, Optional[str]]:
     """
     Detect polluted album_artist tags matching catalog prefixes, date prefixes,
-    en-dash/em-dash folder suffixes, or rip/format strings.
+    rip/format strings, or folder-style `" - "`/`–`/`—` splits when paired with
+    a rip/format suffix, catalog/date segment, or trailing album-title duplication.
+
+    Legitimate hyphenated artist/ensemble names (e.g. "TQ - 1",
+    "Evans - LaFaro - Motian", "Bruno Walter - Columbia Symphony Orchestra")
+    are never flagged.
     """
     if not album_artist or not album_artist.strip():
         return False, None
@@ -187,13 +282,148 @@ def is_catalog_or_date_in_aa(album_artist: Optional[str]) -> tuple[bool, Optiona
         return True, "Catalog identifier prefix inside album_artist"
     if _DATE_PREFIX_RE.match(raw):
         return True, "Release date prefix inside album_artist"
-    if "\u2013" in raw or "\u2014" in raw:
-        return True, "Folder-style en-dash/em-dash title suffix inside album_artist"
-    if " - " in raw and (_AA_FORMAT_SUFFIX_RE.search(raw) or len(raw.split(" - ")) >= 2):
-        return True, "Folder-name album or rip suffix inside album_artist"
     if _AA_FORMAT_SUFFIX_RE.search(raw):
         return True, "Media format/rip suffix inside album_artist"
+
+    has_spaced_hyphen = " - " in raw
+    has_typographic_dash = ("\u2013" in raw) or ("\u2014" in raw)
+    if has_spaced_hyphen or has_typographic_dash:
+        parts = [
+            p.strip()
+            for p in re.split(r"\s+-\s+|\s*[\u2013\u2014]\s*", raw)
+            if p.strip()
+        ]
+        if len(parts) >= 2:
+            for seg in parts:
+                if (
+                    _CATALOG_PREFIX_PAREN_RE.match(seg)
+                    or _CATALOG_PREFIX_BRACKET_RE.match(seg)
+                    or _CATALOG_BARE_PREFIX_RE.match(seg)
+                    or _CATALOG_SEGMENT_RE.match(seg)
+                ):
+                    return True, "Catalog identifier inside hyphenated album_artist"
+                if _DATE_PREFIX_RE.match(seg) or _DATE_OR_YEAR_SEGMENT_RE.match(seg):
+                    return True, "Release date/year inside hyphenated album_artist"
+            if _segment_matches_album_title(parts[1:], (album, parsed_album)):
+                return True, "Trailing album-title duplication inside album_artist"
+            if has_typographic_dash and not (album or parsed_album):
+                return True, "Folder-style en-dash/em-dash title suffix inside album_artist"
+
     return False, None
+
+
+def is_artist_extension_of_album_artist(
+    album_artist: Optional[str],
+    track_artist: Optional[str],
+) -> bool:
+    """
+    Return True when a clean, non-VA `album_artist` is merely extended on the track
+    `artist` with a guest connector (`feat.`, `featuring`, `ft.`, `with`, `& Company`,
+    etc.) or an ensemble suffix (`Trio`, `Quartet`, `Orchestra`, `Band`, etc.).
+    """
+    if not album_artist or not track_artist:
+        return False
+    aa_clean = album_artist.translate(_UNICODE_NORM_TRANS).strip()
+    art_clean = track_artist.translate(_UNICODE_NORM_TRANS).strip()
+    if not aa_clean or not art_clean or is_various_artists(aa_clean):
+        return False
+    if normalize_artist_alnum(aa_clean) == normalize_artist_alnum(art_clean):
+        return True
+
+    aa_tokens = [tok for tok in re.split(r"[^a-z0-9]+", aa_clean.lower()) if tok]
+    if not aa_tokens:
+        return False
+
+    prefix_re = re.compile(
+        r"^\s*" + r"[^a-z0-9]*".join(re.escape(tok) for tok in aa_tokens) + r"(?=$|[^a-z0-9])",
+        re.IGNORECASE,
+    )
+    match = prefix_re.match(art_clean)
+    if not match:
+        return False
+
+    tail = art_clean[match.end() :].strip()
+    if not tail:
+        return True
+    if _GUEST_EXTENSION_TAIL_RE.match(tail):
+        return True
+    if _ENSEMBLE_EXTENSION_TAIL_RE.match(tail):
+        return True
+    return False
+
+
+def _is_diff_entry_effective(entry: Any) -> bool:
+    """Return True if a single proposed_diff field entry represents an actual value change."""
+    if isinstance(entry, dict) and ("from" in entry or "to" in entry):
+        raw_from = entry.get("from")
+        raw_to = entry.get("to")
+        clean_to = unwrap_tag_value(raw_to)
+        if clean_to is None:
+            return False
+        to_norm = str(clean_to).strip()
+        if not to_norm:
+            return False
+
+        if isinstance(raw_from, list):
+            from_vals = {
+                str(v).strip()
+                for v in raw_from
+                if v is not None and str(v).strip()
+            }
+            if not from_vals or "(missing)" in from_vals:
+                return True
+            if len(from_vals) > 1:
+                return True
+            return next(iter(from_vals)) != to_norm
+
+        if raw_from is None:
+            return True
+        from_norm = str(raw_from).strip()
+        if not from_norm or from_norm == "(missing)":
+            return True
+        return from_norm != to_norm
+
+    clean_scalar = unwrap_tag_value(entry)
+    return clean_scalar is not None and bool(str(clean_scalar).strip())
+
+
+def has_effective_tag_diff(proposed_diff: Optional[dict[str, Any]]) -> bool:
+    """Return True iff proposed_diff contains at least one non-no-op tag mutation."""
+    if not isinstance(proposed_diff, dict) or not proposed_diff:
+        return False
+    for candidates in _TAG_DIFF_CANDIDATE_KEYS.values():
+        for key in candidates:
+            if key in proposed_diff and proposed_diff[key] is not None:
+                if _is_diff_entry_effective(proposed_diff[key]):
+                    return True
+                break
+    return False
+
+
+def is_tag_writable_finding(
+    detector_code: Optional[str],
+    proposed_diff: Optional[dict[str, Any]],
+    *,
+    relocate_files: bool = False,
+) -> bool:
+    """
+    Canonical eligibility guard determining whether a finding may enter an auto-apply
+    tag-write batch. Strictly excludes `safe_cleanup_confirmation`, `manual_inspection`,
+    `APPLEDOUBLE_OR_CORRUPT`, `CROSS_FOLDER_ALBUM_SPLIT` when `relocate_files=False`,
+    and any finding without an effective writable tag diff.
+    """
+    diff = proposed_diff if isinstance(proposed_diff, dict) else {}
+    action = str(diff.get("action") or "").strip().lower()
+    if action in NON_WRITABLE_DIFF_ACTIONS:
+        return False
+
+    code = str(detector_code or "").strip().upper()
+    if code == "APPLEDOUBLE_OR_CORRUPT":
+        return False
+    if code == "CROSS_FOLDER_ALBUM_SPLIT" and not relocate_files:
+        return False
+
+    return has_effective_tag_diff(diff)
 
 
 def split_slash_tracks(album_title: Optional[str]) -> list[str]:
@@ -605,7 +835,16 @@ def detect_music_anomalies(
     findings: list[MusicAuditFinding] = []
     seen_fingerprints: set[str] = set()
 
+    _NON_TAG_WRITE_DETECTORS = frozenset(
+        {"APPLEDOUBLE_OR_CORRUPT", "CROSS_FOLDER_ALBUM_SPLIT"}
+    )
+
     def add_finding(finding: MusicAuditFinding) -> None:
+        # Universal no-op guard: never emit a tag-write finding whose proposed_diff
+        # introduces zero actual tag changes (every field from == to or empty target).
+        if finding.detector_code not in _NON_TAG_WRITE_DETECTORS:
+            if not has_effective_tag_diff(finding.proposed_diff):
+                return
         if finding.fingerprint not in seen_fingerprints:
             seen_fingerprints.add(finding.fingerprint)
             findings.append(finding)
@@ -687,7 +926,9 @@ def detect_music_anomalies(
         # Detector 3: CATALOG_OR_DATE_IN_AA (HIGH)
         polluted_aas: list[tuple[str, str]] = []
         for aa in distinct_aa_displays:
-            is_polluted, reason = is_catalog_or_date_in_aa(aa)
+            is_polluted, reason = is_catalog_or_date_in_aa(
+                aa, album=modal_album, parsed_album=parsed_album
+            )
             if is_polluted and reason:
                 polluted_aas.append((aa, reason))
 
@@ -753,17 +994,24 @@ def detect_music_anomalies(
 
             # Check if every track's album_artist matches sole artist via alphanumeric normalization
             # (ignoring punctuation/case-only diffs like 'Q Project' vs 'Q.-Project')
+            # OR is a clean base artist extended by a guest connector / ensemble suffix on the track artist.
             mismatched_aas: list[str] = []
             for aa in distinct_aa_displays:
                 if is_various_artists(aa):
                     mismatched_aas.append(aa)
-                elif normalize_artist_alnum(aa) != sole_key:
+                elif normalize_artist_alnum(aa) != sole_key and not is_artist_extension_of_album_artist(
+                    aa, sole_raw
+                ):
                     mismatched_aas.append(aa)
 
             has_aa_mismatch = missing_aa_count > 0 or len(mismatched_aas) > 0
             # Avoid duplicating CATALOG_OR_DATE_IN_AA when the ONLY bad AA is already flagged as catalog/date
             non_polluted_mismatches = [
-                aa for aa in mismatched_aas if not is_catalog_or_date_in_aa(aa)[0]
+                aa
+                for aa in mismatched_aas
+                if not is_catalog_or_date_in_aa(
+                    aa, album=modal_album, parsed_album=parsed_album
+                )[0]
             ]
 
             if missing_aa_count > 0 or non_polluted_mismatches:
@@ -1218,6 +1466,8 @@ def detect_music_anomalies(
             ad_names = []
 
         for fname in sorted(set(str(n) for n in ad_names if str(n).startswith("._"))):
+            if not is_audio_or_audio_appledouble(fname):
+                continue
             full_rel = fname if rel_path == "." else f"{rel_path}/{fname}"
             abs_file = (Path(str(folder["abs_path"])) / fname).as_posix()
             add_finding(
@@ -1253,7 +1503,10 @@ def detect_music_anomalies(
     # 7b. Any ._* entries directly present in music_tracks (e.g. fixture imports)
     for track in appledouble_track_rows:
         fname = str(track.get("filename") or Path(str(track.get("path") or "")).name)
+        if not is_audio_or_audio_appledouble(fname):
+            continue
         rel_file = str(track.get("rel_path") or fname)
+        f_obj = folders_by_id.get(int(track["folder_id"]))
         add_finding(
             MusicAuditFinding(
                 fingerprint=compute_finding_fingerprint("APPLEDOUBLE_OR_CORRUPT", rel_file),
@@ -1267,6 +1520,7 @@ def detect_music_anomalies(
                     "filename": fname,
                     "rel_path": rel_file,
                     "abs_path": str(track["path"]),
+                    **({"folder_rel_path": str(f_obj["rel_path"])} if f_obj else {}),
                 },
                 proposed_diff={
                     "action": "safe_cleanup_confirmation",
@@ -1282,12 +1536,15 @@ def detect_music_anomalies(
         fname = str(track.get("filename") or Path(str(track.get("path") or "")).name)
         if fname.startswith("._"):
             continue
+        if not is_audio_or_audio_appledouble(fname):
+            continue
         err = track.get("header_error")
         if not err and probe_suspect_headers and _is_suspect_track_for_probe(track):
             err = probe_audio_header(Path(str(track["path"])))
         if err:
             rel_file = str(track.get("rel_path") or fname)
             is_m4a_mp3 = "m4a-as-mp3" in str(err).lower() or "ftyp" in str(err).lower()
+            f_obj = folders_by_id.get(int(track["folder_id"]))
             add_finding(
                 MusicAuditFinding(
                     fingerprint=compute_finding_fingerprint("APPLEDOUBLE_OR_CORRUPT", f"corrupt::{rel_file}"),
@@ -1305,6 +1562,7 @@ def detect_music_anomalies(
                         "rel_path": rel_file,
                         "abs_path": str(track["path"]),
                         "header_error": str(err),
+                        **({"folder_rel_path": str(f_obj["rel_path"])} if f_obj else {}),
                     },
                     proposed_diff={
                         "action": "manual_inspection",
@@ -1549,6 +1807,7 @@ def _serialize_finding_row(row: sqlite3.Row) -> dict[str, Any]:
         "summary": str(row["summary"]),
         "details": details,
         "proposed_diff": proposed_diff,
+        "tag_writable": is_tag_writable_finding(code, proposed_diff, relocate_files=False),
         "created_at": str(row["created_at"]),
         "resolved_at": row["resolved_at"],
         "dismissed_reason": row["dismissed_reason"],

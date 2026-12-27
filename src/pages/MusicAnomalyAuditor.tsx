@@ -92,6 +92,25 @@ function summarizeProposal(finding: MusicAuditFindingRecord): string {
   return parts.join(' · ') || 'Inspect proposed diff';
 }
 
+const NON_WRITABLE_DIFF_ACTIONS = new Set([
+  'safe_cleanup_confirmation',
+  'manual_inspection',
+]);
+
+function isFindingTagWritable(finding: MusicAuditFindingRecord): boolean {
+  if (typeof finding.tag_writable === 'boolean') {
+    return finding.tag_writable;
+  }
+  const diff = finding.proposed_diff || {};
+  const action = typeof diff.action === 'string' ? diff.action.toLowerCase() : '';
+  if (NON_WRITABLE_DIFF_ACTIONS.has(action)) return false;
+  if (finding.detector_code === 'APPLEDOUBLE_OR_CORRUPT') return false;
+  if (finding.detector_code === 'CROSS_FOLDER_ALBUM_SPLIT' && diff.relocate_files !== true) {
+    return false;
+  }
+  return true;
+}
+
 function formatDiffValue(val: unknown): string {
   if (val === null || val === undefined) return '—';
   if (Array.isArray(val)) {
@@ -359,9 +378,21 @@ export function MusicAnomalyAuditor({
     }
   };
 
+  const selectedWritable = useMemo(
+    () => Array.from(selectedMap.values()).filter(isFindingTagWritable),
+    [selectedMap],
+  );
+  const selectedExcludedCount = selectedMap.size - selectedWritable.length;
+
   const handleQueueSelected = () => {
-    const picked = Array.from(selectedMap.values());
-    if (picked.length === 0) return;
+    const picked = selectedWritable;
+    if (picked.length === 0) {
+      pushNotice(
+        'Selected findings are not tag-writable (manual cleanup or folder split) and cannot be queued into a tag batch',
+        'info',
+      );
+      return;
+    }
     setError(null);
     const updated = addStagedAnomalies(
       picked.map((f) => ({
@@ -375,15 +406,27 @@ export function MusicAnomalyAuditor({
     setStagedAnomalies(updated);
     setSelectedMap(new Map());
     anchorIdRef.current = null;
+    const skippedNote =
+      selectedExcludedCount > 0
+        ? ` (${selectedExcludedCount} non-tag-writable excluded)`
+        : '';
     pushNotice(
-      `Queued ${picked.length} finding(s) to Apply Batch (${updated.length} staged)`,
+      `Queued ${picked.length} tag-writable finding(s) to Apply Batch${skippedNote} (${updated.length} staged)`,
       'success',
     );
   };
 
   const handleApplySelected = async () => {
-    const picked = Array.from(selectedMap.values());
-    if (picked.length === 0 || bulkBusy) return;
+    const picked = selectedWritable;
+    if (picked.length === 0 || bulkBusy) {
+      if (selectedMap.size > 0 && picked.length === 0) {
+        pushNotice(
+          'Selected findings require manual review or cleanup and are excluded from auto-apply tag batches',
+          'info',
+        );
+      }
+      return;
+    }
     setBulkBusy(true);
     setError(null);
     try {
@@ -395,8 +438,12 @@ export function MusicAnomalyAuditor({
       window.dispatchEvent(new Event('mm:music-batch-started'));
       setSelectedMap(new Map());
       anchorIdRef.current = null;
+      const skippedNote =
+        selectedExcludedCount > 0
+          ? ` (${selectedExcludedCount} non-tag-writable excluded)`
+          : '';
       pushNotice(
-        `Tag Batch #${res.batch_id} started for ${picked.length} finding(s)`,
+        `Tag Batch #${res.batch_id} started for ${picked.length} finding(s)${skippedNote}`,
         'info',
       );
       await loadFindings();
@@ -1005,7 +1052,12 @@ export function MusicAnomalyAuditor({
                       </td>
 
                       <td className="py-2.5 px-3 min-w-[180px] text-[12px] text-foreground-secondary">
-                        {summarizeProposal(finding)}
+                        <div>{summarizeProposal(finding)}</div>
+                        {!isFindingTagWritable(finding) && (
+                          <div className="mt-0.5 text-[11px] text-muted-foreground">
+                            Manual review only · excluded from tag batches
+                          </div>
+                        )}
                       </td>
 
                       <td className="py-2.5 pl-3 pr-4 text-right whitespace-nowrap">
@@ -1079,22 +1131,36 @@ export function MusicAnomalyAuditor({
       >
         <button
           type="button"
-          disabled={bulkBusy}
+          disabled={bulkBusy || selectedWritable.length === 0}
+          title={
+            selectedWritable.length === 0
+              ? 'Selected findings are not tag-writable and cannot be auto-applied'
+              : selectedExcludedCount > 0
+                ? `${selectedExcludedCount} non-tag-writable finding(s) will be excluded`
+                : 'Apply tag fixes for selected findings'
+          }
           onClick={() => void handleApplySelected()}
           className="fluent-btn-primary h-[30px] px-3 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
         >
           <Play className="h-3 w-3" aria-hidden="true" />
-          <span className="fluent-tabular">Apply Tags ({selectedMap.size})</span>
+          <span className="fluent-tabular">Apply Tags ({selectedWritable.length})</span>
         </button>
 
         <button
           type="button"
-          disabled={bulkBusy}
+          disabled={bulkBusy || selectedWritable.length === 0}
+          title={
+            selectedWritable.length === 0
+              ? 'Selected findings are not tag-writable and cannot be queued'
+              : selectedExcludedCount > 0
+                ? `${selectedExcludedCount} non-tag-writable finding(s) will be excluded`
+                : 'Queue selected tag-writable findings to Apply Batch'
+          }
           onClick={handleQueueSelected}
           className="fluent-btn-secondary h-[30px] px-2.5 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
         >
           <Layers className="h-3 w-3" aria-hidden="true" />
-          <span className="fluent-tabular">Queue to Batch ({selectedMap.size})</span>
+          <span className="fluent-tabular">Queue to Batch ({selectedWritable.length})</span>
         </button>
 
         <button
