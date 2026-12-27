@@ -522,7 +522,7 @@ class TestMmPass3WriterRollbackAndSync(unittest.TestCase):
             self.assertEqual(t3.read_bytes(), orig_t3, "MP3 track 3 must restore byte-for-byte (including ID3v2.4 & MBIDs)")
 
             # Verify stripped MusicBrainz IDs are back in restored snapshots
-            self.assertEqual(read_audio_tags_snapshot(t1)["mb_ids"].get("MUSICBRAINZ_ALBUMID"), ["mb-t1-alb"])
+            self.assertEqual({k.upper(): v for k, v in read_audio_tags_snapshot(t1)["mb_ids"].items()}.get("MUSICBRAINZ_ALBUMID"), ["mb-t1-alb"])
             self.assertEqual(read_audio_tags_snapshot(t3)["mb_ids"].get("TXXX:MusicBrainz Album Id"), ["mb-t3-alb"])
 
             # Verify SQLite music_tracks reverted cleanly

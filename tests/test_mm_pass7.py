@@ -600,9 +600,9 @@ class TestMMPass7PipelineHardening(unittest.TestCase):
 
     @unittest.skipIf(TestClient is None or fastapi_app is None, "FastAPI TestClient not installed")
     def test_6_fastapi_endpoints_and_lifespan_recovery(self) -> None:
-        prev_db = os.environ.get("MM_DB_PATH")
+        prev_db = os.environ.get("MEDIA_MEDIC_DB_PATH")
         prev_music = os.environ.get("MUSIC_ROOT")
-        os.environ["MM_DB_PATH"] = self.db_path.as_posix()
+        os.environ["MEDIA_MEDIC_DB_PATH"] = self.db_path.as_posix()
         os.environ["MUSIC_ROOT"] = self.music_root.as_posix()
         try:
             t1 = _make_mp3(self.music_root / "Artist" / "Album" / "01 - A.mp3", artist="Old", album_artist="Old", album="Album", title="A")
@@ -646,9 +646,9 @@ class TestMMPass7PipelineHardening(unittest.TestCase):
                 self.assertEqual(read_audio_tags_snapshot(t1)["album_artist"], "Fixed Artist")
         finally:
             if prev_db is None:
-                os.environ.pop("MM_DB_PATH", None)
+                os.environ.pop("MEDIA_MEDIC_DB_PATH", None)
             else:
-                os.environ["MM_DB_PATH"] = prev_db
+                os.environ["MEDIA_MEDIC_DB_PATH"] = prev_db
             if prev_music is None:
                 os.environ.pop("MUSIC_ROOT", None)
             else:

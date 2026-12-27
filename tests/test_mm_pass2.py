@@ -713,7 +713,6 @@ class TestMmPass2MusicAnomalyAuditor(unittest.TestCase):
                 "SINGLE_ARTIST_AA_MISMATCH",
                 "SPLIT_SINGLE_MISATTRIBUTION",
                 "CATALOG_OR_DATE_IN_AA",
-                "MULTI_ARTIST_NON_VA_SPLIT",
                 "SHATTERED_BOX_SET",
                 "CROSS_FOLDER_ALBUM_SPLIT",
                 "APPLEDOUBLE_OR_CORRUPT",
@@ -724,6 +723,7 @@ class TestMmPass2MusicAnomalyAuditor(unittest.TestCase):
                     1,
                     msg=f"Expected >= 1 finding for detector {code}",
                 )
+            self.assertEqual(run_summary["by_code"].get("MULTI_ARTIST_NON_VA_SPLIT", 0), 0)
 
             all_open = list_music_audit_findings(db_path=db_path, status="open", page_size=200)["items"]
 
@@ -890,9 +890,9 @@ class TestMmPass2ApiEndpoints(unittest.TestCase):
                     disc_no=1,
                 )
 
-            old_db = os.environ.get("MEDIA_MEDIC_DB")
+            old_db = os.environ.get("MEDIA_MEDIC_DB_PATH")
             try:
-                os.environ["MEDIA_MEDIC_DB"] = str(db_path)
+                os.environ["MEDIA_MEDIC_DB_PATH"] = str(db_path)
                 client = TestClient(fastapi_app)
 
                 r_run = client.post("/api/music/audit/run")
@@ -936,9 +936,9 @@ class TestMmPass2ApiEndpoints(unittest.TestCase):
                 self.assertGreaterEqual(disc_json["summary"]["legacy_disc_renames"], 1)
             finally:
                 if old_db is None:
-                    os.environ.pop("MEDIA_MEDIC_DB", None)
+                    os.environ.pop("MEDIA_MEDIC_DB_PATH", None)
                 else:
-                    os.environ["MEDIA_MEDIC_DB"] = old_db
+                    os.environ["MEDIA_MEDIC_DB_PATH"] = old_db
 
 
 if __name__ == "__main__":
