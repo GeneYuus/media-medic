@@ -1,5 +1,6 @@
 import {
   Activity,
+  Archive,
   HardDrive,
   Music2,
   Play,
@@ -38,6 +39,11 @@ import {
   type StagingBackupsUsage,
   type VideoJobRecord,
 } from '../lib/api';
+import {
+  ArchiveConfirmModal,
+  ArchiveLogsDrawer,
+} from '../components/pipeline/ArchiveLogsDrawer';
+import {archiveAndClearQueue} from '../lib/pipelineApi';
 import {cn} from '../lib/utils';
 
 export interface JobsAndRollbackProps {
@@ -89,6 +95,10 @@ export function JobsAndRollback({
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [busyMusicBatchId, setBusyMusicBatchId] = useState<number | null>(null);
   const [resumingMusicBatchId, setResumingMusicBatchId] = useState<number | null>(null);
+  const [clearJobsModalOpen, setClearJobsModalOpen] = useState(false);
+  const [includeQueuedJobs, setIncludeQueuedJobs] = useState(false);
+  const [clearingJobs, setClearingJobs] = useState(false);
+  const [archiveRefreshSignal, setArchiveRefreshSignal] = useState(0);
 
   const loadAll = useCallback(
     async (silent = false) => {
@@ -210,7 +220,7 @@ export function JobsAndRollback({
       if (res.backups_usage) setBackupsUsage(res.backups_usage);
       completeActivity(
         actId,
-        `${res.purged_count} wiped · ${formatGb(res.reclaimed_bytes)} reclaimed on C:`,
+        `${res.purged_count} wiped · ${formatGb(res.reclaimed_bytes)} reclaimed in /staging`,
       );
       backupSelection.clear();
       setConfirmPurgeAll(false);
@@ -258,7 +268,7 @@ export function JobsAndRollback({
     } else {
       completeActivity(
         actId,
-        `${deleted} deleted · ${formatGb(reclaimed)} reclaimed on C:${failed > 0 ? ` (${failed} failed)` : ''}`,
+        `${deleted} deleted · ${formatGb(reclaimed)} reclaimed in /staging${failed > 0 ? ` (${failed} failed)` : ''}`,
       );
     }
     setConfirmBulkDelete(false);
@@ -346,6 +356,35 @@ export function JobsAndRollback({
     }
   };
 
+  const handleArchiveAndClearJobs = async () => {
+    setClearingJobs(true);
+    try {
+      const res = await archiveAndClearQueue({
+        scope: 'video_jobs',
+        include_queued: includeQueuedJobs,
+        actor: 'ui:jobs',
+      });
+      setClearJobsModalOpen(false);
+      setIncludeQueuedJobs(false);
+      setArchiveRefreshSignal((n) => n + 1);
+      onNotify(
+        res.archive_filename
+          ? `Archived ${res.cleared_count} job${res.cleared_count === 1 ? '' : 's'} to ${res.archive_filename}${res.skipped_count > 0 ? ` (${res.skipped_count} protected)` : ''}`
+          : res.message,
+        'success',
+      );
+      await loadAll(true);
+      onRefreshSystemInfo();
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Unable to archive and clear video jobs',
+        'danger',
+      );
+    } finally {
+      setClearingJobs(false);
+    }
+  };
+
   return (
     <section aria-label="Jobs and Rollback workspace" className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -354,11 +393,20 @@ export function JobsAndRollback({
             Jobs &amp; Rollback
           </h1>
           <p className="text-[13px] text-muted-foreground mt-0.5">
-            Live FFmpeg remux queue, reclaimable staging backups on C:, and Music rollback batches.
+            Live FFmpeg remux queue, reclaimable /staging backups, and Music rollback batches.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={jobs.length === 0}
+            onClick={() => setClearJobsModalOpen(true)}
+            className="fluent-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+          >
+            <Archive className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Archive &amp; Clear Finished Jobs</span>
+          </button>
           <button
             type="button"
             onClick={() => void loadAll(false)}
@@ -523,8 +571,8 @@ export function JobsAndRollback({
               <strong className="text-foreground">{liveBackupGbLabel}</strong>
               {' · '}
               {backupsUsage
-                ? `${backupsUsage.file_count} file${backupsUsage.file_count === 1 ? '' : 's'} on C:`
-                : `${backupJobs.length} backup${backupJobs.length === 1 ? '' : 's'} on C:`}
+                ? `${backupsUsage.file_count} file${backupsUsage.file_count === 1 ? '' : 's'} in /staging`
+                : `${backupJobs.length} backup${backupJobs.length === 1 ? '' : 's'} in /staging`}
             </span>
 
             <button
@@ -558,7 +606,7 @@ export function JobsAndRollback({
           <div className="px-4 py-6 text-center text-[13px] text-muted-foreground">
             {liveBackupBytes > 0
               ? `${liveBackupGbLabel} of untracked staging backup files remain in /staging/backups — use Wipe All Backups above to reclaim space.`
-              : 'No .orig staging backups are currently holding space on C:.'}
+              : 'No .orig staging backups are currently holding space in /staging.'}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -781,11 +829,34 @@ export function JobsAndRollback({
         </button>
       </BulkActionBar>
 
+      {/* Saved Archive Logs for Cleared Job Queues */}
+      <ArchiveLogsDrawer
+        scope="video_jobs"
+        refreshSignal={archiveRefreshSignal}
+        title="Saved Job Queue Archives"
+      />
+
+      {/* Safe Archive-Before-Clear Jobs Modal */}
+      <ArchiveConfirmModal
+        open={clearJobsModalOpen}
+        title="Archive & Clear Finished Video Jobs?"
+        description="Completed, failed, cancelled, and rolled-back job records (without active .orig rollback backups) will be written to a timestamped JSON archive file in /data/logs/archives before clearing. Running jobs and jobs holding active staging backups are always protected."
+        confirmLabel={clearingJobs ? 'Archiving…' : 'Archive & Clear'}
+        busy={clearingJobs}
+        includeQueuedOption={{
+          checked: includeQueuedJobs,
+          label: 'Also archive and clear stale queued jobs that have not started yet',
+          onChange: setIncludeQueuedJobs,
+        }}
+        onConfirm={() => void handleArchiveAndClearJobs()}
+        onCancel={() => setClearJobsModalOpen(false)}
+      />
+
       {/* Frosted Confirmation Dialog for Selected Staging Backups */}
       <FrostedConfirmDialog
         open={confirmBulkDelete}
         title={`Delete ${selectedBackupJobs.length} staging backup${selectedBackupJobs.length === 1 ? '' : 's'}?`}
-        description={`This permanently removes ${selectedBackupJobs.length} .orig backup file(s) from /staging/backups on C: and reclaims ${formatGb(selectedBackupBytes)}. Replaced media files in D:\\Jellymedia are untouched, but these jobs can no longer be rolled back.`}
+        description={`This permanently removes ${selectedBackupJobs.length} .orig backup file(s) from /staging/backups and reclaims ${formatGb(selectedBackupBytes)}. Replaced media files in /media are untouched, but these jobs can no longer be rolled back.`}
         confirmLabel={
           bulkDeleting
             ? 'Deleting…'
@@ -801,7 +872,7 @@ export function JobsAndRollback({
       <FrostedConfirmDialog
         open={confirmPurgeAll}
         title={`Wipe all staging backups (${liveBackupGbLabel})?`}
-        description={`This permanently removes every backup file in /staging/backups on C: (reclaiming ${liveBackupGbLabel}) while skipping any active queued/running jobs. Replaced media files in D:\\Jellymedia are untouched.`}
+        description={`This permanently removes every backup file in /staging/backups (reclaiming ${liveBackupGbLabel}) while skipping any active queued/running jobs. Replaced media files in /media are untouched.`}
         confirmLabel={
           purgingAll ? 'Wiping…' : `Wipe All (${liveBackupGbLabel})`
         }

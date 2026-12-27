@@ -167,12 +167,12 @@ export function SettingsIntegrations({
             <div className="text-[12px] text-muted-foreground">Import Webhook URL</div>
             <div className="flex items-center gap-2">
               <code className="fluent-input flex-1 px-2.5 py-1.5 text-[12px] font-mono truncate">
-                http://music-curator:3090/api/webhooks/radarr
+                http://media-medic:3090/api/webhooks/radarr
               </code>
               <button
                 type="button"
                 onClick={() =>
-                  void copyUrl('radarr', 'http://music-curator:3090/api/webhooks/radarr')
+                  void copyUrl('radarr', 'http://media-medic:3090/api/webhooks/radarr')
                 }
                 className="fluent-btn-secondary h-[32px] px-3 text-[12px] inline-flex items-center gap-1.5 cursor-pointer"
               >
@@ -225,12 +225,12 @@ export function SettingsIntegrations({
             <div className="text-[12px] text-muted-foreground">Import Webhook URL</div>
             <div className="flex items-center gap-2">
               <code className="fluent-input flex-1 px-2.5 py-1.5 text-[12px] font-mono truncate">
-                http://music-curator:3090/api/webhooks/sonarr
+                http://media-medic:3090/api/webhooks/sonarr
               </code>
               <button
                 type="button"
                 onClick={() =>
-                  void copyUrl('sonarr', 'http://music-curator:3090/api/webhooks/sonarr')
+                  void copyUrl('sonarr', 'http://media-medic:3090/api/webhooks/sonarr')
                 }
                 className="fluent-btn-secondary h-[32px] px-3 text-[12px] inline-flex items-center gap-1.5 cursor-pointer"
               >
@@ -324,9 +324,9 @@ export function SettingsIntegrations({
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-[12px] text-muted-foreground max-w-[56ch]">
-              Rebuilds <code className="font-mono text-foreground">MM_Clean_Music.c4p</code> from{' '}
-              <code className="font-mono text-foreground">Sincavage_Greenville.c4p</code> + Media
-              Medic tags and clears the pending sync indicator automatically.
+              Rebuilds <code className="font-mono text-foreground">MM_Clean_Music.c4p</code> from
+              your configured Control4 <code className="font-mono text-foreground">.c4p</code>{' '}
+              source project + Media Medic tags and clears the pending sync indicator automatically.
             </p>
             <button
               type="button"
@@ -405,7 +405,7 @@ export function SettingsIntegrations({
               void updateSetting('always_use_staging', {always_use_staging: next})
             }
             label="Always Route Remuxes Through /staging"
-            description="Writes temp outputs and .orig backups to C:\Temp (/staging) before atomic swap."
+            description="Writes temp outputs and .orig backups to /staging before atomic swap into /media."
           />
           <div className="border-t border-border pt-3">
             <FluentToggleSwitch

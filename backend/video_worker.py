@@ -24,6 +24,7 @@ from .ffmpeg_planner import (
     resolve_target_output_path,
 )
 from .foreign_detector import normalize_language_code
+from .pipeline_tracer import record_remux_job_enqueued, record_remux_stage
 from .sync import trigger_jellyfin_video_refresh
 from .video_auditor import (
     COVER_VIDEO_CODECS,
@@ -1025,6 +1026,19 @@ def enqueue_video_jobs(
             if row is not None:
                 created_jobs.append(_row_to_job_record(row))
 
+        try:
+            record_remux_job_enqueued(
+                video_file_id=vid,
+                remux_job_id=job_id,
+                title=str(video.get("title") or source_path.stem),
+                file_path=source_path.resolve().as_posix(),
+                media_type=str(video.get("library_type") or "movie"),
+                roku_status=str(video.get("roku_status") or ""),
+                db_path=target_db,
+            )
+        except Exception:
+            pass
+
     if notify_worker:
         get_video_worker().notify()
 
@@ -1383,6 +1397,18 @@ class VideoJobWorker:
                             eta_seconds=round(eta_sec, 1) if eta_sec is not None else None,
                             total_size_bytes=state["total_size_bytes"],
                         )
+                        try:
+                            spd_txt = f" ({state['speed']})" if state["speed"] else ""
+                            record_remux_stage(
+                                remux_job_id=job_id,
+                                stage="remuxing",
+                                progress_pct=round(pct, 2),
+                                jellyfin_refreshed=False,
+                                detail=f"FFmpeg {round(pct, 1)}%{spd_txt}",
+                                db_path=db_path,
+                            )
+                        except Exception:
+                            pass
 
             if job_id in self._cancelled_jobs:
                 try:
@@ -1510,6 +1536,22 @@ class VideoJobWorker:
                     progress_pct=0.0,
                     error_message=None,
                 )
+                try:
+                    record_remux_stage(
+                        remux_job_id=job_id,
+                        video_file_id=video_id,
+                        title=str(video_row["title"] or src_confined.stem),
+                        file_path=src_confined.as_posix(),
+                        media_type=library_type,
+                        stage="remuxing",
+                        progress_pct=0.0,
+                        roku_status=str(video_row["roku_status"] or ""),
+                        jellyfin_refreshed=False,
+                        detail="Started FFmpeg remux on staging volume",
+                        db_path=target_db,
+                    )
+                except Exception:
+                    pass
 
                 # Stage 1: Execute FFmpeg with live progress streaming
                 src_duration = (
@@ -1566,6 +1608,18 @@ class VideoJobWorker:
                     eta_seconds=None,
                     output_size_bytes=work_out_size,
                 )
+                try:
+                    record_remux_stage(
+                        remux_job_id=job_id,
+                        video_file_id=video_id,
+                        stage="swapping",
+                        progress_pct=0.0,
+                        jellyfin_refreshed=False,
+                        detail="Performing verified atomic cross-drive swap",
+                        db_path=target_db,
+                    )
+                except Exception:
+                    pass
 
                 def _on_swap_progress(
                     phase: str,
@@ -1656,6 +1710,19 @@ class VideoJobWorker:
                     double_verified=1 if swap_result.get("double_verified") else 0,
                     verification_summary=swap_result.get("verification_summary"),
                 )
+                try:
+                    record_remux_stage(
+                        remux_job_id=job_id,
+                        video_file_id=video_id,
+                        file_path=swap_result["target_output_path"],
+                        stage="jellyfin_refreshing",
+                        progress_pct=99.9,
+                        jellyfin_refreshed=False,
+                        detail="Triggering post-swap Jellyfin & *Arr library refresh",
+                        db_path=target_db,
+                    )
+                except Exception:
+                    pass
                 notify_summary = await asyncio.to_thread(
                     _notify_downstream_services,
                     library_type=library_type,
@@ -1682,6 +1749,27 @@ class VideoJobWorker:
                     notify_details_json=json.dumps(notify_summary),
                     completed_at=_utc_now_iso(),
                 )
+                try:
+                    jf_payload = notify_summary.get("jellyfin") if isinstance(notify_summary, dict) else {}
+                    jf_code = jf_payload.get("status_code") if isinstance(jf_payload, dict) else None
+                    record_remux_stage(
+                        remux_job_id=job_id,
+                        video_file_id=video_id,
+                        file_path=swap_result["target_output_path"],
+                        stage="ready",
+                        progress_pct=100.0,
+                        roku_status="DIRECT_PLAY_READY",
+                        jellyfin_refreshed=bool(notify_summary.get("jellyfin_notified")),
+                        jellyfin_status_code=int(jf_code) if jf_code is not None else None,
+                        detail=(
+                            f"Swap verified & Jellyfin refreshed (HTTP {jf_code})"
+                            if jf_code is not None
+                            else "Swap verified & post-swap notifications completed"
+                        ),
+                        db_path=target_db,
+                    )
+                except Exception:
+                    pass
                 return get_video_job(job_id, db_path=target_db) or {}
 
             except JobCancelledError:
@@ -1699,6 +1787,18 @@ class VideoJobWorker:
                     error_message="Cancelled by user; source file untouched.",
                     completed_at=_utc_now_iso(),
                 )
+                try:
+                    record_remux_stage(
+                        remux_job_id=job_id,
+                        video_file_id=video_id,
+                        stage="failed",
+                        jellyfin_refreshed=False,
+                        error_message="Cancelled by user; source file untouched.",
+                        detail="Remux job cancelled",
+                        db_path=target_db,
+                    )
+                except Exception:
+                    pass
                 return get_video_job(job_id, db_path=target_db) or {}
 
             except Exception as exc:
@@ -1718,6 +1818,18 @@ class VideoJobWorker:
                     error_message=err_msg,
                     completed_at=_utc_now_iso(),
                 )
+                try:
+                    record_remux_stage(
+                        remux_job_id=job_id,
+                        video_file_id=video_id,
+                        stage="failed",
+                        jellyfin_refreshed=False,
+                        error_message=err_msg,
+                        detail="Remux job failed; source file untouched",
+                        db_path=target_db,
+                    )
+                except Exception:
+                    pass
                 return get_video_job(job_id, db_path=target_db) or {}
 
     async def cancel_job(

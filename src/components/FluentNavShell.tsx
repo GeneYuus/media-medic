@@ -1,6 +1,7 @@
 import {
   Activity,
   Film,
+  GitBranch,
   Inbox,
   Music2,
   PanelLeftClose,
@@ -12,10 +13,11 @@ import {useEffect, useState, type ReactNode} from 'react';
 import {cn} from '../lib/utils';
 import {MmLogo} from './MmLogo';
 
-export type HubSection = 'intake' | 'video' | 'music' | 'jobs' | 'settings';
+export type HubSection = 'intake' | 'pipeline' | 'video' | 'music' | 'jobs' | 'settings';
 
 export interface NavBadgeCounts {
   intake?: number;
+  pipeline?: number;
   video?: number;
   music?: number;
   jobs?: number;
@@ -31,10 +33,17 @@ interface NavItemDef {
 
 const NAV_ITEMS: NavItemDef[] = [
   {id: 'intake', label: 'Intake & Hub', shortLabel: 'Hub', icon: Inbox, badgeKey: 'intake'},
+  {
+    id: 'pipeline',
+    label: 'Pipeline',
+    shortLabel: 'Pipe',
+    icon: GitBranch,
+    badgeKey: 'pipeline',
+  },
   {id: 'video', label: 'Movies & TV', shortLabel: 'Video', icon: Film, badgeKey: 'video'},
   {id: 'music', label: 'Music', shortLabel: 'Music', icon: Music2, badgeKey: 'music'},
   {id: 'jobs', label: 'Jobs & Rollback', shortLabel: 'Jobs', icon: Activity, badgeKey: 'jobs'},
-  {id: 'settings', label: 'Settings & Integrations', shortLabel: 'Settings', icon: Settings},
+  {id: 'settings', label: 'Settings & Integrations', shortLabel: 'Config', icon: Settings},
 ];
 
 const SIDEBAR_STORAGE_KEY = 'mm-sidebar-collapsed';
@@ -43,6 +52,7 @@ export interface FluentNavShellProps {
   activeSection: HubSection;
   onSelectSection: (section: HubSection) => void;
   badges: NavBadgeCounts;
+  gatekeeperDrift?: boolean;
   topBar: ReactNode;
   children: ReactNode;
   overlay?: ReactNode;
@@ -52,6 +62,7 @@ export function FluentNavShell({
   activeSection,
   onSelectSection,
   badges,
+  gatekeeperDrift = false,
   topBar,
   children,
   overlay,
@@ -117,6 +128,7 @@ export function FluentNavShell({
             const active = activeSection === item.id;
             const count = item.badgeKey ? badges[item.badgeKey] : undefined;
             const hasBadge = typeof count === 'number' && count > 0;
+            const showDrift = item.id === 'pipeline' && gatekeeperDrift;
             return (
               <div key={item.id} className="relative group">
                 <button
@@ -147,9 +159,12 @@ export function FluentNavShell({
                         )}
                         aria-hidden="true"
                       />
-                      {collapsed && hasBadge && (
+                      {collapsed && (hasBadge || showDrift) && (
                         <span
-                          className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-[var(--fluent-accent)] ring-2 ring-[var(--fluent-canvas)]"
+                          className={cn(
+                            'absolute -top-1 -right-1 h-2 w-2 rounded-full ring-2 ring-[var(--fluent-canvas)]',
+                            showDrift ? 'bg-[var(--fluent-warning)]' : 'bg-[var(--fluent-accent)]',
+                          )}
                           aria-hidden="true"
                         />
                       )}
@@ -157,16 +172,27 @@ export function FluentNavShell({
                     <span className="fluent-sidebar-fade truncate">{item.label}</span>
                   </span>
 
-                  {hasBadge && !collapsed && (
-                    <span
-                      className={cn(
-                        'fluent-sidebar-fade fluent-tabular text-[11px] font-medium px-2 py-0.5 rounded-full shrink-0',
-                        active
-                          ? 'bg-[var(--fluent-accent-surface)] text-[var(--fluent-accent)]'
-                          : 'bg-[var(--fluent-layer-1-hover)] text-muted-foreground',
+                  {!collapsed && (showDrift || hasBadge) && (
+                    <span className="fluent-sidebar-fade flex items-center gap-1.5 shrink-0">
+                      {showDrift && (
+                        <span
+                          title="Jellyfin Gatekeeper drift detected"
+                          className="h-2 w-2 rounded-full bg-[var(--fluent-warning)]"
+                          aria-label="Gatekeeper drift detected"
+                        />
                       )}
-                    >
-                      {count}
+                      {hasBadge && (
+                        <span
+                          className={cn(
+                            'fluent-tabular text-[11px] font-medium px-2 py-0.5 rounded-full',
+                            active
+                              ? 'bg-[var(--fluent-accent-surface)] text-[var(--fluent-accent)]'
+                              : 'bg-[var(--fluent-layer-1-hover)] text-muted-foreground',
+                          )}
+                        >
+                          {count}
+                        </span>
+                      )}
                     </span>
                   )}
                 </button>
@@ -224,32 +250,42 @@ export function FluentNavShell({
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation Bar (<= 768px, compact height <= 15% viewport) */}
+      {/* Mobile Bottom Navigation Bar (<= 768px, compact 360px-safe 6-tab grid) */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 h-[58px] fluent-acrylic-bar border-t border-border px-1 flex items-center justify-around"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 h-[56px] fluent-acrylic-bar border-t border-border px-1 grid grid-cols-6 items-center gap-0.5"
       >
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const active = activeSection === item.id;
           const count = item.badgeKey ? badges[item.badgeKey] : undefined;
+          const showDrift = item.id === 'pipeline' && gatekeeperDrift;
           return (
             <button
               key={item.id}
               type="button"
               aria-current={active ? 'page' : undefined}
+              aria-label={item.label}
               onClick={() => onSelectSection(item.id)}
               className={cn(
-                'relative flex flex-col items-center justify-center gap-0.5 min-w-[58px] h-[46px] px-1.5 rounded-[6px] text-[11px] font-medium cursor-pointer transition-colors',
+                'relative flex flex-col items-center justify-center gap-0.5 min-w-0 w-full h-[46px] px-1 rounded-[6px] text-[10px] font-medium cursor-pointer transition-colors',
                 active
                   ? 'text-[var(--fluent-accent)] bg-[var(--fluent-accent-surface)]'
                   : 'text-muted-foreground hover:text-foreground',
               )}
             >
-              <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span className="truncate max-w-[64px] leading-none">{item.shortLabel}</span>
+              <span className="relative inline-flex">
+                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {showDrift && (
+                  <span
+                    className="absolute -top-0.5 -right-1 h-2 w-2 rounded-full bg-[var(--fluent-warning)] ring-1 ring-[var(--fluent-canvas)]"
+                    aria-hidden="true"
+                  />
+                )}
+              </span>
+              <span className="truncate max-w-full leading-none">{item.shortLabel}</span>
               {typeof count === 'number' && count > 0 && (
-                <span className="absolute top-1 right-1.5 fluent-tabular text-[9px] font-semibold px-1 rounded-full bg-[var(--fluent-accent)] text-[var(--fluent-accent-fg)] leading-[14px]">
+                <span className="absolute top-1 right-1 fluent-tabular text-[9px] font-semibold px-1 rounded-full bg-[var(--fluent-accent)] text-[var(--fluent-accent-fg)] leading-[14px]">
                   {count > 99 ? '99+' : count}
                 </span>
               )}

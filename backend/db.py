@@ -763,6 +763,160 @@ def _migration_009_mm_pass9_integrity_and_double_verify(conn: sqlite3.Connection
     )
 
 
+def _migration_010_mm_pass9_stack_provision_events(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS stack_provision_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TEXT NOT NULL,
+            dry_run INTEGER NOT NULL DEFAULT 1,
+            actor TEXT NOT NULL DEFAULT 'api',
+            summary_json TEXT NOT NULL DEFAULT '{}',
+            status TEXT NOT NULL DEFAULT 'dry_run',
+            error_message TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_stack_provision_events_created
+            ON stack_provision_events(created_at DESC);
+        """
+    )
+
+
+def _migration_011_mm_pass10_prowlarr_watchdog(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS indexer_watchdog_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            trigger_source TEXT NOT NULL DEFAULT 'manual',
+            started_at TEXT NOT NULL,
+            finished_at TEXT,
+            tested_count INTEGER NOT NULL DEFAULT 0,
+            healthy_count INTEGER NOT NULL DEFAULT 0,
+            suspended_count INTEGER NOT NULL DEFAULT 0,
+            skipped_count INTEGER NOT NULL DEFAULT 0,
+            synced_to_arrs INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'running',
+            error_message TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS indexer_watchdog_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id INTEGER NOT NULL,
+            indexer_id INTEGER NOT NULL,
+            indexer_name TEXT NOT NULL,
+            protocol TEXT NOT NULL DEFAULT 'unknown',
+            outcome TEXT NOT NULL,
+            latency_ms REAL,
+            http_status INTEGER,
+            reason TEXT,
+            action_taken TEXT NOT NULL DEFAULT 'none',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (run_id) REFERENCES indexer_watchdog_runs(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_watchdog_runs_started
+            ON indexer_watchdog_runs(started_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_watchdog_events_run
+            ON indexer_watchdog_events(run_id);
+        CREATE INDEX IF NOT EXISTS idx_watchdog_events_indexer_created
+            ON indexer_watchdog_events(indexer_id, created_at DESC);
+        """
+    )
+
+
+def _migration_012_mm_pass11_download_bridge_and_pipeline_tracer(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS download_bridge_seen (
+            client_type TEXT NOT NULL,
+            external_id TEXT NOT NULL,
+            title TEXT,
+            category TEXT,
+            state TEXT NOT NULL DEFAULT 'unknown',
+            arr_refresh_sent_at TEXT,
+            first_seen_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (client_type, external_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS pipeline_traces (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            trace_key TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            media_type TEXT NOT NULL DEFAULT 'unknown',
+            source_client TEXT,
+            external_download_id TEXT,
+            arr_source TEXT,
+            arr_event_id INTEGER,
+            video_file_id INTEGER,
+            remux_job_id INTEGER,
+            file_path TEXT,
+            current_stage TEXT NOT NULL DEFAULT 'downloading',
+            status TEXT NOT NULL DEFAULT 'active',
+            progress_pct REAL NOT NULL DEFAULT 0.0,
+            roku_status TEXT,
+            jellyfin_refreshed INTEGER NOT NULL DEFAULT 0,
+            jellyfin_status_code INTEGER,
+            started_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            completed_at TEXT,
+            error_message TEXT,
+            stages_json TEXT NOT NULL DEFAULT '[]'
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_download_bridge_seen_updated
+            ON download_bridge_seen(updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_download_bridge_seen_refresh
+            ON download_bridge_seen(client_type, arr_refresh_sent_at);
+        CREATE INDEX IF NOT EXISTS idx_pipeline_traces_status_updated
+            ON pipeline_traces(status, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_pipeline_traces_stage
+            ON pipeline_traces(current_stage, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_pipeline_traces_media_type
+            ON pipeline_traces(media_type, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_pipeline_traces_video_file
+            ON pipeline_traces(video_file_id);
+        CREATE INDEX IF NOT EXISTS idx_pipeline_traces_remux_job
+            ON pipeline_traces(remux_job_id);
+        CREATE INDEX IF NOT EXISTS idx_pipeline_traces_ext_dl
+            ON pipeline_traces(source_client, external_download_id);
+        """
+    )
+
+
+def _migration_013_mm_pass12_notifications(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS notification_deliveries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TEXT NOT NULL,
+            channel TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            trace_id TEXT,
+            external_message_id TEXT,
+            status TEXT NOT NULL,
+            http_status INTEGER,
+            error_message TEXT,
+            payload_summary TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS telegram_trace_messages (
+            trace_id TEXT PRIMARY KEY,
+            chat_id TEXT NOT NULL,
+            message_id INTEGER NOT NULL,
+            last_edited_at TEXT NOT NULL,
+            last_text_hash TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_notification_deliveries_created
+            ON notification_deliveries(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_notification_deliveries_channel_status
+            ON notification_deliveries(channel, status);
+        CREATE INDEX IF NOT EXISTS idx_notification_deliveries_trace
+            ON notification_deliveries(trace_id);
+        """
+    )
+
+
 MIGRATIONS: tuple[tuple[int, str, object], ...] = (
     (1, "legacy_music_tables", _migration_001_legacy_music_tables),
     (2, "media_medic_unified_schema", _migration_002_media_medic_unified_schema),
@@ -773,6 +927,10 @@ MIGRATIONS: tuple[tuple[int, str, object], ...] = (
     (7, "mm_pass6_intake", _migration_007_mm_pass6_intake),
     (8, "mm_pass7_batch_resume", _migration_008_mm_pass7_batch_resume),
     (9, "mm_pass9_integrity_and_double_verify", _migration_009_mm_pass9_integrity_and_double_verify),
+    (10, "mm_pass9_stack_provision_events", _migration_010_mm_pass9_stack_provision_events),
+    (11, "mm_pass10_prowlarr_watchdog", _migration_011_mm_pass10_prowlarr_watchdog),
+    (12, "mm_pass11_download_bridge_and_pipeline_tracer", _migration_012_mm_pass11_download_bridge_and_pipeline_tracer),
+    (13, "mm_pass12_notifications", _migration_013_mm_pass12_notifications),
 )
 
 

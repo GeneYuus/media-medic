@@ -16,6 +16,7 @@ import {VideoPlanDrawer} from './components/VideoPlanDrawer';
 import {VideoQueueToast} from './components/VideoQueueToast';
 import {ActivityProvider, useActivity} from './context/ActivityContext';
 import {useTheme} from './hooks/use-theme';
+import {usePipelineStream} from './hooks/usePipelineStream';
 import {
   fetchAuditSummary,
   fetchIntakeItems,
@@ -57,6 +58,7 @@ import {FoldersExplorer} from './pages/FoldersExplorer';
 import {IntakeHub} from './pages/IntakeHub';
 import {JobsAndRollback} from './pages/JobsAndRollback';
 import {MusicAnomalyAuditor} from './pages/MusicAnomalyAuditor';
+import {PipelineWorkspace} from './pages/PipelineWorkspace';
 import {SettingsIntegrations} from './pages/SettingsIntegrations';
 import {TriageQueue} from './pages/TriageQueue';
 import {VideoHubOverview} from './pages/VideoHubOverview';
@@ -64,7 +66,8 @@ import {VideoHubOverview} from './pages/VideoHubOverview';
 type MusicTabId = 'folders' | 'auditor' | 'discs' | 'triage' | 'apply' | 'aliases';
 
 function AppShell() {
-  const {mode, toggleTheme} = useTheme();
+  const {mode, resolvedTheme, setMode} = useTheme();
+  const pipelineStream = usePipelineStream();
   const {
     activeVideoJobsCount,
     startActivity,
@@ -545,12 +548,19 @@ function AppShell() {
   const activeIntakeItem =
     intakeFlyoutOpen && intakeBatch[activeBatchIdx] ? intakeBatch[activeBatchIdx] : null;
 
+  const activePipelineCount = pipelineStream.traces.filter((t) => t.status === 'active').length;
+  const gatekeeperDrift = Boolean(
+    pipelineStream.stackAudit && !pipelineStream.stackAudit.gatekeeper_compliant,
+  );
+
   return (
     <FluentNavShell
       activeSection={activeSection}
       onSelectSection={setActiveSection}
+      gatekeeperDrift={gatekeeperDrift}
       badges={{
         intake: intakeItems.filter((i) => i.status !== 'committed').length,
+        pipeline: activePipelineCount,
         video: videoNeedsActionCount,
         music: musicFindingsCount + pendingProposalsCount,
         jobs: activeVideoJobsCount,
@@ -562,7 +572,8 @@ function AppShell() {
           onInspectServerPath={handleInspectServerPath}
           inspectingPath={inspectingPath}
           themeMode={mode}
-          onToggleTheme={toggleTheme}
+          resolvedTheme={resolvedTheme}
+          onSelectTheme={setMode}
           systemInfo={systemInfo}
           syncStatus={syncStatus}
           jellyfinDiagnostic={jellyfinDiagnostic}
@@ -672,7 +683,12 @@ function AppShell() {
           onSyncArr={() => void handleSyncArr()}
           onRunMusicAudit={() => void handleRunMusicAudit()}
           onNavigate={setActiveSection}
+          onIntakeCleared={() => void loadBadgesAndCounts()}
         />
+      )}
+
+      {activeSection === 'pipeline' && (
+        <PipelineWorkspace stream={pipelineStream} onNotify={notify} />
       )}
 
       {activeSection === 'video' && (

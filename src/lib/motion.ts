@@ -4,7 +4,7 @@ import type {Transition, Variants} from 'motion/react';
  * Stationary opacity-only motion presets matching loc.al / Are.na discipline.
  * Zero spatial translation, zero springs.
  */
-export const FADE_EASE = [0.2, 0.8, 0.2, 1] as const;
+export const FADE_EASE = [0.22, 1, 0.36, 1] as const;
 
 export const FADE_FAST: Transition = {
   duration: 0.145,

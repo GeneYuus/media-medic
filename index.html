@@ -19,12 +19,25 @@
     <script>
       (function () {
         try {
-          var stored = localStorage.getItem('mm-fluent-theme');
-          var resolved = stored === 'light' ? 'light' : 'dark';
+          var valid = { light: 1, dark: 1, dawn: 1, dusk: 1, system: 1, twilight: 1 };
+          var stored = localStorage.getItem('mm-theme') || localStorage.getItem('mm-fluent-theme');
+          var mode = stored && valid[stored] ? stored : 'dark';
+          var resolved = mode;
+          if (mode === 'system') {
+            resolved = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+          } else if (mode === 'twilight') {
+            var now = new Date();
+            var mins = now.getHours() * 60 + now.getMinutes();
+            if (mins >= 330 && mins < 480) resolved = 'dawn';
+            else if (mins >= 480 && mins < 1050) resolved = 'light';
+            else if (mins >= 1050 && mins < 1200) resolved = 'dusk';
+            else resolved = 'dark';
+          }
           var root = document.documentElement;
           root.setAttribute('data-theme', resolved);
-          root.setAttribute('data-theme-mode', resolved);
-          if (resolved === 'dark') {
+          root.setAttribute('data-theme-mode', mode);
+          var isDark = resolved === 'dark' || resolved === 'dusk';
+          if (isDark) {
             root.classList.add('dark');
             root.style.colorScheme = 'dark';
           } else {
@@ -33,6 +46,7 @@
           }
         } catch (e) {
           document.documentElement.setAttribute('data-theme', 'dark');
+          document.documentElement.setAttribute('data-theme-mode', 'dark');
           document.documentElement.classList.add('dark');
         }
       })();

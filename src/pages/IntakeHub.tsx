@@ -1,4 +1,5 @@
 import {
+  Archive,
   ArrowRight,
   Download,
   FileAudio2,
@@ -14,9 +15,14 @@ import {
   type SyncStatusResponse,
   type SystemInfoResponse,
 } from '../lib/api';
+import {archiveAndClearQueue} from '../lib/pipelineApi';
 import {FluentStatusBadge} from '../components/FluentControls';
 import {MediaDropzone, type ActiveUploadProgress} from '../components/MediaDropzone';
 import type {HubSection} from '../components/FluentNavShell';
+import {
+  ArchiveConfirmModal,
+  ArchiveLogsDrawer,
+} from '../components/pipeline/ArchiveLogsDrawer';
 
 export interface IntakeHubProps {
   systemInfo: SystemInfoResponse | null;
@@ -42,6 +48,7 @@ export interface IntakeHubProps {
   onSyncArr: () => void;
   onRunMusicAudit: () => void;
   onNavigate: (section: HubSection) => void;
+  onIntakeCleared?: () => void;
 }
 
 function formatGb(val: number | null | undefined): string {
@@ -74,13 +81,41 @@ export function IntakeHub({
   onSyncArr,
   onRunMusicAudit,
   onNavigate,
+  onIntakeCleared,
 }: IntakeHubProps) {
   const [serverPath, setServerPath] = useState('');
+  const [clearIntakeOpen, setClearIntakeOpen] = useState(false);
+  const [clearingIntake, setClearingIntake] = useState(false);
+  const [archiveRefreshSignal, setArchiveRefreshSignal] = useState(0);
+  const [clearMessage, setClearMessage] = useState<string | null>(null);
 
   const handlePathSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!serverPath.trim()) return;
     void onInspectPath(serverPath.trim());
+  };
+
+  const handleClearIntake = async () => {
+    setClearingIntake(true);
+    setClearMessage(null);
+    try {
+      const res = await archiveAndClearQueue({
+        scope: 'intake_items',
+        actor: 'ui:intake',
+      });
+      setClearIntakeOpen(false);
+      setArchiveRefreshSignal((n) => n + 1);
+      setClearMessage(
+        res.archive_filename
+          ? `Archived ${res.cleared_count} intake item${res.cleared_count === 1 ? '' : 's'} to ${res.archive_filename} before clearing.`
+          : res.message,
+      );
+      onIntakeCleared?.();
+    } catch (err) {
+      setClearMessage(err instanceof Error ? err.message : 'Unable to clear intake list.');
+    } finally {
+      setClearingIntake(false);
+    }
   };
 
   const dFree =
@@ -148,7 +183,7 @@ export function IntakeHub({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="fluent-card p-4 space-y-1.5">
           <div className="flex items-center justify-between text-[12px] text-muted-foreground">
-            <span>D:\Jellymedia Headroom</span>
+            <span>/media Headroom</span>
             <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
           </div>
           <p className="fluent-tabular text-[20px] font-semibold text-foreground">
@@ -161,7 +196,7 @@ export function IntakeHub({
 
         <div className="fluent-card p-4 space-y-1.5">
           <div className="flex items-center justify-between text-[12px] text-muted-foreground">
-            <span>C:\Temp (/staging)</span>
+            <span>/staging Workspace</span>
             <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
           </div>
           <p className="fluent-tabular text-[20px] font-semibold text-foreground">
@@ -293,12 +328,32 @@ export function IntakeHub({
 
       {/* Recent Intake Items */}
       <div className="fluent-card overflow-hidden">
-        <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-3">
+        <div className="px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-[14px] font-semibold text-foreground">Recent Media Intake</h2>
-          <span className="fluent-tabular text-[12px] text-muted-foreground">
-            {intakeItems.length} item{intakeItems.length === 1 ? '' : 's'}
-          </span>
+          <div className="flex items-center gap-2.5">
+            <span className="fluent-tabular text-[12px] text-muted-foreground">
+              {intakeItems.length} item{intakeItems.length === 1 ? '' : 's'}
+            </span>
+            {intakeItems.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setClearIntakeOpen(true)}
+                className="fluent-btn-secondary h-[30px] px-2.5 text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Archive className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Archive &amp; Clear</span>
+              </button>
+            )}
+          </div>
         </div>
+        {clearMessage && (
+          <div
+            role="status"
+            className="px-4 py-2 border-b border-border text-[12px] text-foreground bg-[var(--fluent-layer-1)]"
+          >
+            {clearMessage}
+          </div>
+        )}
 
         {intakeItems.length === 0 ? (
           <div className="px-4 py-8 text-center text-[13px] text-muted-foreground">
@@ -382,6 +437,22 @@ export function IntakeHub({
           </div>
         )}
       </div>
+
+      <ArchiveLogsDrawer
+        scope="intake_items"
+        refreshSignal={archiveRefreshSignal}
+        title="Saved Intake List Archives"
+      />
+
+      <ArchiveConfirmModal
+        open={clearIntakeOpen}
+        title="Archive & Clear Recent Media Intake?"
+        description="Every intake record will first be saved to a timestamped JSON archive in /data/logs/archives before clearing the list. Files already committed to your library are never touched."
+        confirmLabel={clearingIntake ? 'Archiving…' : 'Archive & Clear'}
+        busy={clearingIntake}
+        onConfirm={() => void handleClearIntake()}
+        onCancel={() => setClearIntakeOpen(false)}
+      />
     </section>
   );
 }

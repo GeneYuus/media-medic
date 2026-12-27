@@ -1,0 +1,196 @@
+# Media Medic — Portable Cross-Platform Docker Compose Example
+#
+# Usage:
+#   1. Copy `.env.example` to `.env` and adjust HOST_*_DIR paths & optional API keys.
+#   2. Standalone (attach to an existing Docker media network, default `media_net`):
+#        docker network create media_net   # once, if it does not already exist
+#        docker compose -f docker-compose.example.yml up -d --build
+#   3. Full reference stack (Media Medic + Jellyfin + *Arr + SABnzbd + RDT-Client):
+#        docker compose -f docker-compose.example.yml --profile full-stack up -d --build
+
+services:
+  media-medic:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: media-medic
+    restart: unless-stopped
+    ports:
+      - "${MEDIA_MEDIC_PORT:-3090}:3090"
+    environment:
+      TZ: ${TZ:-UTC}
+      APP_NAME: "Media Medic"
+      APP_SHORT: "MM"
+      MEDIA_MEDIC_DB_PATH: /data/media_medic.db
+      MUSIC_ROOT: /media/music
+      MOVIES_ROOT: /media/movies
+      TV_ROOT: /media/tv
+      STAGING_ROOT: /staging
+      PUBLIC_MEDIA_MEDIC_URL: ${PUBLIC_MEDIA_MEDIC_URL:-http://media-medic:3090}
+      ARR_PATH_MAPS: ${ARR_PATH_MAPS:-/data/Movies=/media/movies,/data/TV=/media/tv,/movies=/media/movies,/tv=/media/tv}
+      ARR_AUTO_REMUX_ON_IMPORT: ${ARR_AUTO_REMUX_ON_IMPORT:-false}
+      KEEP_LOSSLESS_AUDIO_DEFAULT: ${KEEP_LOSSLESS_AUDIO_DEFAULT:-false}
+      FOREIGN_DEFAULT_AUDIO: ${FOREIGN_DEFAULT_AUDIO:-original}
+      ALWAYS_USE_STAGING: ${ALWAYS_USE_STAGING:-true}
+      RELOCATE_FILES_DEFAULT: ${RELOCATE_FILES_DEFAULT:-false}
+      EXTERNAL_ENRICHMENT_DEFAULT: ${EXTERNAL_ENRICHMENT_DEFAULT:-false}
+      MIN_FREE_SPACE_MULTIPLIER: ${MIN_FREE_SPACE_MULTIPLIER:-1.15}
+      STAGING_SPACE_MULTIPLIER: ${STAGING_SPACE_MULTIPLIER:-2.1}
+      VIDEO_MAX_CONCURRENCY: ${VIDEO_MAX_CONCURRENCY:-1}
+      VIDEO_TRANSCODE_HW_ACCEL: ${VIDEO_TRANSCODE_HW_ACCEL:-cpu}
+      ARR_WEBHOOK_SECRET: ${ARR_WEBHOOK_SECRET:-}
+      JELLYFIN_URL: ${JELLYFIN_URL:-http://jellyfin:8096}
+      JELLYFIN_API_KEY: ${JELLYFIN_API_KEY:-}
+      JELLYFIN_MUSIC_LIB_ID: ${JELLYFIN_MUSIC_LIB_ID:-}
+      JELLYFIN_MOVIES_LIB_ID: ${JELLYFIN_MOVIES_LIB_ID:-}
+      JELLYFIN_TV_LIB_ID: ${JELLYFIN_TV_LIB_ID:-}
+      SONARR_URL: ${SONARR_URL:-http://sonarr:8989}
+      SONARR_API_KEY: ${SONARR_API_KEY:-}
+      RADARR_URL: ${RADARR_URL:-http://radarr:7878}
+      RADARR_API_KEY: ${RADARR_API_KEY:-}
+      PROWLARR_URL: ${PROWLARR_URL:-}
+      PROWLARR_API_KEY: ${PROWLARR_API_KEY:-}
+      SABNZBD_URL: ${SABNZBD_URL:-}
+      SABNZBD_API_KEY: ${SABNZBD_API_KEY:-}
+      QBIT_URL: ${QBIT_URL:-}
+      QBIT_USERNAME: ${QBIT_USERNAME:-}
+      QBIT_PASSWORD: ${QBIT_PASSWORD:-}
+      QBIT_FLAVOR: ${QBIT_FLAVOR:-auto}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      MM_STATUS_WEBHOOK_URL: ${MM_STATUS_WEBHOOK_URL:-}
+    volumes:
+      - media_medic_data:/data
+      - ${HOST_MUSIC_DIR:-./media/music}:/media/music:rw
+      - ${HOST_MOVIES_DIR:-./media/movies}:/media/movies:rw
+      - ${HOST_TV_DIR:-./media/tv}:/media/tv:rw
+      - ${HOST_STAGING_DIR:-./staging}:/staging:rw
+    networks:
+      - media_net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3090/api/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # --- Optional Full-Stack Reference Profile (`--profile full-stack`) ---
+
+  jellyfin:
+    image: jellyfin/jellyfin:latest
+    container_name: jellyfin
+    profiles: ["full-stack"]
+    restart: unless-stopped
+    ports:
+      - "8096:8096"
+    environment:
+      TZ: ${TZ:-UTC}
+    volumes:
+      - jellyfin_config:/config
+      - jellyfin_cache:/cache
+      - ${HOST_MUSIC_DIR:-./media/music}:/media/music:ro
+      - ${HOST_MOVIES_DIR:-./media/movies}:/media/movies:ro
+      - ${HOST_TV_DIR:-./media/tv}:/media/tv:ro
+    networks:
+      - media_net
+
+  sonarr:
+    image: lscr.io/linuxserver/sonarr:latest
+    container_name: sonarr
+    profiles: ["full-stack"]
+    restart: unless-stopped
+    ports:
+      - "8989:8989"
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - sonarr_config:/config
+      - ${HOST_TV_DIR:-./media/tv}:/data/TV:rw
+      - ${HOST_DOWNLOADS_DIR:-./downloads}:/downloads:rw
+    networks:
+      - media_net
+
+  radarr:
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: radarr
+    profiles: ["full-stack"]
+    restart: unless-stopped
+    ports:
+      - "7878:7878"
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - radarr_config:/config
+      - ${HOST_MOVIES_DIR:-./media/movies}:/data/Movies:rw
+      - ${HOST_DOWNLOADS_DIR:-./downloads}:/downloads:rw
+    networks:
+      - media_net
+
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: prowlarr
+    profiles: ["full-stack"]
+    restart: unless-stopped
+    ports:
+      - "9696:9696"
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - prowlarr_config:/config
+    networks:
+      - media_net
+
+  sabnzbd:
+    image: lscr.io/linuxserver/sabnzbd:latest
+    container_name: sabnzbd
+    profiles: ["full-stack"]
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - sabnzbd_config:/config
+      - ${HOST_DOWNLOADS_DIR:-./downloads}:/downloads:rw
+    networks:
+      - media_net
+
+  rdtclient:
+    image: rogerfar/rdtclient:latest
+    container_name: rdtclient
+    profiles: ["full-stack"]
+    restart: unless-stopped
+    ports:
+      - "6500:6500"
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - rdtclient_data:/data/db
+      - ${HOST_DOWNLOADS_DIR:-./downloads}:/downloads:rw
+    networks:
+      - media_net
+
+networks:
+  media_net:
+    name: ${MEDIA_NETWORK:-media_net}
+    external: true
+
+volumes:
+  media_medic_data:
+  jellyfin_config:
+  jellyfin_cache:
+  sonarr_config:
+  radarr_config:
+  prowlarr_config:
+  sabnzbd_config:
+  rdtclient_data:

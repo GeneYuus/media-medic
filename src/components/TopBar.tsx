@@ -1,19 +1,37 @@
 import {
+  Check,
   HardDrive,
+  Monitor,
   Moon,
   Radio,
   RefreshCw,
   Search,
   Sun,
+  Sunrise,
+  Sunset,
   X,
 } from 'lucide-react';
 import {useEffect, useRef, useState, type FormEvent} from 'react';
-import type {FluentThemeMode} from '../hooks/use-theme';
+import type {ResolvedTheme, ThemeMode} from '../hooks/use-theme';
 import type {SyncStatusResponse, SystemInfoResponse} from '../lib/api';
 import {cn} from '../lib/utils';
 import {MmLogo} from './MmLogo';
 
-type OpenFlyout = 'jf' | 'radarr' | 'sonarr' | 'c4' | 'drives' | 'mobile' | null;
+type OpenFlyout = 'jf' | 'radarr' | 'sonarr' | 'c4' | 'drives' | 'mobile' | 'theme' | null;
+
+const THEME_CHOICES: Array<{
+  id: ThemeMode;
+  label: string;
+  hint: string;
+  icon: typeof Sun;
+}> = [
+  {id: 'light', label: 'Light', hint: 'Are.na crisp daylight', icon: Sun},
+  {id: 'dark', label: 'Dark', hint: 'Are.na neutral dark', icon: Moon},
+  {id: 'dawn', label: 'Dawn', hint: 'Warm morning paper', icon: Sunrise},
+  {id: 'dusk', label: 'Dusk', hint: 'Indigo evening studio', icon: Sunset},
+  {id: 'system', label: 'System', hint: 'Match OS preference', icon: Monitor},
+  {id: 'twilight', label: 'Twilight', hint: 'Solar dawn/dusk cycle', icon: Sunrise},
+];
 
 export interface JellyfinDiagnosticNotice {
   tone: 'success' | 'info' | 'danger';
@@ -25,8 +43,9 @@ export interface TopBarProps {
   onSearchChange: (next: string) => void;
   onInspectServerPath: (path: string) => Promise<void>;
   inspectingPath: boolean;
-  themeMode: FluentThemeMode;
-  onToggleTheme: () => void;
+  themeMode: ThemeMode;
+  resolvedTheme: ResolvedTheme;
+  onSelectTheme: (next: ThemeMode) => void;
   systemInfo: SystemInfoResponse | null;
   syncStatus: SyncStatusResponse | null;
   jellyfinDiagnostic?: JellyfinDiagnosticNotice | null;
@@ -59,7 +78,8 @@ export function TopBar({
   onInspectServerPath,
   inspectingPath,
   themeMode,
-  onToggleTheme,
+  resolvedTheme,
+  onSelectTheme,
   systemInfo,
   syncStatus,
   jellyfinDiagnostic,
@@ -453,23 +473,23 @@ export function TopBar({
               >
                 <HardDrive className="h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
                 <span>
-                  D: {formatMicroGb(dDriveFree)} · C: {formatMicroGb(cDriveFree)}
+                  /media {formatMicroGb(dDriveFree)} · /staging {formatMicroGb(cDriveFree)}
                 </span>
               </button>
 
               {openFlyout === 'drives' && (
                 <div
                   role="dialog"
-                  aria-label="Drive headroom details"
+                  aria-label="Storage headroom details"
                   className="fluent-acrylic fluent-flyout-in absolute right-0 mt-1.5 w-[240px] rounded-[11px] p-2.5 z-50 space-y-2 text-[12px]"
                 >
                   <div className="flex items-center justify-between border-b border-border pb-1.5">
-                    <span className="font-semibold text-foreground text-[11px]">Drive Headroom</span>
+                    <span className="font-semibold text-foreground text-[11px]">Storage Headroom</span>
                     <span className="text-[10px] text-muted-foreground">Live Free Space</span>
                   </div>
                   <div className="space-y-1.5 text-[12px]">
                     <div className="flex items-center justify-between">
-                      <span className="text-muted-foreground">D:\Jellymedia</span>
+                      <span className="text-muted-foreground font-mono text-[11px]">/media</span>
                       <span
                         className={cn(
                           'fluent-tabular font-medium',
@@ -482,7 +502,7 @@ export function TopBar({
                       </span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-muted-foreground">C:\Temp (/staging)</span>
+                      <span className="text-muted-foreground font-mono text-[11px]">/staging</span>
                       <span
                         className={cn(
                           'fluent-tabular font-medium',
@@ -523,7 +543,7 @@ export function TopBar({
                 aria-hidden="true"
               />
               <span>
-                {connectedCount}/3 · D:{formatMicroGb(dDriveFree, 0)}
+                {connectedCount}/3 · {formatMicroGb(dDriveFree, 0)}
               </span>
             </button>
 
@@ -560,8 +580,8 @@ export function TopBar({
                 </div>
 
                 <div className="flex items-center justify-between text-[11px] text-muted-foreground fluent-tabular px-1">
-                  <span>D: {formatMicroGb(dDriveFree)}</span>
-                  <span>C: {formatMicroGb(cDriveFree)}</span>
+                  <span>/media: {formatMicroGb(dDriveFree)}</span>
+                  <span>/staging: {formatMicroGb(cDriveFree)}</span>
                 </div>
 
                 <div className="space-y-1 pt-1 border-t border-border">
@@ -618,20 +638,76 @@ export function TopBar({
             )}
           </div>
 
-          {/* Mica Dark / Light Mode Toggle */}
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            aria-label={themeMode === 'dark' ? 'Switch to Mica Light mode' : 'Switch to Mica Dark mode'}
-            title={themeMode === 'dark' ? 'Switch to Mica Light mode' : 'Switch to Mica Dark mode'}
-            className="fluent-btn-secondary h-[28px] w-[28px] inline-flex items-center justify-center shrink-0 cursor-pointer"
-          >
-            {themeMode === 'dark' ? (
-              <Sun className="h-3.5 w-3.5 text-foreground" aria-hidden="true" />
-            ) : (
-              <Moon className="h-3.5 w-3.5 text-foreground" aria-hidden="true" />
+          {/* Are.na 4-Theme + System/Twilight Switcher */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => toggleFlyout('theme')}
+              aria-expanded={openFlyout === 'theme'}
+              aria-label={`Theme: ${themeMode} (active ${resolvedTheme})`}
+              title={`Theme: ${themeMode} (${resolvedTheme})`}
+              className="fluent-btn-secondary h-[30px] w-[30px] inline-flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              {resolvedTheme === 'dark' ? (
+                <Moon className="h-3.5 w-3.5 text-foreground" aria-hidden="true" />
+              ) : resolvedTheme === 'dusk' ? (
+                <Sunset className="h-3.5 w-3.5 text-foreground" aria-hidden="true" />
+              ) : resolvedTheme === 'dawn' ? (
+                <Sunrise className="h-3.5 w-3.5 text-foreground" aria-hidden="true" />
+              ) : (
+                <Sun className="h-3.5 w-3.5 text-foreground" aria-hidden="true" />
+              )}
+            </button>
+
+            {openFlyout === 'theme' && (
+              <div
+                role="dialog"
+                aria-label="Select theme palette"
+                className="fluent-acrylic fluent-flyout-in absolute right-0 mt-1.5 w-[216px] rounded-[11px] p-1.5 z-50 space-y-0.5"
+              >
+                <div className="px-2 py-1 border-b border-border flex items-center justify-between text-[11px]">
+                  <span className="font-semibold text-foreground">Appearance</span>
+                  <span className="text-muted-foreground capitalize">{resolvedTheme}</span>
+                </div>
+                {THEME_CHOICES.map((choice) => {
+                  const Icon = choice.icon;
+                  const selected = themeMode === choice.id;
+                  return (
+                    <button
+                      key={choice.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectTheme(choice.id);
+                        setOpenFlyout(null);
+                      }}
+                      className={cn(
+                        'w-full text-left px-2 py-1.5 rounded-[6px] flex items-center justify-between gap-2 text-[12px] transition-colors cursor-pointer',
+                        selected
+                          ? 'bg-[var(--fluent-accent-surface)] text-foreground font-medium'
+                          : 'text-foreground hover:bg-[var(--fluent-layer-1-hover)]',
+                      )}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <Icon className="h-3.5 w-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+                        <span className="min-w-0">
+                          <span className="block leading-tight">{choice.label}</span>
+                          <span className="block text-[10px] text-muted-foreground truncate">
+                            {choice.hint}
+                          </span>
+                        </span>
+                      </span>
+                      {selected && (
+                        <Check
+                          className="h-3.5 w-3.5 text-[var(--fluent-accent)] shrink-0"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             )}
-          </button>
+          </div>
         </div>
       </div>
     </header>

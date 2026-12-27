@@ -19,6 +19,11 @@ from .config import RuntimeSettings, get_settings
 from .sync import trigger_jellyfin_video_refresh
 from .db import db_session, db_write_session, get_db_path, init_db
 from .foreign_detector import classify_video_origin, normalize_language_code
+from .pipeline_tracer import (
+    correlate_arr_import_started,
+    record_arr_import_outcome,
+    record_arr_loop_skipped,
+)
 from .video_auditor import (
     ProbeFn,
     _load_streams_for_file,
@@ -553,6 +558,7 @@ def handle_radarr_webhook(
         raise ValueError("Radarr Download/Rename payload must include movieFile.path")
 
     mapped_path = map_arr_path(raw_file_path, library_type="movie", settings=cfg)
+    download_id = str(payload.get("downloadId") or "").strip() or None
 
     swapped_row = _check_post_swap_loop_guard(target_db, mapped_path)
     if swapped_row is not None:
@@ -567,11 +573,27 @@ def handle_radarr_webhook(
             payload=payload,
             video_file_id=int(swapped_row["id"]),
         )
+        loop_trace_id: Optional[int] = None
+        try:
+            loop_trace = record_arr_loop_skipped(
+                arr_source="radarr",
+                title=str(swapped_row.get("title") or title or mapped_path.stem),
+                file_path=str(swapped_row.get("file_path") or mapped_path.as_posix()),
+                media_type="movie",
+                arr_event_id=event_id,
+                video_file_id=int(swapped_row["id"]),
+                roku_status=swapped_row.get("roku_status"),
+                db_path=target_db,
+            )
+            loop_trace_id = int(loop_trace["id"])
+        except Exception:
+            pass
         return {
             "ok": True,
             "source": "radarr",
             "event_type": event_type,
             "event_id": event_id,
+            "trace_id": loop_trace_id,
             "video_file_id": int(swapped_row["id"]),
             "file_path": swapped_row.get("file_path") or mapped_path.as_posix(),
             "origin_lang": swapped_row.get("origin_lang"),
@@ -582,6 +604,20 @@ def handle_radarr_webhook(
             "loop_suppressed": True,
             "action_taken": "ignored_post_swap_mtime",
         }
+
+    trace_id: Optional[int] = None
+    try:
+        trace_rec = correlate_arr_import_started(
+            arr_source="radarr",
+            title=title or mapped_path.stem,
+            file_path=mapped_path.as_posix(),
+            media_type="movie",
+            download_id=download_id,
+            db_path=target_db,
+        )
+        trace_id = int(trace_rec["id"])
+    except Exception:
+        trace_id = None
 
     arr_meta = {
         "radarr_movie_id": movie.get("id"),
@@ -613,8 +649,9 @@ def handle_radarr_webhook(
         plan=plan,
         settings=cfg,
     )
+    jf_refresh_res: Optional[dict[str, Any]] = None
     if auto_job_id is None and video.get("roku_status") == "DIRECT_PLAY_READY":
-        _maybe_refresh_jellyfin_direct_play(scope="movies", db_path=target_db)
+        jf_refresh_res = _maybe_refresh_jellyfin_direct_play(scope="movies", db_path=target_db)
     action_taken = (
         f"probed_and_enqueued_job:{auto_job_id}"
         if auto_job_id is not None
@@ -633,11 +670,28 @@ def handle_radarr_webhook(
         video_file_id=int(video["id"]),
     )
 
+    if trace_id is not None:
+        try:
+            record_arr_import_outcome(
+                trace_id,
+                arr_event_id=event_id,
+                video_file_id=int(video["id"]),
+                title=video["title"],
+                file_path=video["file_path"],
+                roku_status=video.get("roku_status"),
+                remux_job_id=auto_job_id,
+                jellyfin_refresh_result=jf_refresh_res,
+                db_path=target_db,
+            )
+        except Exception:
+            pass
+
     return {
         "ok": True,
         "source": "radarr",
         "event_type": event_type,
         "event_id": event_id,
+        "trace_id": trace_id,
         "video_file_id": int(video["id"]),
         "file_path": video["file_path"],
         "origin_lang": video["origin_lang"],
@@ -777,6 +831,8 @@ def handle_sonarr_webhook(
 
     results: list[dict[str, Any]] = []
     last_event_id: Optional[int] = None
+    download_id = str(payload.get("downloadId") or "").strip() or None
+    direct_play_trace_updates: list[dict[str, Any]] = []
 
     should_refresh_tv = False
     for ef in file_entries:
@@ -798,8 +854,24 @@ def handle_sonarr_webhook(
                 payload=payload,
                 video_file_id=int(swapped_row["id"]),
             )
+            loop_trace_id: Optional[int] = None
+            try:
+                lt = record_arr_loop_skipped(
+                    arr_source="sonarr",
+                    title=str(swapped_row.get("title") or series_title or mapped_path.stem),
+                    file_path=str(swapped_row.get("file_path") or mapped_path.as_posix()),
+                    media_type="tv",
+                    arr_event_id=last_event_id,
+                    video_file_id=int(swapped_row["id"]),
+                    roku_status=swapped_row.get("roku_status"),
+                    db_path=target_db,
+                )
+                loop_trace_id = int(lt["id"])
+            except Exception:
+                pass
             results.append(
                 {
+                    "trace_id": loop_trace_id,
                     "video_file_id": int(swapped_row["id"]),
                     "file_path": swapped_row.get("file_path") or mapped_path.as_posix(),
                     "origin_lang": swapped_row.get("origin_lang"),
@@ -814,6 +886,20 @@ def handle_sonarr_webhook(
             continue
 
         display_title = f"{series_title}{ep_suffix}" if series_title else mapped_path.stem
+        trace_id: Optional[int] = None
+        try:
+            trace_rec = correlate_arr_import_started(
+                arr_source="sonarr",
+                title=display_title,
+                file_path=mapped_path.as_posix(),
+                media_type="tv",
+                download_id=download_id,
+                db_path=target_db,
+            )
+            trace_id = int(trace_rec["id"])
+        except Exception:
+            trace_id = None
+
         arr_meta = {
             "sonarr_series_id": series.get("id"),
             "sonarr_episode_file_id": ef.get("id"),
@@ -844,7 +930,8 @@ def handle_sonarr_webhook(
             plan=plan,
             settings=cfg,
         )
-        if auto_job_id is None and video.get("roku_status") == "DIRECT_PLAY_READY":
+        is_direct_play_fast_path = auto_job_id is None and video.get("roku_status") == "DIRECT_PLAY_READY"
+        if is_direct_play_fast_path:
             should_refresh_tv = True
         action_taken = (
             f"probed_and_enqueued_job:{auto_job_id}"
@@ -862,8 +949,36 @@ def handle_sonarr_webhook(
             payload=payload,
             video_file_id=int(video["id"]),
         )
+        if trace_id is not None:
+            if is_direct_play_fast_path:
+                direct_play_trace_updates.append(
+                    {
+                        "trace_id": trace_id,
+                        "arr_event_id": last_event_id,
+                        "video_file_id": int(video["id"]),
+                        "title": video["title"],
+                        "file_path": video["file_path"],
+                        "roku_status": video.get("roku_status"),
+                    }
+                )
+            else:
+                try:
+                    record_arr_import_outcome(
+                        trace_id,
+                        arr_event_id=last_event_id,
+                        video_file_id=int(video["id"]),
+                        title=video["title"],
+                        file_path=video["file_path"],
+                        roku_status=video.get("roku_status"),
+                        remux_job_id=auto_job_id,
+                        jellyfin_refresh_result=None,
+                        db_path=target_db,
+                    )
+                except Exception:
+                    pass
         results.append(
             {
+                "trace_id": trace_id,
                 "video_file_id": int(video["id"]),
                 "file_path": video["file_path"],
                 "origin_lang": video["origin_lang"],
@@ -879,7 +994,22 @@ def handle_sonarr_webhook(
 
     primary = results[0]
     if should_refresh_tv:
-        _maybe_refresh_jellyfin_direct_play(scope="tv", db_path=target_db)
+        jf_refresh_res = _maybe_refresh_jellyfin_direct_play(scope="tv", db_path=target_db)
+        for dp_item in direct_play_trace_updates:
+            try:
+                record_arr_import_outcome(
+                    dp_item["trace_id"],
+                    arr_event_id=dp_item["arr_event_id"],
+                    video_file_id=dp_item["video_file_id"],
+                    title=dp_item["title"],
+                    file_path=dp_item["file_path"],
+                    roku_status=dp_item["roku_status"],
+                    remux_job_id=None,
+                    jellyfin_refresh_result=jf_refresh_res,
+                    db_path=target_db,
+                )
+            except Exception:
+                pass
 
     return {
         "ok": True,

@@ -524,8 +524,8 @@ export function VideoHubOverview({
     },
   ];
 
-  const radarrWebhook = 'http://music-curator:3090/api/webhooks/radarr';
-  const sonarrWebhook = 'http://music-curator:3090/api/webhooks/sonarr';
+  const radarrWebhook = 'http://media-medic:3090/api/webhooks/radarr';
+  const sonarrWebhook = 'http://media-medic:3090/api/webhooks/sonarr';
   const originActionCount =
     selectedReviewRequired.length > 0 ? selectedReviewRequired.length : selectedVideos.length;
 

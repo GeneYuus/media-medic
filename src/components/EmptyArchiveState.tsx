@@ -34,7 +34,7 @@ export function EmptyArchiveState({
           <p className="text-[14px] leading-relaxed text-muted-foreground">
             {hasAnyMount
               ? 'Run a read-only scan to index embedded tags (.flac, .mp3, .m4a, .aac, .ogg, .wma, .dsf) into SQLite and surface split albums, missing Album Artist tags, and artist attribution duplicates.'
-              : 'No mounted library directories are currently reachable at the configured read-only paths. Once deployed to Jellyserve with D:/Jellymedia/Music mounted at /music/jellyfin:ro, trigger a scan to populate real audit channels and blocks.'}
+              : 'No mounted library directories are currently reachable at the configured read-only paths. Once your Music library is mounted at /media/music (or /music/jellyfin:ro), trigger a scan to populate real audit channels and blocks.'}
           </p>
         </div>
 

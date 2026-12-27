@@ -4,8 +4,17 @@
 @import "./styles/motion.css";
 @import "./styles/fluent.css";
 
+@font-face {
+  font-family: "Areal";
+  src: url("@aredotna/tokens/fonts/areal.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 @theme inline {
-  --font-sans: var(--font-fluent-sans);
+  --font-areal: "Areal", var(--font-fluent-sans);
+  --font-sans: var(--font-areal);
   --font-mono: var(--font-fluent-mono);
 
   --color-background: var(--mc-bg);
@@ -36,11 +45,12 @@
   html {
     background-color: var(--fluent-canvas);
     color: var(--fluent-fg);
-    font-family: var(--font-fluent-sans);
+    font-family: var(--font-areal);
     text-rendering: optimizeLegibility;
   }
 
-  html[data-theme="dark"] body {
+  html[data-theme="dark"] body,
+  html[data-theme="dusk"] body {
     letter-spacing: 0.008em;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;

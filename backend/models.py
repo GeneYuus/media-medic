@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from typing import Literal, Optional
-from pydantic import BaseModel, Field
+from typing import Any, Literal, Optional
+from pydantic import AliasChoices, BaseModel, Field
 
 
 IssueType = Literal["split_album", "missing_album_artist", "artist_duplicate"]
@@ -1060,6 +1060,207 @@ class VideoJobBackupDeleteResponse(BaseModel):
     job_id: int
     reclaimed_bytes: int = 0
     deleted_at: str
+
+
+# ---------------------------------------------------------------------------
+# MM Pass 9 Models — Portable Config, Path-Map Verifier & Stack Provisioner
+# ---------------------------------------------------------------------------
+
+
+class StackProvisionRequest(BaseModel):
+    dry_run: bool = True
+    enforce_webhooks: bool = True
+    enforce_gatekeeper: bool = True
+    normalize_sonarr_seasons: bool = False
+    actor: str = Field(default="api", min_length=1, max_length=64)
+
+
+class PathMapTestRequest(BaseModel):
+    path: str = Field(..., min_length=1, max_length=1024)
+    library_type: Optional[Literal["movie", "movies", "tv", "series"]] = None
+
+
+class StackProvisionHistoryItem(BaseModel):
+    id: int
+    created_at: str
+    dry_run: bool = True
+    actor: str = "api"
+    status: str = "dry_run"
+    error_message: Optional[str] = None
+    summary: dict[str, Any] = Field(default_factory=dict)
+
+
+class StackProvisionHistoryResponse(BaseModel):
+    items: list[StackProvisionHistoryItem] = Field(default_factory=list)
+    total: int = 0
+
+
+# ---------------------------------------------------------------------------
+# MM Pass 10 Models — Native Cross-Platform Prowlarr Indexer Watchdog
+# ---------------------------------------------------------------------------
+
+
+class ProwlarrWatchdogRunRequest(BaseModel):
+    dry_run: bool = False
+    auto_reenable_probe: Optional[bool] = None
+
+
+class ProwlarrWatchdogReenableRequest(BaseModel):
+    test_first: bool = True
+
+
+class ProwlarrWatchdogConfigPatch(BaseModel):
+    enabled: Optional[bool] = Field(
+        default=None,
+        validation_alias=AliasChoices("enabled", "prowlarr_watchdog_enabled"),
+    )
+    interval_minutes: Optional[int] = Field(
+        default=None,
+        ge=15,
+        le=10080,
+        validation_alias=AliasChoices(
+            "interval_minutes", "prowlarr_watchdog_interval_minutes"
+        ),
+    )
+    timeout_seconds: Optional[float] = Field(
+        default=None,
+        ge=3.0,
+        le=60.0,
+        validation_alias=AliasChoices(
+            "timeout_seconds", "prowlarr_watchdog_timeout_seconds"
+        ),
+    )
+    protect_usenet: Optional[bool] = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "protect_usenet", "prowlarr_watchdog_protect_usenet"
+        ),
+    )
+    protected_names: Optional[list[str]] = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "protected_names",
+            "prowlarr_watchdog_protected_names",
+            "protected_indexers",
+        ),
+    )
+    auto_reenable_probe: Optional[bool] = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "auto_reenable_probe", "prowlarr_watchdog_auto_reenable_probe"
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# MM Pass 11 Models — Download Client Bridge & Unified Pipeline Tracer
+# ---------------------------------------------------------------------------
+
+PipelineStageLiteral = Literal[
+    "downloading",
+    "downloaded",
+    "arr_refresh_triggered",
+    "imported",
+    "probing",
+    "remux_queued",
+    "remuxing",
+    "swapping",
+    "jellyfin_refreshing",
+    "ready",
+    "failed",
+    "skipped_loop",
+]
+
+PipelineTraceStatusLiteral = Literal["active", "ready", "failed", "skipped_loop"]
+
+
+class DownloadCompleteWebhookRequest(BaseModel):
+    client: str = Field(
+        default="manual",
+        min_length=1,
+        max_length=32,
+        validation_alias=AliasChoices("client", "source_client", "client_type"),
+    )
+    external_id: Optional[str] = Field(
+        default=None,
+        max_length=256,
+        validation_alias=AliasChoices("external_id", "nzo_id", "hash", "id"),
+    )
+    title: Optional[str] = Field(
+        default=None,
+        max_length=512,
+        validation_alias=AliasChoices("title", "name", "filename", "job_name"),
+    )
+    category: Optional[str] = Field(default=None, max_length=128)
+    status: str = Field(default="completed", max_length=64)
+    target_arr: Optional[Literal["sonarr", "radarr", "both"]] = None
+    settle_delay_seconds: Optional[float] = Field(default=None, ge=0.0, le=30.0)
+
+
+# ---------------------------------------------------------------------------
+# MM Pass 12 Models — Multi-Channel Notifications & Unified SSE Telemetry Hub
+# ---------------------------------------------------------------------------
+
+NotificationChannelLiteral = Literal["all", "telegram", "ntfy", "discord", "webhook"]
+
+
+class NotificationConfigPatch(BaseModel):
+    telegram_enabled: Optional[bool] = None
+    ntfy_enabled: Optional[bool] = None
+    discord_enabled: Optional[bool] = None
+    webhook_enabled: Optional[bool] = None
+    notify_on_download: Optional[bool] = None
+    notify_on_direct_play_ready: Optional[bool] = None
+    notify_on_remux_progress: Optional[bool] = None
+    notify_on_remux_complete: Optional[bool] = None
+    notify_on_failure: Optional[bool] = None
+    notify_on_watchdog_suspend: Optional[bool] = None
+    telegram_edit_interval_sec: Optional[float] = Field(default=None, ge=1.0, le=60.0)
+    telegram_silent_updates: Optional[bool] = None
+    telegram_ping_on_failure: Optional[bool] = None
+    telegram_ping_on_watchdog: Optional[bool] = None
+    telegram_ping_on_ready: Optional[bool] = None
+    telegram_include_hashtags: Optional[bool] = None
+    telegram_bot_token: Optional[str] = Field(default=None, max_length=256)
+    telegram_chat_id: Optional[str] = Field(default=None, max_length=128)
+    ntfy_url: Optional[str] = Field(default=None, max_length=512)
+    ntfy_topic: Optional[str] = Field(default=None, max_length=128)
+    ntfy_token: Optional[str] = Field(default=None, max_length=256)
+    discord_webhook_url: Optional[str] = Field(default=None, max_length=512)
+    status_webhook_url: Optional[str] = Field(
+        default=None,
+        max_length=512,
+        validation_alias=AliasChoices("status_webhook_url", "webhook_url"),
+    )
+
+
+class NotificationTestRequest(BaseModel):
+    channel: NotificationChannelLiteral = "all"
+    animate: bool = True
+
+
+# ---------------------------------------------------------------------------
+# MM Pass 13 Models — Safe Archive-Before-Clear Queue & List Maintenance
+# ---------------------------------------------------------------------------
+
+MaintenanceScopeLiteral = Literal[
+    "video_jobs",
+    "pipeline_traces",
+    "intake_items",
+    "watchdog_history",
+    "notification_deliveries",
+    "arr_events",
+]
+
+
+class MaintenanceClearRequest(BaseModel):
+    scope: MaintenanceScopeLiteral
+    include_queued: bool = False
+    actor: str = Field(default="ui", min_length=1, max_length=64)
+    note: Optional[str] = Field(default=None, max_length=240)
+
+
+
 
 
 

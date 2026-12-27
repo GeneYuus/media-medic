@@ -198,6 +198,183 @@
   --mc-surface-frosted: var(--fluent-acrylic-bar);
 }
 
+:root[data-theme="dawn"] {
+  /* Are.na Dawn — Warm Stone Morning Archival Canvas (WCAG AA >= 4.5:1) */
+  --fluent-canvas: #f4efe6;
+  --fluent-canvas-ambient:
+    radial-gradient(920px circle at 0% 0%, rgba(164, 108, 48, 0.08), transparent 56%),
+    radial-gradient(740px circle at 100% 0%, rgba(76, 118, 86, 0.045), transparent 54%);
+  --fluent-layer-1: rgba(252, 249, 243, 0.8);
+  --fluent-layer-1-solid: #fcf9f3;
+  --fluent-layer-1-hover: rgba(255, 253, 249, 0.96);
+  --fluent-layer-2: rgba(251, 247, 240, 0.92);
+  --fluent-layer-2-solid: #fbf7f0;
+  --fluent-sidebar-bg: rgba(244, 238, 228, 0.86);
+  --fluent-input-bg: rgba(255, 253, 248, 0.88);
+  --fluent-input-border: rgba(45, 36, 26, 0.16);
+  --fluent-border: rgba(45, 36, 26, 0.11);
+  --fluent-border-strong: rgba(45, 36, 26, 0.24);
+
+  --fluent-specular-top: rgba(255, 253, 248, 0.94);
+  --fluent-bevel-bottom: rgba(45, 36, 26, 0.08);
+  --fluent-glass-sheen: linear-gradient(
+    180deg,
+    rgba(255, 253, 248, 0.65) 0%,
+    rgba(255, 253, 248, 0.12) 45%,
+    rgba(45, 36, 26, 0.02) 100%
+  );
+  --fluent-glass-shadow:
+    inset 0 1px 0 var(--fluent-specular-top),
+    inset 0 -1px 0 var(--fluent-bevel-bottom),
+    0 6px 20px rgba(45, 36, 26, 0.06);
+  --fluent-acrylic-shadow:
+    inset 0 1px 0 rgba(255, 253, 248, 0.96),
+    inset 0 -1px 0 rgba(45, 36, 26, 0.1),
+    0 16px 36px rgba(45, 36, 26, 0.14);
+  --fluent-acrylic-bar: rgba(247, 242, 233, 0.86);
+
+  --fluent-fg: #1f1b16;
+  --fluent-fg-secondary: #3f382f;
+  --fluent-fg-muted: #61584d;
+
+  --fluent-accent: #8c4a12;
+  --fluent-accent-hover: #733c0d;
+  --fluent-accent-fg: #ffffff;
+  --fluent-accent-surface: rgba(140, 74, 18, 0.1);
+  --fluent-accent-border: rgba(140, 74, 18, 0.28);
+
+  --fluent-success: #166534;
+  --fluent-success-surface: rgba(22, 101, 52, 0.09);
+  --fluent-success-border: rgba(22, 101, 52, 0.26);
+
+  --fluent-warning: #8f4f00;
+  --fluent-warning-surface: rgba(180, 95, 6, 0.11);
+  --fluent-warning-border: rgba(143, 79, 0, 0.28);
+
+  --fluent-info: #1d5d8a;
+  --fluent-info-surface: rgba(29, 93, 138, 0.09);
+  --fluent-info-border: rgba(29, 93, 138, 0.28);
+
+  --fluent-danger: #b42318;
+  --fluent-danger-surface: rgba(180, 35, 24, 0.09);
+  --fluent-danger-border: rgba(180, 35, 24, 0.28);
+
+  --mc-bg: var(--fluent-canvas);
+  --mc-surface: var(--fluent-layer-1-solid);
+  --mc-surface-elevated: #ece5d8;
+  --mc-border: var(--fluent-border);
+  --mc-border-strong: var(--fluent-border-strong);
+  --border-side: var(--fluent-border);
+  --border-top-spec: var(--fluent-specular-top);
+  --mc-fg: var(--fluent-fg);
+  --mc-fg-secondary: var(--fluent-fg-secondary);
+  --mc-fg-muted: var(--fluent-fg-muted);
+  --mc-accent: var(--fluent-accent);
+  --mc-accent-fg: var(--fluent-accent-fg);
+  --mc-focus: var(--fluent-accent);
+  --mc-danger: var(--fluent-danger);
+  --mc-danger-fg: #ffffff;
+  --mc-danger-surface: var(--fluent-danger-surface);
+  --mc-danger-border: var(--fluent-danger-border);
+  --mc-warning: var(--fluent-warning);
+  --mc-warning-surface: var(--fluent-warning-surface);
+  --mc-warning-border: var(--fluent-warning-border);
+  --mc-success: var(--fluent-success);
+  --mc-success-surface: var(--fluent-success-surface);
+  --mc-success-border: var(--fluent-success-border);
+  --mc-specular-tint: rgba(45, 36, 26, 0.035);
+  --mc-surface-frosted: var(--fluent-acrylic-bar);
+}
+
+:root[data-theme="dusk"] {
+  /* Are.na Dusk — Deep Twilight Slate Archival Canvas (WCAG AA >= 4.5:1) */
+  --fluent-canvas: #171822;
+  --fluent-canvas-ambient:
+    radial-gradient(960px circle at 0% 0%, rgba(147, 165, 255, 0.1), transparent 58%),
+    radial-gradient(760px circle at 100% 0%, rgba(124, 212, 168, 0.05), transparent 55%),
+    radial-gradient(840px circle at 50% 100%, rgba(167, 139, 250, 0.055), transparent 60%);
+  --fluent-layer-1: rgba(232, 236, 255, 0.055);
+  --fluent-layer-1-solid: #202230;
+  --fluent-layer-1-hover: rgba(232, 236, 255, 0.095);
+  --fluent-layer-2: rgba(29, 31, 44, 0.88);
+  --fluent-layer-2-solid: #242738;
+  --fluent-sidebar-bg: rgba(21, 22, 33, 0.84);
+  --fluent-input-bg: rgba(232, 236, 255, 0.06);
+  --fluent-input-border: rgba(226, 232, 255, 0.16);
+  --fluent-border: rgba(226, 232, 255, 0.11);
+  --fluent-border-strong: rgba(226, 232, 255, 0.22);
+
+  --fluent-specular-top: rgba(232, 236, 255, 0.16);
+  --fluent-bevel-bottom: rgba(4, 5, 10, 0.5);
+  --fluent-glass-sheen: linear-gradient(
+    180deg,
+    rgba(232, 236, 255, 0.075) 0%,
+    rgba(232, 236, 255, 0.015) 38%,
+    rgba(4, 5, 10, 0.05) 100%
+  );
+  --fluent-glass-shadow:
+    inset 0 1px 0 var(--fluent-specular-top),
+    inset 0 -1px 0 var(--fluent-bevel-bottom),
+    0 8px 24px rgba(4, 5, 12, 0.36);
+  --fluent-acrylic-shadow:
+    inset 0 1px 0 rgba(232, 236, 255, 0.18),
+    inset 0 -1px 0 rgba(4, 5, 12, 0.52),
+    0 18px 42px rgba(4, 5, 12, 0.52);
+  --fluent-acrylic-bar: rgba(21, 22, 33, 0.86);
+
+  --fluent-fg: #f1f3fa;
+  --fluent-fg-secondary: #cfd4e6;
+  --fluent-fg-muted: #9da4be;
+
+  --fluent-accent: #9db4ff;
+  --fluent-accent-hover: #b4c6ff;
+  --fluent-accent-fg: #0e1326;
+  --fluent-accent-surface: rgba(157, 180, 255, 0.14);
+  --fluent-accent-border: rgba(157, 180, 255, 0.36);
+
+  --fluent-success: #7dd89d;
+  --fluent-success-surface: rgba(125, 216, 157, 0.13);
+  --fluent-success-border: rgba(125, 216, 157, 0.34);
+
+  --fluent-warning: #f7ce68;
+  --fluent-warning-surface: rgba(247, 206, 104, 0.14);
+  --fluent-warning-border: rgba(247, 206, 104, 0.36);
+
+  --fluent-info: #9db4ff;
+  --fluent-info-surface: rgba(157, 180, 255, 0.14);
+  --fluent-info-border: rgba(157, 180, 255, 0.35);
+
+  --fluent-danger: #ffa3b0;
+  --fluent-danger-surface: rgba(244, 96, 118, 0.16);
+  --fluent-danger-border: rgba(255, 163, 176, 0.38);
+
+  --mc-bg: var(--fluent-canvas);
+  --mc-surface: var(--fluent-layer-1-solid);
+  --mc-surface-elevated: #282b3e;
+  --mc-border: var(--fluent-border);
+  --mc-border-strong: var(--fluent-border-strong);
+  --border-side: var(--fluent-border);
+  --border-top-spec: var(--fluent-specular-top);
+  --mc-fg: var(--fluent-fg);
+  --mc-fg-secondary: var(--fluent-fg-secondary);
+  --mc-fg-muted: var(--fluent-fg-muted);
+  --mc-accent: var(--fluent-accent);
+  --mc-accent-fg: var(--fluent-accent-fg);
+  --mc-focus: var(--fluent-accent);
+  --mc-danger: var(--fluent-danger);
+  --mc-danger-fg: #1b0a0e;
+  --mc-danger-surface: var(--fluent-danger-surface);
+  --mc-danger-border: var(--fluent-danger-border);
+  --mc-warning: var(--fluent-warning);
+  --mc-warning-surface: var(--fluent-warning-surface);
+  --mc-warning-border: var(--fluent-warning-border);
+  --mc-success: var(--fluent-success);
+  --mc-success-surface: var(--fluent-success-surface);
+  --mc-success-border: var(--fluent-success-border);
+  --mc-specular-tint: rgba(232, 236, 255, 0.05);
+  --mc-surface-frosted: var(--fluent-acrylic-bar);
+}
+
 /* Mica Spatial Canvas Backdrop */
 .fluent-mica-canvas {
   background-color: var(--fluent-canvas);
@@ -217,15 +394,17 @@
   box-shadow: var(--fluent-glass-shadow);
 }
 
-:root[data-theme="dark"] .fluent-card-solid {
+:root[data-theme="dark"] .fluent-card-solid,
+:root[data-theme="dusk"] .fluent-card-solid {
   background-color: var(--fluent-layer-1-solid);
   border: 1px solid var(--fluent-border);
   border-radius: var(--radius-card);
   box-shadow: var(--fluent-glass-shadow);
 }
 
-:root[data-theme="light"] .fluent-card-solid {
-  background-color: #ffffff;
+:root[data-theme="light"] .fluent-card-solid,
+:root[data-theme="dawn"] .fluent-card-solid {
+  background-color: var(--fluent-layer-1-solid);
   border: 1px solid var(--fluent-border);
   border-radius: var(--radius-card);
   box-shadow: var(--fluent-glass-shadow);

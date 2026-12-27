@@ -9,6 +9,7 @@ import {registerMmPass3Routes} from './server-mm-pass3';
 import {registerMmPass4Routes} from './server-mm-pass4';
 import {registerMmPass5Routes} from './server-mm-pass5';
 import {registerMmPass6Routes} from './server-mm-pass6';
+import {registerMmPass13Routes} from './server-mm-pass13';
 import {registerPass2Routes} from './server-pass2';
 import {registerPass3Routes} from './server-pass3';
 
@@ -725,6 +726,7 @@ async function startServer(): Promise<void> {
   const pass4Store = registerMmPass4Routes(app);
   registerMmPass5Routes(app, pass4Store);
   registerMmPass6Routes(app, pass4Store);
+  registerMmPass13Routes(app);
   registerPass3Routes(app, pass2Store, getMountStatuses);
 
   const isProd = process.env.NODE_ENV === 'production';

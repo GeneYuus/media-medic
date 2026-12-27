@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import BackgroundTasks, Body, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .arr_client import (
@@ -19,7 +19,12 @@ from .arr_client import (
     sync_arr_libraries,
     verify_webhook_secret,
 )
-from .config import get_settings, resolve_static_dir
+from .config import (
+    get_settings,
+    redact_notification_config_for_api,
+    redact_settings_for_api,
+    resolve_static_dir,
+)
 from .db import db_session, get_db_path, init_db
 from .intake import router as intake_router
 from .models import (
@@ -39,6 +44,7 @@ from .models import (
     DiscModeLiteral,
     DiscNormalizationPreviewResponse,
     DismissFindingRequest,
+    DownloadCompleteWebhookRequest,
     ExecuteBatchRequest,
     ExecutionBatchListResponse,
     ExecutionBatchRecord,
@@ -49,6 +55,7 @@ from .models import (
     HealthResponse,
     IssueType,
     JellyfinSyncResponse,
+    MaintenanceClearRequest,
     MusicApplyRequest,
     MusicAuditFindingRecord,
     MusicAuditFindingsResponse,
@@ -58,6 +65,12 @@ from .models import (
     MusicRollbackExecuteResponse,
     MusicRollbackListResponse,
     MusicScanResponse,
+    NotificationConfigPatch,
+    NotificationTestRequest,
+    PathMapTestRequest,
+    ProwlarrWatchdogConfigPatch,
+    ProwlarrWatchdogReenableRequest,
+    ProwlarrWatchdogRunRequest,
     ProposalKindFilter,
     ProposalListResponse,
     ProposalPatchRequest,
@@ -67,6 +80,8 @@ from .models import (
     ScanRunStatus,
     ArrEventsResponse,
     ArrSyncResponse,
+    StackProvisionHistoryResponse,
+    StackProvisionRequest,
     SyncStatusResponse,
     SystemInfoResponse,
     TrackRecord,
@@ -164,28 +179,72 @@ _db_journal_mode: str = "wal"
 async def lifespan(_app: FastAPI):
     global _db_journal_mode
     _db_journal_mode = init_db()
+    _load_persisted_runtime_settings(get_db_path())
     recover_orphaned_batches(db_path=get_db_path())
+    notif_hub = get_notification_hub()
+    notif_hub.set_sse_publisher(get_event_hub().publish)
+    await notif_hub.start(db_path=get_db_path(), attach_listeners=True)
     worker = get_video_worker()
     await worker.start(db_path=get_db_path())
+    watchdog = get_prowlarr_watchdog_scheduler()
+    await watchdog.start(db_path=get_db_path())
+    bridge = get_download_bridge()
+    await bridge.start(db_path=get_db_path())
     try:
-        _load_persisted_runtime_settings(get_db_path())
         _start_outbound_notifier(get_db_path)
         yield
     finally:
+        await bridge.stop()
+        await watchdog.stop()
         await worker.stop()
+        await notif_hub.stop()
 
 
 app = FastAPI(
     title="MM — Media Medic",
-    version="1.0.0-pass7",
+    version="1.0.0-pass13",
     lifespan=lifespan,
 )
 app.include_router(intake_router)
+from .maintenance import (
+    archive_and_clear_list,
+    list_archive_logs,
+    read_archive_log,
+)
+from .download_bridge import (
+    generate_portable_hook_script,
+    get_download_bridge,
+)
+from .notifications import (
+    get_notification_hub,
+    list_notification_deliveries,
+)
+from .pipeline_tracer import (
+    get_pipeline_trace_detail,
+    list_pipeline_traces,
+)
+from .prowlarr_watchdog import (
+    get_prowlarr_watchdog_history,
+    get_prowlarr_watchdog_scheduler,
+    get_prowlarr_watchdog_status,
+    get_watchdog_config_dict,
+    reenable_prowlarr_indexer,
+)
+from .stack_provisioner import (
+    audit_stack_health,
+    list_stack_provision_history,
+    provision_stack,
+    test_arr_path_mapping,
+)
 from .webhook_tracker import (
     router as webhook_tracker_router,
+    apply_runtime_settings_patch as _apply_runtime_settings_patch,
+    get_event_hub,
     load_persisted_runtime_settings as _load_persisted_runtime_settings,
     save_persisted_runtime_settings as _save_persisted_runtime_settings,
     start_outbound_notifier as _start_outbound_notifier,
+    webhook_live_event_generator,
+    _parse_last_event_id,
 )
 app.include_router(webhook_tracker_router)
 
@@ -1188,43 +1247,18 @@ def api_video_override_origin(
 
 @app.get("/api/settings/runtime")
 def api_get_runtime_settings() -> dict:
-    cfg = get_settings()
-    return {
-        "arr_auto_remux_on_import": cfg.arr_auto_remux_on_import,
-        "keep_lossless_audio_default": cfg.keep_lossless_audio_default,
-        "foreign_default_audio": cfg.foreign_default_audio,
-        "always_use_staging": cfg.always_use_staging,
-        "external_enrichment_default": cfg.external_enrichment_default,
-        "relocate_files_default": cfg.relocate_files_default,
-        "min_free_space_multiplier": cfg.min_free_space_multiplier,
-        "staging_space_multiplier": cfg.staging_space_multiplier,
-        "video_max_concurrency": cfg.video_max_concurrency,
-        "video_transcode_hw_accel": cfg.video_transcode_hw_accel,
-        "telegram_configured": bool(os.getenv("TELEGRAM_BOT_TOKEN", "").strip() and os.getenv("TELEGRAM_CHAT_ID", "").strip()),
-        "status_webhook_url": os.getenv("MM_STATUS_WEBHOOK_URL", "").strip(),
-    }
+    return redact_settings_for_api(get_settings())
 
 
 @app.patch("/api/settings/runtime")
 def api_patch_runtime_settings(payload: dict = Body(...)) -> dict:
-    bool_env_map = {
-        "arr_auto_remux_on_import": "ARR_AUTO_REMUX_ON_IMPORT",
-        "keep_lossless_audio_default": "KEEP_LOSSLESS_AUDIO_DEFAULT",
-        "always_use_staging": "ALWAYS_USE_STAGING",
-        "external_enrichment_default": "EXTERNAL_ENRICHMENT_DEFAULT",
-        "relocate_files_default": "RELOCATE_FILES_DEFAULT",
-    }
-    for key, env_key in bool_env_map.items():
-        if key in payload and isinstance(payload[key], bool):
-            os.environ[env_key] = "true" if payload[key] else "false"
-    if payload.get("foreign_default_audio") in {"original", "english"}:
-        os.environ["FOREIGN_DEFAULT_AUDIO"] = str(payload["foreign_default_audio"])
-    if payload.get("video_transcode_hw_accel") in {"cpu", "nvenc", "qsv"}:
-        os.environ["VIDEO_TRANSCODE_HW_ACCEL"] = str(payload["video_transcode_hw_accel"])
-    if "status_webhook_url" in payload and isinstance(payload["status_webhook_url"], str):
-        os.environ["MM_STATUS_WEBHOOK_URL"] = payload["status_webhook_url"].strip()
-    _save_persisted_runtime_settings(get_db_path(), payload)
-    return api_get_runtime_settings()
+    try:
+        _apply_runtime_settings_patch(get_db_path(), payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    get_prowlarr_watchdog_scheduler().notify_config_changed()
+    get_download_bridge().notify_config_changed()
+    return redact_settings_for_api(get_settings())
 
 
 # ---------------------------------------------------------------------------
@@ -1350,6 +1384,354 @@ def api_delete_video_job_backup(job_id: int) -> VideoJobBackupDeleteResponse:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# MM Pass 9 Routes — Stack Audit, Gatekeeper Provisioner & Path-Map Tester
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/stack/audit")
+@app.get("/api/stack/status")
+def api_stack_audit() -> dict:
+    return audit_stack_health(settings=get_settings(), db_path=get_db_path())
+
+
+@app.post("/api/stack/provision")
+def api_stack_provision(req: StackProvisionRequest = Body(default_factory=StackProvisionRequest)) -> dict:
+    return provision_stack(
+        settings=get_settings(),
+        db_path=get_db_path(),
+        dry_run=req.dry_run,
+        enforce_gatekeeper=req.enforce_gatekeeper,
+        enforce_webhooks=req.enforce_webhooks,
+        normalize_sonarr_seasons=req.normalize_sonarr_seasons,
+        actor=req.actor,
+    )
+
+
+@app.post("/api/stack/path-maps/test")
+def api_stack_test_path_map(req: PathMapTestRequest) -> dict:
+    try:
+        return test_arr_path_mapping(
+            req.path,
+            library_type=req.library_type,
+            settings=get_settings(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/stack/history", response_model=StackProvisionHistoryResponse)
+def api_stack_history(limit: int = Query(50, ge=1, le=200)) -> StackProvisionHistoryResponse:
+    return StackProvisionHistoryResponse(
+        **list_stack_provision_history(db_path=get_db_path(), limit=limit)
+    )
+
+
+# ---------------------------------------------------------------------------
+# MM Pass 10 Routes — Native Cross-Platform Prowlarr Indexer Watchdog
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/watchdog/prowlarr/status")
+async def api_prowlarr_watchdog_status() -> dict:
+    return await get_prowlarr_watchdog_status(
+        db_path=get_db_path(),
+        settings=get_settings(),
+        scheduler=get_prowlarr_watchdog_scheduler(),
+    )
+
+
+@app.post("/api/watchdog/prowlarr/run")
+async def api_prowlarr_watchdog_run(
+    req: ProwlarrWatchdogRunRequest = Body(default_factory=ProwlarrWatchdogRunRequest),
+) -> dict:
+    return await get_prowlarr_watchdog_scheduler().trigger_sweep(
+        trigger_source="manual",
+        dry_run=req.dry_run,
+        auto_reenable_probe=req.auto_reenable_probe,
+        db_path=get_db_path(),
+        settings=get_settings(),
+    )
+
+
+@app.get("/api/watchdog/prowlarr/history")
+def api_prowlarr_watchdog_history(
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    events_limit: int = Query(100, ge=1, le=500),
+    outcome: Optional[str] = Query(default=None),
+) -> dict:
+    return get_prowlarr_watchdog_history(
+        db_path=get_db_path(),
+        limit=limit,
+        offset=offset,
+        events_limit=events_limit,
+        outcome=outcome,
+    )
+
+
+@app.post("/api/watchdog/prowlarr/indexers/{indexer_id}/reenable")
+async def api_prowlarr_watchdog_reenable(
+    indexer_id: int,
+    req: ProwlarrWatchdogReenableRequest = Body(default_factory=ProwlarrWatchdogReenableRequest),
+) -> dict:
+    result = await reenable_prowlarr_indexer(
+        indexer_id,
+        test_first=req.test_first,
+        db_path=get_db_path(),
+        settings=get_settings(),
+    )
+    if result.get("status") == "not_found":
+        raise HTTPException(status_code=404, detail=result.get("reason") or "Indexer not found")
+    return result
+
+
+@app.patch("/api/watchdog/prowlarr/config")
+def api_prowlarr_watchdog_patch_config(req: ProwlarrWatchdogConfigPatch) -> dict:
+    patch_payload: dict = {}
+    if req.enabled is not None:
+        patch_payload["prowlarr_watchdog_enabled"] = req.enabled
+    if req.interval_minutes is not None:
+        patch_payload["prowlarr_watchdog_interval_minutes"] = req.interval_minutes
+    if req.timeout_seconds is not None:
+        patch_payload["prowlarr_watchdog_timeout_seconds"] = req.timeout_seconds
+    if req.protect_usenet is not None:
+        patch_payload["prowlarr_watchdog_protect_usenet"] = req.protect_usenet
+    if req.protected_names is not None:
+        patch_payload["prowlarr_watchdog_protected_names"] = req.protected_names
+    if req.auto_reenable_probe is not None:
+        patch_payload["prowlarr_watchdog_auto_reenable_probe"] = req.auto_reenable_probe
+
+    try:
+        _apply_runtime_settings_patch(get_db_path(), patch_payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    scheduler = get_prowlarr_watchdog_scheduler()
+    scheduler.notify_config_changed()
+    return {
+        "ok": True,
+        "config": get_watchdog_config_dict(get_settings()),
+        "scheduler": scheduler.get_state(),
+    }
+
+
+# ---------------------------------------------------------------------------
+# MM Pass 11 Routes — Download Client Bridge & Unified Pipeline Tracer
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/pipeline/traces")
+def api_pipeline_traces(
+    status: Optional[str] = Query(default=None),
+    media_type: Optional[str] = Query(default=None),
+    active_only: bool = Query(default=False),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+) -> dict:
+    return list_pipeline_traces(
+        db_path=get_db_path(),
+        status=status,
+        media_type=media_type,
+        active_only=active_only,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@app.get("/api/pipeline/traces/{trace_id}")
+def api_pipeline_trace_detail(trace_id: int) -> dict:
+    detail = get_pipeline_trace_detail(trace_id, db_path=get_db_path())
+    if detail is None:
+        raise HTTPException(status_code=404, detail=f"Pipeline trace id={trace_id} not found")
+    return detail
+
+
+@app.get("/api/pipeline/downloads")
+async def api_pipeline_downloads() -> dict:
+    return await get_download_bridge().get_live_downloads_snapshot(
+        db_path=get_db_path(),
+        settings=get_settings(),
+    )
+
+
+@app.post("/api/pipeline/download-complete")
+async def api_pipeline_download_complete(
+    request: Request,
+    req: DownloadCompleteWebhookRequest = Body(default_factory=DownloadCompleteWebhookRequest),
+) -> dict:
+    cfg = get_settings()
+    try:
+        verify_webhook_secret(request.headers, settings=cfg)
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+    return await get_download_bridge().handle_download_complete_webhook(
+        client_type=req.client,
+        external_id=req.external_id,
+        title=req.title,
+        category=req.category,
+        status=req.status,
+        target_arr=req.target_arr,
+        settle_delay_seconds=req.settle_delay_seconds,
+        db_path=get_db_path(),
+        settings=cfg,
+    )
+
+
+@app.get("/api/pipeline/hook-scripts/{client}")
+def api_pipeline_hook_script(
+    client: str,
+    raw: bool = Query(default=False),
+):
+    try:
+        bundle = generate_portable_hook_script(client, settings=get_settings())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if raw:
+        return PlainTextResponse(
+            content=bundle["script"],
+            media_type="text/plain; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{bundle["filename"]}"'
+            },
+        )
+    return bundle
+
+
+# ---------------------------------------------------------------------------
+# MM Pass 12 Routes — Multi-Channel Notifications & Unified Resumable SSE Hub
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/pipeline/live")
+async def api_pipeline_live(
+    request: Request,
+    poll_interval: float = Query(1.0, ge=0.25, le=10.0),
+    once: bool = Query(False),
+    last_event_id: Optional[int] = Query(default=None, ge=0),
+) -> StreamingResponse:
+    resolved_last_id = _parse_last_event_id(
+        request.headers.get("last-event-id") if request is not None else None,
+        last_event_id,
+    )
+    return StreamingResponse(
+        webhook_live_event_generator(
+            db_path=get_db_path(),
+            poll_interval=poll_interval,
+            once=once,
+            last_event_id=resolved_last_id,
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.get("/api/notifications/config")
+def api_notifications_get_config() -> dict:
+    return redact_notification_config_for_api(get_settings())
+
+
+@app.patch("/api/notifications/config")
+def api_notifications_patch_config(req: NotificationConfigPatch) -> dict:
+    patch_payload = req.model_dump(exclude_none=True)
+    try:
+        _apply_runtime_settings_patch(get_db_path(), patch_payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return redact_notification_config_for_api(get_settings())
+
+
+@app.post("/api/notifications/test")
+async def api_notifications_test(
+    req: NotificationTestRequest = Body(default_factory=NotificationTestRequest),
+) -> dict:
+    try:
+        return await get_notification_hub().send_test_notification(
+            channel=req.channel,
+            animate=req.animate,
+            db_path=get_db_path(),
+            settings=get_settings(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/notifications/deliveries")
+def api_notifications_deliveries(
+    channel: Optional[str] = Query(default=None),
+    status: Optional[str] = Query(default=None),
+    trace_id: Optional[str] = Query(default=None),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+) -> dict:
+    return list_notification_deliveries(
+        db_path=get_db_path(),
+        channel=channel,
+        status=status,
+        trace_id=trace_id,
+        limit=limit,
+        offset=offset,
+    )
+
+
+# ---------------------------------------------------------------------------
+# MM Pass 13 Routes — Safe Archive-Before-Clear Queue & History Maintenance
+# ---------------------------------------------------------------------------
+
+
+@app.post("/api/maintenance/clear")
+def api_maintenance_clear(req: MaintenanceClearRequest) -> dict:
+    try:
+        return archive_and_clear_list(
+            req.scope,
+            include_queued=req.include_queued,
+            actor=req.actor,
+            note=req.note,
+            db_path=get_db_path(),
+            settings=get_settings(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Archive log write failed: {exc}") from exc
+
+
+@app.get("/api/maintenance/archives")
+def api_maintenance_archives(
+    scope: Optional[str] = Query(default=None),
+    limit: int = Query(50, ge=1, le=200),
+) -> dict:
+    return list_archive_logs(scope=scope, limit=limit, db_path=get_db_path())
+
+
+@app.get("/api/maintenance/archives/{filename}")
+def api_maintenance_archive_detail(
+    filename: str,
+    download: bool = Query(default=False),
+):
+    try:
+        entry = read_archive_log(filename, db_path=get_db_path())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if download:
+        return PlainTextResponse(
+            content=json.dumps(entry["content"], indent=2, ensure_ascii=False) + "\n",
+            media_type="application/json; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{entry["filename"]}"'
+            },
+        )
+    return entry
 
 
 # Mount built React/Vite SPA static bundle in production container
