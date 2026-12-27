@@ -100,14 +100,16 @@ def scan_music_sovereignty(
 
     role_counts: dict[str, int] = defaultdict(int)
     with db_write_session(db_path) as conn:
-        # Snapshot dismissed findings so ON DELETE CASCADE on music_folders never loses user dismissals
-        dismissed_rows = conn.execute(
+        # Snapshot dismissed & resolved findings so ON DELETE CASCADE on music_folders
+        # never loses user dismissals or applied-finding suppression hashes across re-scans
+        preserved_findings = conn.execute(
             """
             SELECT fingerprint, finding_type, detector_code, severity, summary,
                    details_json, proposed_diff_json, status, created_at,
-                   resolved_at, dismissed_reason, dismissed_at
+                   resolved_at, dismissed_reason, dismissed_at,
+                   state_hash, suppressed_state_hash
             FROM music_audit_findings
-            WHERE status = 'dismissed' AND fingerprint IS NOT NULL
+            WHERE status IN ('dismissed', 'resolved') AND fingerprint IS NOT NULL
             """
         ).fetchall()
 
@@ -196,17 +198,21 @@ def scan_music_sovereignty(
                 track_rows,
             )
 
-        if dismissed_rows:
-            conn.executemany(
-                """
-                INSERT OR IGNORE INTO music_audit_findings (
-                    folder_id, track_id, fingerprint, finding_type, detector_code,
-                    severity, summary, details_json, proposed_diff_json, status,
-                    created_at, resolved_at, dismissed_reason, dismissed_at
-                ) VALUES (NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                [
+        if preserved_findings:
+            restored_rows: list[tuple[Any, ...]] = []
+            for r in preserved_findings:
+                relinked_fid: Optional[int] = None
+                try:
+                    d_obj = json.loads(r["details_json"] or "{}")
+                    if isinstance(d_obj, dict):
+                        f_rel = d_obj.get("folder_rel_path")
+                        if f_rel and str(f_rel) in folder_id_by_rel:
+                            relinked_fid = folder_id_by_rel[str(f_rel)]
+                except (ValueError, TypeError):
+                    relinked_fid = None
+                restored_rows.append(
                     (
+                        relinked_fid,
                         r["fingerprint"],
                         r["finding_type"],
                         r["detector_code"],
@@ -219,9 +225,20 @@ def scan_music_sovereignty(
                         r["resolved_at"],
                         r["dismissed_reason"],
                         r["dismissed_at"],
+                        r["state_hash"],
+                        r["suppressed_state_hash"],
                     )
-                    for r in dismissed_rows
-                ],
+                )
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO music_audit_findings (
+                    folder_id, track_id, fingerprint, finding_type, detector_code,
+                    severity, summary, details_json, proposed_diff_json, status,
+                    created_at, resolved_at, dismissed_reason, dismissed_at,
+                    state_hash, suppressed_state_hash
+                ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                restored_rows,
             )
 
     return {

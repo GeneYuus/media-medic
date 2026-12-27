@@ -213,7 +213,7 @@ def extract_tags_readonly(file_path: Path, library_root: str) -> dict[str, Any]:
             if header_error is None:
                 header_error = str(exc) or exc.__class__.__name__
 
-        if audio is None and header_error is None:
+        if audio is None and header_error is None and ext in SUPPORTED_EXTENSIONS:
             header_error = "Unable to open audio header via mutagen (can't sync to MPEG frame or corrupt container)"
         elif audio is not None and header_error is None and ext == ".mp3" and audio.__class__.__name__ == "MP4":
             header_error = "M4A-as-MP3: MP4/M4A stream disguised with .mp3 extension"
@@ -222,6 +222,21 @@ def extract_tags_readonly(file_path: Path, library_root: str) -> dict[str, Any]:
         has_sync = len(magic) >= 2 and magic[0] == 0xFF and (magic[1] & 0xE0) == 0xE0
         if not (has_id3 or has_sync):
             header_error = "Unable to open audio header (can't sync to MPEG frame or corrupt container)"
+
+    if audio is None and header_error is None and mutagen is None and ext in {".mp3", ".flac"}:
+        try:
+            from .music_writer import read_audio_tags_snapshot
+
+            snap = read_audio_tags_snapshot(file_path)
+            artist = _clean_text(snap.get("artist"))
+            album_artist = _clean_text(snap.get("album_artist"))
+            album = _clean_text(snap.get("album"))
+            title = _clean_text(snap.get("title"))
+            track_no = _parse_int_prefix(snap.get("track_no"))
+            disc_no = _parse_int_prefix(snap.get("disc_no"))
+            year = _parse_year(snap.get("year"))
+        except Exception:
+            pass
 
     if audio is not None:
         info = getattr(audio, "info", None)

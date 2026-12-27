@@ -22,7 +22,12 @@ from .models import (
     ProposalRecord,
     ProposalStatusFilter,
 )
-from .music_writer import unwrap_tag_value
+from .music_auditor import compute_tracks_state_hash
+from .music_writer import (
+    is_writable_audio_format,
+    make_unsupported_format_skip,
+    unwrap_tag_value,
+)
 from .musicbrainz import MusicBrainzClient, lookup_acoustid_readonly
 from .normalizer import (
     build_target_path,
@@ -563,15 +568,19 @@ def generate_proposals(
     # Clear prior pending proposals (or all if preserve_reviewed=False)
     if preserve_reviewed:
         conn.execute("DELETE FROM proposals WHERE status = 'pending'")
-        reviewed_keys = {
-            str(r["entity_key"])
+        reviewed_map = {
+            str(r["entity_key"]): dict(r)
             for r in conn.execute(
-                "SELECT entity_key FROM proposals WHERE status IN ('approved', 'edited', 'skipped', 'applied')"
+                """
+                SELECT id, entity_key, status, state_hash
+                FROM proposals
+                WHERE status IN ('approved', 'edited', 'skipped', 'applied')
+                """
             ).fetchall()
         }
     else:
         conn.execute("DELETE FROM proposals")
-        reviewed_keys = set()
+        reviewed_map = {}
 
     artist_clusters, resolution_map = cluster_artists(
         tracks,
@@ -588,6 +597,19 @@ def generate_proposals(
     mb_enriched_count = 0
     acoustid_enriched_count = 0
 
+    def _should_suppress_reviewed(entity_key: str, current_state_hash: str) -> bool:
+        rev = reviewed_map.get(entity_key)
+        if rev is None:
+            return False
+        rev_status = str(rev.get("status") or "").lower()
+        prev_hash = rev.get("state_hash")
+        if rev_status in ("skipped", "applied") and prev_hash and current_state_hash != prev_hash:
+            # Underlying tags/files changed since proposal was applied or skipped: resurface
+            conn.execute("DELETE FROM proposals WHERE id = ?", (int(rev["id"]),))
+            reviewed_map.pop(entity_key, None)
+            return False
+        return True
+
     def _insert_proposal(
         *,
         kind: str,
@@ -601,14 +623,15 @@ def generate_proposals(
         batch_eligible: bool,
         metadata: dict[str, Any],
         items: list[dict[str, Any]],
+        state_hash: Optional[str] = None,
     ) -> None:
         cur = conn.execute(
             """
             INSERT INTO proposals (
                 scan_run_id, kind, entity_key, status, summary, confidence_score,
                 provenance_chips_json, target_album_artist, target_album, target_year,
-                batch_eligible, metadata_json, created_at, updated_at
-            ) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                batch_eligible, metadata_json, state_hash, created_at, updated_at
+            ) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 scan_run_id,
@@ -622,6 +645,7 @@ def generate_proposals(
                 target_year,
                 1 if batch_eligible else 0,
                 json.dumps(metadata),
+                state_hash,
                 now,
                 now,
             ),
@@ -669,17 +693,27 @@ def generate_proposals(
         if cluster.canonical_name == "Various Artists":
             continue
         entity_key = f"artist::{cluster.cluster_key}"
-        if entity_key in reviewed_keys:
+        cluster_track_objs = [
+            tracks_by_id[tid] for tid in cluster.track_ids if tid in tracks_by_id
+        ]
+        cluster_state_hash = compute_tracks_state_hash(cluster_track_objs)
+        if _should_suppress_reviewed(entity_key, cluster_state_hash):
             continue
 
         # Build track items where Album Artist differs from canonical_name
         proposal_items: list[dict[str, Any]] = []
+        unsupported_skips: list[dict[str, Any]] = []
         observed_non_canonical: set[str] = set()
         effective_change_kinds: set[str] = set(cluster.change_kinds)
 
         for tid in cluster.track_ids:
             t = tracks_by_id.get(tid)
             if not t:
+                continue
+            if not is_writable_audio_format(str(t["path"])):
+                unsupported_skips.append(
+                    make_unsupported_format_skip(str(t["path"]), track_id=tid)
+                )
                 continue
             cur_aa = t.get("album_artist")
             cur_artist = t.get("artist")
@@ -785,15 +819,22 @@ def generate_proposals(
                 "source_variants": sorted(observed_non_canonical),
                 "change_kinds": sorted(effective_change_kinds),
                 "folder_count": len({Path(i["current_path"]).parent.as_posix() for i in proposal_items}),
+                **(
+                    {"unsupported_format_skips": unsupported_skips}
+                    if unsupported_skips
+                    else {}
+                ),
             },
             items=proposal_items,
+            state_hash=cluster_state_hash,
         )
         artist_proposals_count += 1
 
     # 2. Album Consolidation & Verification Proposals
     for a_cluster in album_clusters:
         entity_key = f"album::{a_cluster.cluster_key}"
-        if entity_key in reviewed_keys:
+        album_state_hash = compute_tracks_state_hash(a_cluster.tracks)
+        if _should_suppress_reviewed(entity_key, album_state_hash):
             continue
 
         # Only propose album consolidation when there is an actual album-level issue or tag/path drift
@@ -849,10 +890,16 @@ def generate_proposals(
         # Build per-track diff items enforcing uniform Album Artist, Album, Year, Disc & Track numbers
         root_prefix = root_paths.get(a_cluster.library_root, f"/music/{a_cluster.library_root}")
         items: list[dict[str, Any]] = []
+        album_unsupported_skips: list[dict[str, Any]] = []
         disc_track_counters: dict[int, int] = defaultdict(int)
         has_any_tag_change = False
 
         for t in a_cluster.tracks:
+            if not is_writable_audio_format(str(t["path"])):
+                album_unsupported_skips.append(
+                    make_unsupported_format_skip(str(t["path"]), track_id=int(t["id"]))
+                )
+                continue
             inferred_disc = t.get("disc_no") or detect_disc_from_folder(str(t["folder_path"])) or 1
             disc_track_counters[int(inferred_disc)] += 1
             inferred_track = t.get("track_no") or disc_track_counters[int(inferred_disc)]
@@ -894,7 +941,7 @@ def generate_proposals(
                 has_any_tag_change = True
             items.append(item_dict)
 
-        if not has_any_tag_change:
+        if not items or not has_any_tag_change:
             continue
 
         year_suffix = f" ({target_year})" if target_year else ""
@@ -936,8 +983,14 @@ def generate_proposals(
                 "musicbrainz_release_id": mb_release_id,
                 "acoustid_enriched": acoustid_hit,
                 "change_kinds": sorted(a_cluster.change_kinds),
+                **(
+                    {"unsupported_format_skips": album_unsupported_skips}
+                    if album_unsupported_skips
+                    else {}
+                ),
             },
             items=items,
+            state_hash=album_state_hash,
         )
         album_proposals_count += 1
 

@@ -10,6 +10,11 @@ from typing import Any, Literal, Optional, Sequence
 from .cohesion import resolve_cluster_album_artist
 from .db import db_session, init_db
 from .folder_classifier import FolderRole, extract_disc_number, is_appledouble_or_junk
+from .music_writer import (
+    UNSUPPORTED_FORMAT_CODE,
+    get_unsupported_format_reason,
+    is_writable_audio_format,
+)
 
 DiscResolutionMode = Literal["TAG_ONLY", "MATERIALIZE_DISCS"]
 
@@ -520,18 +525,21 @@ def plan_cluster_disc_normalization(
                         legacy_dirs_with_moves.add(p_rel)
 
         changed_fields: list[str] = []
-        if effective_disc != track.get("disc_no"):
-            changed_fields.append("disc_no")
-        if disc_total >= 2:
-            changed_fields.append("disc_total")
-        if resolved_track != track.get("track_no"):
-            changed_fields.append("track_no")
-        if unified_year is not None and unified_year != track.get("year"):
-            changed_fields.append("year")
-        if unified_album and unified_album != (track.get("album") or "").strip():
-            changed_fields.append("album")
-        if unified_album_artist and unified_album_artist != (track.get("album_artist") or "").strip():
-            changed_fields.append("album_artist")
+        if is_writable_audio_format(cur_path):
+            if effective_disc != track.get("disc_no"):
+                changed_fields.append("disc_no")
+            if disc_total >= 2:
+                changed_fields.append("disc_total")
+            if resolved_track != track.get("track_no"):
+                changed_fields.append("track_no")
+            if unified_year is not None and unified_year != track.get("year"):
+                changed_fields.append("year")
+            if unified_album and unified_album != (track.get("album") or "").strip():
+                changed_fields.append("album")
+            if unified_album_artist and unified_album_artist != (track.get("album_artist") or "").strip():
+                changed_fields.append("album_artist")
+        elif op_warning is None:
+            op_warning = f"{UNSUPPORTED_FORMAT_CODE}: {get_unsupported_format_reason(cur_path)}"
         if move_required:
             changed_fields.append("path")
 

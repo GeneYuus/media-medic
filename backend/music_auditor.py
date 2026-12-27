@@ -21,6 +21,11 @@ from .db import chunk_ids, db_session, db_write_session, init_db
 from .disc_normalizer import FLAT_DISC_TRACK_RE, resolve_unified_year
 from .folder_classifier import FolderRole, is_box_set_marker
 from .folder_parser import parse_folder_metadata
+from .music_writer import (
+    UNSUPPORTED_FORMAT_CODE,
+    is_writable_audio_format,
+    make_unsupported_format_skip,
+)
 
 DetectorCode = Literal[
     "SINGLE_ARTIST_AA_MISMATCH",
@@ -258,6 +263,170 @@ def compute_finding_fingerprint(detector_code: DetectorCode, scope_key: str) -> 
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
 
 
+def compute_tracks_state_hash(
+    tracks: Sequence[dict[str, Any]],
+    *,
+    extra_context: Optional[dict[str, Any]] = None,
+) -> str:
+    """
+    Deterministic SHA-256 hash over a finding's underlying tracks capturing embedded tags,
+    file paths, file size, and mtime so applied/dismissed findings stay suppressed across
+    re-scans unless underlying tags or files actually change.
+    """
+    normalized_tracks: list[dict[str, Any]] = []
+    for t in tracks:
+        path_str = str(t.get("path") or "")
+        rel_str = str(t.get("rel_path") or (Path(path_str).name if path_str else ""))
+        fmt = str(t.get("format") or Path(path_str).suffix.lower().lstrip(".")).lower()
+        raw_mtime = t.get("mtime")
+        try:
+            mtime_val = round(float(raw_mtime), 6) if raw_mtime is not None else 0.0
+        except (TypeError, ValueError):
+            mtime_val = 0.0
+        raw_size = t.get("file_size")
+        try:
+            size_val = int(raw_size) if raw_size is not None else 0
+        except (TypeError, ValueError):
+            size_val = 0
+        normalized_tracks.append(
+            {
+                "path": path_str,
+                "rel_path": rel_str,
+                "format": fmt,
+                "artist": t.get("artist"),
+                "album_artist": t.get("album_artist"),
+                "album": t.get("album"),
+                "title": t.get("title"),
+                "track_no": t.get("track_no"),
+                "disc_no": t.get("disc_no"),
+                "year": t.get("year"),
+                "header_error": t.get("header_error"),
+                "file_size": size_val,
+                "mtime": mtime_val,
+            }
+        )
+    normalized_tracks.sort(key=lambda r: (r["rel_path"], r["path"]))
+    payload = json.dumps(
+        {"tracks": normalized_tracks, "extra": extra_context or {}},
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+
+
+def _load_scope_tracks_map(
+    conn: sqlite3.Connection,
+) -> tuple[dict[str, list[dict[str, Any]]], dict[int, dict[str, Any]]]:
+    folder_rows = [
+        dict(r)
+        for r in conn.execute("SELECT * FROM music_folders ORDER BY rel_path ASC").fetchall()
+    ]
+    track_rows = [
+        dict(r)
+        for r in conn.execute("SELECT * FROM music_tracks ORDER BY rel_path ASC").fetchall()
+    ]
+    folders_by_id: dict[int, dict[str, Any]] = {int(f["id"]): f for f in folder_rows}
+    folders_by_rel: dict[str, dict[str, Any]] = {str(f["rel_path"]): f for f in folder_rows}
+    tracks_by_scope: dict[str, list[dict[str, Any]]] = defaultdict(list)
+
+    for track in track_rows:
+        fname = str(track.get("filename") or Path(str(track.get("path") or "")).name)
+        if fname.startswith("._"):
+            continue
+        fid = int(track["folder_id"])
+        folder = folders_by_id.get(fid)
+        c_root = track.get("cluster_root_rel_path")
+        if c_root and str(c_root) in folders_by_rel:
+            scope_rel = str(c_root)
+        elif folder is not None:
+            scope_rel = str(folder["rel_path"])
+        else:
+            continue
+        tracks_by_scope[scope_rel].append(track)
+
+    return tracks_by_scope, folders_by_id
+
+
+def compute_finding_state_hash_for_row(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row | dict[str, Any],
+) -> Optional[str]:
+    """Recompute the current state hash for a persisted music_audit_findings row."""
+    keys = set(row.keys())
+    details: dict[str, Any] = {}
+    if "details_json" in keys and row["details_json"]:
+        try:
+            parsed = json.loads(row["details_json"])
+            if isinstance(parsed, dict):
+                details = parsed
+        except (ValueError, TypeError):
+            details = {}
+
+    if details.get("kind") == "appledouble" and row["track_id"] is None:
+        return compute_tracks_state_hash(
+            [],
+            extra_context={
+                "kind": "appledouble",
+                "rel_path": details.get("rel_path"),
+                "abs_path": details.get("abs_path"),
+            },
+        )
+
+    if row["track_id"] is not None:
+        tr = conn.execute(
+            "SELECT * FROM music_tracks WHERE id = ?",
+            (int(row["track_id"]),),
+        ).fetchone()
+        if tr is not None:
+            return compute_tracks_state_hash([dict(tr)])
+
+    tracks_by_scope, folders_by_id = _load_scope_tracks_map(conn)
+
+    multi_scopes = details.get("scattered_folders") or details.get("folders")
+    if isinstance(multi_scopes, list) and multi_scopes:
+        combined: list[dict[str, Any]] = []
+        for s_rel in multi_scopes:
+            combined.extend(tracks_by_scope.get(str(s_rel), []))
+        if combined:
+            return compute_tracks_state_hash(combined)
+
+    scope_rel: Optional[str] = None
+    if details.get("folder_rel_path"):
+        scope_rel = str(details["folder_rel_path"])
+    elif row["folder_id"] is not None:
+        f_obj = folders_by_id.get(int(row["folder_id"]))
+        if f_obj is not None:
+            scope_rel = str(f_obj.get("cluster_root_rel_path") or f_obj["rel_path"])
+
+    if scope_rel and scope_rel in tracks_by_scope:
+        return compute_tracks_state_hash(tracks_by_scope[scope_rel])
+
+    return row["state_hash"] if "state_hash" in keys else None
+
+
+def collect_unsupported_format_skips(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """
+    Enumerate all indexed non-writable audio files (e.g. .wav, .aiff, .alac) as
+    informational unsupported_format skips so they are surfaced cleanly without
+    being queued into actionable tag-write batches.
+    """
+    rows = conn.execute(
+        "SELECT id, path, rel_path, filename, format FROM music_tracks ORDER BY rel_path ASC"
+    ).fetchall()
+    skips: list[dict[str, Any]] = []
+    for r in rows:
+        fname = str(r["filename"] or Path(str(r["path"] or "")).name)
+        if fname.startswith("._"):
+            continue
+        path_str = str(r["path"] or "")
+        if not is_writable_audio_format(path_str):
+            entry = make_unsupported_format_skip(path_str, track_id=int(r["id"]))
+            entry["rel_path"] = str(r["rel_path"] or fname)
+            skips.append(entry)
+    return skips
+
+
 def probe_audio_header(file_path: Path) -> Optional[str]:
     """
     Targeted header probe strictly for suspect files (never called across healthy library).
@@ -311,6 +480,7 @@ class MusicAuditFinding:
     track_id: Optional[int] = None
     details: dict[str, Any] = field(default_factory=dict)
     proposed_diff: dict[str, Any] = field(default_factory=dict)
+    state_hash: Optional[str] = None
 
 
 def _modal_value(values: Sequence[Optional[str]]) -> Optional[str]:
@@ -340,11 +510,15 @@ def _pick_solo_title_from_split(
 
 def _is_suspect_track_for_probe(track: dict[str, Any]) -> bool:
     """
-    Probe only suspect tracks with missing metadata or recorded header errors
-    so full-library audits stay strictly < 1s.
+    Probe only suspect writable tracks with missing metadata or recorded header errors
+    so full-library audits stay strictly < 1s and non-writable formats (.wav/.aiff/.alac)
+    are not falsely flagged as corrupt containers.
     """
     if track.get("header_error"):
         return True
+    path_str = str(track.get("path") or track.get("filename") or "")
+    if not is_writable_audio_format(path_str):
+        return False
     bitrate = track.get("bitrate")
     has_any_tag = any(
         bool((track.get(k) or "").strip())
@@ -448,8 +622,51 @@ def detect_music_anomalies(
             continue
 
         parsed_artist, parsed_album, parsed_year, catalog_id = _build_folder_meta_fallback(folder)
+        scope_state_hash = compute_tracks_state_hash(tracks)
 
-        raw_artists = [str(t["artist"]).strip() for t in tracks if t.get("artist") and str(t["artist"]).strip()]
+        writable_tracks = [
+            t
+            for t in tracks
+            if is_writable_audio_format(str(t.get("path") or t.get("filename") or ""))
+        ]
+        unsupported_tracks = [
+            t
+            for t in tracks
+            if not is_writable_audio_format(str(t.get("path") or t.get("filename") or ""))
+        ]
+        if not writable_tracks:
+            # Folder contains only non-writable formats (.wav/.aiff/.alac); exclude from
+            # actionable tag-write findings and surface via unsupported_format skips instead.
+            continue
+
+        unsupported_skips = [
+            make_unsupported_format_skip(
+                str(t["path"]),
+                track_id=int(t["id"]) if t.get("id") is not None else None,
+            )
+            for t in unsupported_tracks
+        ]
+        writable_track_ids = [
+            int(t["id"]) for t in writable_tracks if t.get("id") is not None
+        ]
+        extra_skip_details: dict[str, Any] = (
+            {
+                "unsupported_format_skips": unsupported_skips,
+                "skipped_unsupported_count": len(unsupported_skips),
+            }
+            if unsupported_skips
+            else {}
+        )
+        extra_skip_diff: dict[str, Any] = (
+            {
+                "track_ids": writable_track_ids,
+                "unsupported_format_skips": unsupported_skips,
+            }
+            if unsupported_skips
+            else {}
+        )
+
+        raw_artists = [str(t["artist"]).strip() for t in writable_tracks if t.get("artist") and str(t["artist"]).strip()]
         artist_by_alnum: dict[str, list[str]] = defaultdict(list)
         for a in raw_artists:
             key = normalize_artist_alnum(a)
@@ -461,11 +678,11 @@ def detect_music_anomalies(
             _modal_value(names) or names[0] for names in artist_by_alnum.values()
         ]
 
-        raw_aas = [str(t["album_artist"]).strip() for t in tracks if t.get("album_artist") and str(t["album_artist"]).strip()]
+        raw_aas = [str(t["album_artist"]).strip() for t in writable_tracks if t.get("album_artist") and str(t["album_artist"]).strip()]
         distinct_aa_displays = sorted(set(raw_aas))
-        missing_aa_count = sum(1 for t in tracks if not (t.get("album_artist") or "").strip())
-        modal_album = _modal_value([t.get("album") for t in tracks])
-        track_paths = [str(t["path"]) for t in tracks]
+        missing_aa_count = sum(1 for t in writable_tracks if not (t.get("album_artist") or "").strip())
+        modal_album = _modal_value([t.get("album") for t in writable_tracks])
+        track_paths = [str(t["path"]) for t in writable_tracks]
 
         # Detector 3: CATALOG_OR_DATE_IN_AA (HIGH)
         polluted_aas: list[tuple[str, str]] = []
@@ -503,8 +720,9 @@ def detect_music_anomalies(
                         "current_album_artists": distinct_aa_displays,
                         "distinct_artists": distinct_artist_displays,
                         "polluted_reasons": [r for _, r in polluted_aas],
-                        "track_count": len(tracks),
+                        "track_count": len(writable_tracks),
                         "affected_paths": track_paths,
+                        **extra_skip_details,
                     },
                     proposed_diff={
                         "album_artist": {
@@ -521,7 +739,9 @@ def detect_music_anomalies(
                             if len(distinct_artist_alnums) == 1
                             else "various_artists"
                         ),
+                        **extra_skip_diff,
                     },
+                    state_hash=scope_state_hash,
                 )
             )
 
@@ -570,8 +790,9 @@ def detect_music_anomalies(
                             "missing_aa_count": missing_aa_count,
                             "current_album": modal_album,
                             "catalog_id": catalog_id,
-                            "track_count": len(tracks),
+                            "track_count": len(writable_tracks),
                             "affected_paths": track_paths,
+                            **extra_skip_details,
                         },
                         proposed_diff={
                             "album_artist": {
@@ -580,7 +801,9 @@ def detect_music_anomalies(
                             },
                             "strip_tags": list(STALE_MUSICBRAINZ_TAGS),
                             "attribution_policy": "solo_artist",
+                            **extra_skip_diff,
                         },
+                        state_hash=scope_state_hash,
                     )
                 )
 
@@ -594,7 +817,7 @@ def detect_music_anomalies(
             has_catalog_split_mismatch = bool(
                 catalog_id
                 and has_aa_mismatch
-                and (len(effective_slash_parts) >= 2 or len(tracks) <= 4)
+                and (len(effective_slash_parts) >= 2 or len(writable_tracks) <= 4)
                 and not polluted_aas
             )
 
@@ -602,7 +825,7 @@ def detect_music_anomalies(
                 trimmed_album = (
                     _pick_solo_title_from_split(
                         effective_slash_parts,
-                        [t.get("title") for t in tracks],
+                        [t.get("title") for t in writable_tracks],
                         parsed_album,
                     )
                     if effective_slash_parts
@@ -625,8 +848,9 @@ def detect_music_anomalies(
                             "current_album": modal_album,
                             "slash_segments": effective_slash_parts,
                             "catalog_id": catalog_id,
-                            "track_count": len(tracks),
+                            "track_count": len(writable_tracks),
                             "affected_paths": track_paths,
+                            **extra_skip_details,
                         },
                         proposed_diff={
                             "album_artist": {
@@ -639,7 +863,9 @@ def detect_music_anomalies(
                             },
                             "strip_tags": list(STALE_MUSICBRAINZ_TAGS),
                             "attribution_policy": "solo_partial_split",
+                            **extra_skip_diff,
                         },
+                        state_hash=scope_state_hash,
                     )
                 )
 
@@ -671,8 +897,9 @@ def detect_music_anomalies(
                             "folder_rel_path": scope_rel,
                             "distinct_artists": distinct_artist_displays,
                             "current_album_artists": distinct_aa_displays or ["(missing)"],
-                            "track_count": len(tracks),
+                            "track_count": len(writable_tracks),
                             "affected_paths": track_paths,
+                            **extra_skip_details,
                         },
                         proposed_diff={
                             "album_artist": {
@@ -682,7 +909,9 @@ def detect_music_anomalies(
                             "preserve_track_artists": True,
                             "strip_tags": list(STALE_MUSICBRAINZ_TAGS),
                             "attribution_policy": "multi_artist_various_artists",
+                            **extra_skip_diff,
                         },
+                        state_hash=scope_state_hash,
                     )
                 )
 
@@ -696,7 +925,7 @@ def detect_music_anomalies(
                 ratio = SequenceMatcher(None, norm_folder_alb, norm_tag_alb).ratio()
                 if not is_contained and ratio < 0.72:
                     unified_year, _, _ = resolve_unified_year(
-                        parsed_year, [t.get("year") for t in tracks]
+                        parsed_year, [t.get("year") for t in writable_tracks]
                     )
                     add_finding(
                         MusicAuditFinding(
@@ -714,8 +943,9 @@ def detect_music_anomalies(
                                 "embedded_album": modal_album,
                                 "similarity": round(ratio, 3),
                                 "parsed_year": parsed_year,
-                                "track_count": len(tracks),
+                                "track_count": len(writable_tracks),
                                 "affected_paths": track_paths,
+                                **extra_skip_details,
                             },
                             proposed_diff={
                                 "album": {
@@ -726,7 +956,7 @@ def detect_music_anomalies(
                                     {
                                         "year": {
                                             "from": sorted(
-                                                {int(t["year"]) for t in tracks if t.get("year")}
+                                                {int(t["year"]) for t in writable_tracks if t.get("year")}
                                             ),
                                             "to": unified_year,
                                         }
@@ -735,7 +965,9 @@ def detect_music_anomalies(
                                     else {}
                                 ),
                                 "strip_tags": list(STALE_MUSICBRAINZ_TAGS),
+                                **extra_skip_diff,
                             },
+                            state_hash=scope_state_hash,
                         )
                     )
 
@@ -806,6 +1038,21 @@ def detect_music_anomalies(
         if has_sequential_discs or has_box_marker or shares_artist_stem:
             shattered_folder_sets.append(set(unique_rels))
             combined_tracks = [t for r in unique_rels for t in tracks_by_scope[r]]
+            writable_combined = [
+                t
+                for t in combined_tracks
+                if is_writable_audio_format(str(t.get("path") or t.get("filename") or ""))
+            ]
+            if not writable_combined:
+                continue
+            unsupported_combined = [
+                make_unsupported_format_skip(
+                    str(t["path"]),
+                    track_id=int(t["id"]) if t.get("id") is not None else None,
+                )
+                for t in combined_tracks
+                if not is_writable_audio_format(str(t.get("path") or t.get("filename") or ""))
+            ]
             parent_names = sorted({Path(p).name for p in parents if p != "."})
             primary_artist = (
                 min(parent_names, key=lambda n: (len(n), n.lower()))
@@ -831,7 +1078,15 @@ def detect_music_anomalies(
                         "scattered_folders": unique_rels,
                         "sibling_parents": parent_names,
                         "discs_detected": sorted(all_discs),
-                        "total_tracks": len(combined_tracks),
+                        "total_tracks": len(writable_combined),
+                        **(
+                            {
+                                "unsupported_format_skips": unsupported_combined,
+                                "skipped_unsupported_count": len(unsupported_combined),
+                            }
+                            if unsupported_combined
+                            else {}
+                        ),
                     },
                     proposed_diff={
                         "consolidate_to_box_set_root": target_root,
@@ -841,7 +1096,20 @@ def detect_music_anomalies(
                         "album_artist": primary_artist,
                         "disc_total": max(all_discs) if all_discs else len(unique_rels),
                         "strip_tags": list(STALE_MUSICBRAINZ_TAGS),
+                        **(
+                            {
+                                "track_ids": [
+                                    int(t["id"])
+                                    for t in writable_combined
+                                    if t.get("id") is not None
+                                ],
+                                "unsupported_format_skips": unsupported_combined,
+                            }
+                            if unsupported_combined
+                            else {}
+                        ),
                     },
+                    state_hash=compute_tracks_state_hash(combined_tracks),
                 )
             )
 
@@ -897,6 +1165,14 @@ def detect_music_anomalies(
 
     for base_alb_key, uniq_rels in cross_folder_groups:
         first_folder = scope_folder_map[uniq_rels[0]]
+        combined_cross = [t for r in uniq_rels for t in tracks_by_scope[r]]
+        writable_cross = [
+            t
+            for t in combined_cross
+            if is_writable_audio_format(str(t.get("path") or t.get("filename") or ""))
+        ]
+        if not writable_cross:
+            continue
         display_alb = (
             _modal_value([t.get("album") for t in tracks_by_scope[uniq_rels[0]]])
             or first_folder.get("parsed_album")
@@ -924,6 +1200,7 @@ def detect_music_anomalies(
                     "relocate_files": False,
                     "folders": uniq_rels,
                 },
+                state_hash=compute_tracks_state_hash(combined_cross),
             )
         )
 
@@ -962,6 +1239,14 @@ def detect_music_anomalies(
                         "auto_delete": False,
                         "target_path": abs_file,
                     },
+                    state_hash=compute_tracks_state_hash(
+                        [],
+                        extra_context={
+                            "kind": "appledouble",
+                            "rel_path": full_rel,
+                            "abs_path": abs_file,
+                        },
+                    ),
                 )
             )
 
@@ -988,6 +1273,7 @@ def detect_music_anomalies(
                     "auto_delete": False,
                     "target_path": str(track["path"]),
                 },
+                state_hash=compute_tracks_state_hash([track]),
             )
         )
 
@@ -1025,6 +1311,7 @@ def detect_music_anomalies(
                         "auto_delete": False,
                         "target_path": str(track["path"]),
                     },
+                    state_hash=compute_tracks_state_hash([track]),
                 )
             )
 
@@ -1038,8 +1325,9 @@ def run_music_audit(
 ) -> dict[str, Any]:
     """
     Execute all 8 Music Anomaly Auditor detectors in SQLite, persist findings into
-    music_audit_findings while preserving previously dismissed exceptions via stable
-    fingerprints, and return summary counts by detector code and severity.
+    music_audit_findings while suppressing previously applied (`resolved`) or
+    `dismissed` fingerprints across re-scans unless underlying tags/files changed,
+    and report non-writable audio files as `unsupported_format` informational skips.
     """
     t0 = time.perf_counter()
     init_db(db_path)
@@ -1049,12 +1337,18 @@ def run_music_audit(
         detected = detect_music_anomalies(
             read_conn, probe_suspect_headers=probe_suspect_headers
         )
+        unsupported_skips = collect_unsupported_format_skips(read_conn)
 
     detected_by_fp = {f.fingerprint: f for f in detected}
+    suppressed_count = 0
 
     with db_write_session(db_path) as conn:
         existing_rows = conn.execute(
-            "SELECT id, fingerprint, status FROM music_audit_findings WHERE fingerprint IS NOT NULL"
+            """
+            SELECT id, fingerprint, status, state_hash, suppressed_state_hash
+            FROM music_audit_findings
+            WHERE fingerprint IS NOT NULL
+            """
         ).fetchall()
         existing_by_fp = {str(r["fingerprint"]): dict(r) for r in existing_rows}
 
@@ -1062,7 +1356,7 @@ def run_music_audit(
         stale_open_ids = [
             int(r["id"])
             for fp, r in existing_by_fp.items()
-            if str(r["status"]) == "open" and fp not in detected_by_fp
+            if str(r["status"]).lower() == "open" and fp not in detected_by_fp
         ]
         for id_batch in chunk_ids(stale_open_ids):
             placeholders = ",".join("?" for _ in id_batch)
@@ -1071,37 +1365,82 @@ def run_music_audit(
                 id_batch,
             )
 
-        # Upsert active findings, preserving status='dismissed' on matching fingerprints
+        # Upsert active findings, preserving dismissed & resolved suppression unless
+        # underlying tags, paths, file sizes, or mtimes changed.
         for fp, finding in detected_by_fp.items():
             existing = existing_by_fp.get(fp)
             if existing is not None:
-                if str(existing["status"]) == "dismissed":
-                    conn.execute(
-                        """
-                        UPDATE music_audit_findings
-                        SET folder_id = ?, track_id = ?, finding_type = ?, detector_code = ?,
-                            severity = ?, summary = ?, details_json = ?, proposed_diff_json = ?
-                        WHERE id = ?
-                        """,
-                        (
-                            finding.folder_id,
-                            finding.track_id,
-                            finding.detector_code,
-                            finding.detector_code,
-                            finding.severity,
-                            finding.summary,
-                            json.dumps(finding.details),
-                            json.dumps(finding.proposed_diff),
-                            int(existing["id"]),
-                        ),
+                existing_status = str(existing["status"]).lower()
+                if existing_status in ("dismissed", "resolved"):
+                    baseline_hash = (
+                        existing.get("suppressed_state_hash")
+                        or existing.get("state_hash")
                     )
+                    underlying_changed = bool(
+                        finding.state_hash
+                        and baseline_hash
+                        and finding.state_hash != baseline_hash
+                    )
+                    if not underlying_changed:
+                        suppressed_count += 1
+                        conn.execute(
+                            """
+                            UPDATE music_audit_findings
+                            SET folder_id = ?, track_id = ?, finding_type = ?, detector_code = ?,
+                                severity = ?, summary = ?, details_json = ?, proposed_diff_json = ?,
+                                state_hash = COALESCE(?, state_hash),
+                                suppressed_state_hash = COALESCE(suppressed_state_hash, ?)
+                            WHERE id = ?
+                            """,
+                            (
+                                finding.folder_id,
+                                finding.track_id,
+                                finding.detector_code,
+                                finding.detector_code,
+                                finding.severity,
+                                finding.summary,
+                                json.dumps(finding.details),
+                                json.dumps(finding.proposed_diff),
+                                finding.state_hash,
+                                finding.state_hash,
+                                int(existing["id"]),
+                            ),
+                        )
+                    else:
+                        # Underlying tags/files changed: resurface finding cleanly
+                        conn.execute(
+                            """
+                            UPDATE music_audit_findings
+                            SET folder_id = ?, track_id = ?, finding_type = ?, detector_code = ?,
+                                severity = ?, summary = ?, details_json = ?, proposed_diff_json = ?,
+                                status = 'open',
+                                resolved_at = NULL,
+                                dismissed_reason = NULL,
+                                dismissed_at = NULL,
+                                state_hash = ?,
+                                suppressed_state_hash = NULL
+                            WHERE id = ?
+                            """,
+                            (
+                                finding.folder_id,
+                                finding.track_id,
+                                finding.detector_code,
+                                finding.detector_code,
+                                finding.severity,
+                                finding.summary,
+                                json.dumps(finding.details),
+                                json.dumps(finding.proposed_diff),
+                                finding.state_hash,
+                                int(existing["id"]),
+                            ),
+                        )
                 else:
                     conn.execute(
                         """
                         UPDATE music_audit_findings
                         SET folder_id = ?, track_id = ?, finding_type = ?, detector_code = ?,
                             severity = ?, summary = ?, details_json = ?, proposed_diff_json = ?,
-                            status = 'open'
+                            status = 'open', state_hash = ?
                         WHERE id = ?
                         """,
                         (
@@ -1113,6 +1452,7 @@ def run_music_audit(
                             finding.summary,
                             json.dumps(finding.details),
                             json.dumps(finding.proposed_diff),
+                            finding.state_hash,
                             int(existing["id"]),
                         ),
                     )
@@ -1121,8 +1461,9 @@ def run_music_audit(
                     """
                     INSERT INTO music_audit_findings (
                         folder_id, track_id, fingerprint, finding_type, detector_code,
-                        severity, summary, details_json, proposed_diff_json, status, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)
+                        severity, summary, details_json, proposed_diff_json, status,
+                        created_at, state_hash
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)
                     """,
                     (
                         finding.folder_id,
@@ -1135,6 +1476,7 @@ def run_music_audit(
                         json.dumps(finding.details),
                         json.dumps(finding.proposed_diff),
                         audited_at,
+                        finding.state_hash,
                     ),
                 )
 
@@ -1151,6 +1493,7 @@ def run_music_audit(
     by_severity: dict[str, int] = {sev: 0 for sev in ALL_SEVERITIES}
     total_open = 0
     total_dismissed = 0
+    total_resolved = 0
 
     for r in summary_rows:
         cnt = int(r["cnt"])
@@ -1163,6 +1506,8 @@ def run_music_audit(
             by_severity[sev] = by_severity.get(sev, 0) + cnt
         elif st == "dismissed":
             total_dismissed += cnt
+        elif st == "resolved":
+            total_resolved += cnt
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     return {
@@ -1171,7 +1516,11 @@ def run_music_audit(
         "elapsed_ms": elapsed_ms,
         "total_open": total_open,
         "total_dismissed": total_dismissed,
+        "total_resolved": total_resolved,
+        "total_suppressed": suppressed_count,
         "total_detected": len(detected),
+        "total_unsupported_format_skips": len(unsupported_skips),
+        "unsupported_format_skips": unsupported_skips,
         "by_code": by_code,
         "by_severity": by_severity,
     }
@@ -1346,29 +1695,32 @@ def dismiss_music_audit_finding(
     reason: Optional[str] = None,
     db_path: Optional[Path] = None,
 ) -> Optional[dict[str, Any]]:
-    """Mark a finding as dismissed so legitimate exceptions do not resurface on re-audit."""
+    """Mark a finding as dismissed so legitimate exceptions do not resurface on re-audit unless underlying files/tags change."""
     init_db(db_path)
     now = _utc_now_iso()
     clean_reason = reason.strip()[:300] if reason and reason.strip() else None
 
     with db_write_session(db_path) as conn:
         existing = conn.execute(
-            "SELECT id FROM music_audit_findings WHERE id = ?",
+            "SELECT * FROM music_audit_findings WHERE id = ?",
             (int(finding_id),),
         ).fetchone()
         if existing is None:
             return None
 
+        cur_hash = compute_finding_state_hash_for_row(conn, existing) or existing["state_hash"]
         conn.execute(
             """
             UPDATE music_audit_findings
             SET status = 'dismissed',
                 dismissed_reason = COALESCE(?, dismissed_reason),
                 dismissed_at = ?,
-                resolved_at = ?
+                resolved_at = ?,
+                state_hash = COALESCE(?, state_hash),
+                suppressed_state_hash = COALESCE(?, suppressed_state_hash, state_hash)
             WHERE id = ?
             """,
-            (clean_reason, now, now, int(finding_id)),
+            (clean_reason, now, now, cur_hash, cur_hash, int(finding_id)),
         )
         updated = conn.execute(
             """
@@ -1388,7 +1740,7 @@ def reopen_music_audit_finding(
     *,
     db_path: Optional[Path] = None,
 ) -> Optional[dict[str, Any]]:
-    """Restore a previously dismissed finding back to open status."""
+    """Restore a previously dismissed or resolved finding back to open status."""
     init_db(db_path)
     with db_write_session(db_path) as conn:
         existing = conn.execute(
@@ -1404,7 +1756,8 @@ def reopen_music_audit_finding(
             SET status = 'open',
                 dismissed_reason = NULL,
                 dismissed_at = NULL,
-                resolved_at = NULL
+                resolved_at = NULL,
+                suppressed_state_hash = NULL
             WHERE id = ?
             """,
             (int(finding_id),),

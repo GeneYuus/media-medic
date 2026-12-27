@@ -917,6 +917,18 @@ def _migration_013_mm_pass12_notifications(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_014_mm_audit_state_hash_and_suppression(conn: sqlite3.Connection) -> None:
+    _add_column_if_missing(
+        conn, "music_audit_findings", "state_hash", "TEXT"
+    )
+    _add_column_if_missing(
+        conn, "music_audit_findings", "suppressed_state_hash", "TEXT"
+    )
+    _add_column_if_missing(
+        conn, "proposals", "state_hash", "TEXT"
+    )
+
+
 MIGRATIONS: tuple[tuple[int, str, object], ...] = (
     (1, "legacy_music_tables", _migration_001_legacy_music_tables),
     (2, "media_medic_unified_schema", _migration_002_media_medic_unified_schema),
@@ -931,6 +943,7 @@ MIGRATIONS: tuple[tuple[int, str, object], ...] = (
     (11, "mm_pass10_prowlarr_watchdog", _migration_011_mm_pass10_prowlarr_watchdog),
     (12, "mm_pass11_download_bridge_and_pipeline_tracer", _migration_012_mm_pass11_download_bridge_and_pipeline_tracer),
     (13, "mm_pass12_notifications", _migration_013_mm_pass12_notifications),
+    (14, "mm_audit_state_hash_and_suppression", _migration_014_mm_audit_state_hash_and_suppression),
 )
 
 

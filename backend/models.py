@@ -285,6 +285,7 @@ BatchStatus = Literal[
 ]
 RollbackItemStatus = Literal[
     "completed",
+    "skipped",
     "failed",
     "rolled_back",
     "rollback_failed",
@@ -546,7 +547,11 @@ class MusicAuditRunResponse(BaseModel):
     elapsed_ms: float = 0.0
     total_open: int = 0
     total_dismissed: int = 0
+    total_resolved: int = 0
+    total_suppressed: int = 0
     total_detected: int = 0
+    total_unsupported_format_skips: int = 0
+    unsupported_format_skips: list[dict] = Field(default_factory=list)
     by_code: dict[str, int] = Field(default_factory=dict)
     by_severity: dict[str, int] = Field(default_factory=dict)
 

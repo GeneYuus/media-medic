@@ -42,8 +42,13 @@ except ImportError:  # pragma: no cover - stdlib-only environment fallback
     RollbackBatchResponse = None  # type: ignore[assignment]
     RollbackItemRecord = None  # type: ignore[assignment]
 
+from .music_auditor import compute_finding_state_hash_for_row, compute_tracks_state_hash
 from .music_writer import (
+    UNSUPPORTED_FORMAT_CODE,
+    get_unsupported_format_reason,
     is_appledouble_path,
+    is_writable_audio_format,
+    make_unsupported_format_skip,
     read_audio_tags_snapshot,
     restore_audio_tags_snapshot,
     sanitize_tag_fields,
@@ -82,6 +87,54 @@ def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
         (table_name,),
     ).fetchone()
     return row is not None
+
+
+def _compute_proposal_state_hash(
+    conn: sqlite3.Connection,
+    proposal_id: int,
+) -> Optional[str]:
+    """Compute current track state hash for a proposal's items after write/sync."""
+    if not _table_exists(conn, "proposal_items"):
+        return None
+    irows = conn.execute(
+        "SELECT track_id, current_path, proposed_path FROM proposal_items WHERE proposal_id = ?",
+        (int(proposal_id),),
+    ).fetchall()
+    if not irows:
+        return None
+    track_ids = sorted({int(r["track_id"]) for r in irows if r["track_id"] is not None})
+    paths = sorted(
+        {
+            p
+            for r in irows
+            for p in (r["current_path"], r["proposed_path"])
+            if p
+        }
+    )
+    rows: list[dict[str, Any]] = []
+    if _table_exists(conn, "tracks") and track_ids:
+        for chunk in chunk_ids(track_ids):
+            ph = ",".join("?" for _ in chunk)
+            rows.extend(
+                dict(r)
+                for r in conn.execute(
+                    f"SELECT * FROM tracks WHERE id IN ({ph})",
+                    chunk,
+                ).fetchall()
+            )
+    if not rows and _table_exists(conn, "music_tracks") and paths:
+        for chunk in chunk_ids(paths):
+            ph = ",".join("?" for _ in chunk)
+            rows.extend(
+                dict(r)
+                for r in conn.execute(
+                    f"SELECT * FROM music_tracks WHERE path IN ({ph})",
+                    chunk,
+                ).fetchall()
+            )
+    if not rows:
+        return None
+    return compute_tracks_state_hash(rows)
 
 
 def _sync_track_tables(
@@ -344,6 +397,9 @@ def build_execution_preflight(
             if cur_path_str in seen_paths:
                 continue
             seen_paths.add(cur_path_str)
+            if not is_writable_audio_format(cur_path_str):
+                # Non-writable formats (.wav/.aiff/.alac) are informational skips, not actionable tag writes
+                continue
             p_track_count += 1
             total_tracks += 1
 
@@ -736,6 +792,7 @@ def execute_approved_batch(
 
     # Collect deduplicated work items (if two approved proposals touch the same file, merge fields)
     work_by_path: dict[str, dict[str, Any]] = {}
+    unsupported_skips_by_path: dict[str, dict[str, Any]] = {}
     selected_proposal_ids: list[int] = []
     for p_row in proposal_rows:
         pid = int(p_row["id"])
@@ -746,6 +803,17 @@ def execute_approved_batch(
         ).fetchall()
         for ir in item_rows:
             cur_path = str(ir["current_path"])
+            if not is_writable_audio_format(cur_path):
+                if cur_path not in unsupported_skips_by_path:
+                    unsupported_skips_by_path[cur_path] = {
+                        "proposal_id": pid,
+                        "proposal_item_id": int(ir["id"]),
+                        "library_root": str(ir["library_root"]),
+                        "current_path": cur_path,
+                        "reason": get_unsupported_format_reason(cur_path)
+                        or f"{UNSUPPORTED_FORMAT_CODE}: excluded non-writable format",
+                    }
+                continue
             if cur_path not in work_by_path:
                 work_by_path[cur_path] = {
                     "proposal_id": pid,
@@ -780,7 +848,8 @@ def execute_approved_batch(
                 existing["proposed_path"] = str(ir["proposed_path"])
 
     work_items = list(work_by_path.values())
-    if not work_items:
+    unsupported_skips = list(unsupported_skips_by_path.values())
+    if not work_items and not unsupported_skips:
         raise ValueError("Selected proposals contain zero track items")
 
     # Verify target mounts are writable before starting batch
@@ -838,11 +907,36 @@ def execute_approved_batch(
 
     succeeded = 0
     failed = 0
+    skipped_unsupported = 0
     art_opt_count = 0
     art_bytes_saved = 0
     mirrored_count = 0
     mirrored_c4_paths: set[str] = set()
     pending_dir_cleanup: list[tuple[Path, Path, int]] = []  # (src_dir, dst_dir, rollback_item_id)
+
+    for skip in unsupported_skips:
+        conn.execute(
+            """
+            INSERT INTO rollback_items (
+                batch_id, proposal_id, proposal_item_id, library_root, is_control4_mirror,
+                original_path, new_path, original_tags_json, applied_tags_json,
+                status, error_message, executed_at
+            ) VALUES (?, ?, ?, ?, 0, ?, ?, '{}', '{}', 'skipped', ?, ?)
+            """,
+            (
+                batch_id,
+                skip["proposal_id"],
+                skip["proposal_item_id"],
+                skip["library_root"],
+                skip["current_path"],
+                skip["current_path"],
+                f"{UNSUPPORTED_FORMAT_CODE}: {skip['reason']}",
+                now,
+            ),
+        )
+        skipped_unsupported += 1
+    if unsupported_skips:
+        conn.commit()
 
     try:
       for _idx, work in enumerate(work_items, 1):
@@ -1152,10 +1246,10 @@ def execute_approved_batch(
               # Sidecar cleanup must never corrupt completed audio items
               pass
 
-      total_executed = succeeded + failed
-      if failed == 0 and succeeded > 0:
+      total_executed = succeeded + failed + skipped_unsupported
+      if failed == 0 and (succeeded > 0 or skipped_unsupported > 0):
           final_status = "completed"
-      elif succeeded > 0 and failed > 0:
+      elif (succeeded > 0 or skipped_unsupported > 0) and failed > 0:
           final_status = "completed_with_errors"
       else:
           final_status = "failed"
@@ -1183,12 +1277,18 @@ def execute_approved_batch(
       )
 
       # Mark consumed proposals as 'applied' when at least one item succeeded
-      if succeeded > 0 and selected_proposal_ids:
-          for id_chunk in chunk_ids(selected_proposal_ids):
-              placeholders = ",".join("?" for _ in id_chunk)
+      if (succeeded > 0 or (failed == 0 and skipped_unsupported > 0 and len(work_items) == 0)) and selected_proposal_ids:
+          for pid in selected_proposal_ids:
+              post_prop_hash = _compute_proposal_state_hash(conn, int(pid))
               conn.execute(
-                  f"UPDATE proposals SET status = 'applied', updated_at = ? WHERE id IN ({placeholders})",
-                  [completed_at, *id_chunk],
+                  """
+                  UPDATE proposals
+                  SET status = 'applied',
+                      updated_at = ?,
+                      state_hash = COALESCE(?, state_hash)
+                  WHERE id = ?
+                  """,
+                  (completed_at, post_prop_hash, int(pid)),
               )
       if succeeded > 0:
           increment_control4_dirty(delta=succeeded, conn=conn)
@@ -1523,19 +1623,21 @@ def _extract_tags_from_diff(diff: dict[str, Any]) -> dict[str, Any]:
     return tags
 
 
-def _resolve_music_apply_work_items(
+def _resolve_music_apply_work_items_detailed(
     conn: sqlite3.Connection,
     *,
     items: Optional[list[dict[str, Any]]] = None,
     finding_ids: Optional[list[int]] = None,
     proposal_ids: Optional[list[int]] = None,
-) -> tuple[list[dict[str, Any]], list[int], list[int]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[int], list[int]]:
     """
     Merge explicit track mutations, Pass 2 audit findings (`music_audit_findings`),
     and approved Pass 2 proposals (`proposals` + `proposal_items`) into deduplicated
-    per-file work items.
+    actionable per-file work items while excluding non-writable formats (.wav, .aiff,
+    .alac, etc.) into `unsupported_format` informational skips.
     """
     work_by_path: dict[str, dict[str, Any]] = {}
+    unsupported_by_path: dict[str, dict[str, Any]] = {}
     resolved_finding_ids: list[int] = []
     resolved_proposal_ids: list[int] = []
 
@@ -1549,6 +1651,24 @@ def _resolve_music_apply_work_items(
         target_path: Optional[str] = None,
     ) -> None:
         cleaned_path = Path(path_str).as_posix()
+        if not is_writable_audio_format(cleaned_path):
+            if cleaned_path not in unsupported_by_path:
+                unsupported_by_path[cleaned_path] = make_unsupported_format_skip(
+                    cleaned_path,
+                    track_id=track_id,
+                    finding_id=finding_id,
+                    proposal_id=proposal_id,
+                )
+            else:
+                existing_skip = unsupported_by_path[cleaned_path]
+                if track_id is not None and existing_skip.get("track_id") is None:
+                    existing_skip["track_id"] = int(track_id)
+                if finding_id is not None and existing_skip.get("finding_id") is None:
+                    existing_skip["finding_id"] = int(finding_id)
+                if proposal_id is not None and existing_skip.get("proposal_id") is None:
+                    existing_skip["proposal_id"] = int(proposal_id)
+            return
+
         clean_tags = sanitize_tag_fields(tags)
         if cleaned_path not in work_by_path:
             work_by_path[cleaned_path] = {
@@ -1668,6 +1788,28 @@ def _resolve_music_apply_work_items(
                     finding_id=fid,
                 )
 
+            details_obj = (
+                json.loads(frow["details_json"] or "{}")
+                if "details_json" in frow.keys()
+                else {}
+            )
+            skip_entries = diff.get("unsupported_format_skips") or (
+                details_obj.get("unsupported_format_skips")
+                if isinstance(details_obj, dict)
+                else None
+            )
+            if isinstance(skip_entries, list):
+                for sk in skip_entries:
+                    if not isinstance(sk, dict) or not sk.get("path"):
+                        continue
+                    sk_path = Path(str(sk["path"])).as_posix()
+                    if not is_writable_audio_format(sk_path) and sk_path not in unsupported_by_path:
+                        unsupported_by_path[sk_path] = make_unsupported_format_skip(
+                            sk_path,
+                            track_id=sk.get("track_id"),
+                            finding_id=fid,
+                        )
+
     # 3. Approved / Edited Proposals (`proposals` + `proposal_items`)
     if proposal_ids is not None:
         if len(proposal_ids) > 0:
@@ -1719,8 +1861,48 @@ def _resolve_music_apply_work_items(
                 proposal_id=pid,
                 target_path=str(ir["proposed_path"]) if ir["proposed_path"] else None,
             )
+        pmeta = (
+            json.loads(prow["metadata_json"] or "{}")
+            if "metadata_json" in prow.keys()
+            else {}
+        )
+        p_skips = pmeta.get("unsupported_format_skips") if isinstance(pmeta, dict) else None
+        if isinstance(p_skips, list):
+            for sk in p_skips:
+                if not isinstance(sk, dict) or not sk.get("path"):
+                    continue
+                sk_path = Path(str(sk["path"])).as_posix()
+                if not is_writable_audio_format(sk_path) and sk_path not in unsupported_by_path:
+                    unsupported_by_path[sk_path] = make_unsupported_format_skip(
+                        sk_path,
+                        track_id=sk.get("track_id"),
+                        proposal_id=pid,
+                    )
 
-    return list(work_by_path.values()), resolved_finding_ids, resolved_proposal_ids
+    return (
+        list(work_by_path.values()),
+        list(unsupported_by_path.values()),
+        resolved_finding_ids,
+        resolved_proposal_ids,
+    )
+
+
+def _resolve_music_apply_work_items(
+    conn: sqlite3.Connection,
+    *,
+    items: Optional[list[dict[str, Any]]] = None,
+    finding_ids: Optional[list[int]] = None,
+    proposal_ids: Optional[list[int]] = None,
+) -> tuple[list[dict[str, Any]], list[int], list[int]]:
+    work_items, _unsupported_skips, resolved_fids, resolved_pids = (
+        _resolve_music_apply_work_items_detailed(
+            conn,
+            items=items,
+            finding_ids=finding_ids,
+            proposal_ids=proposal_ids,
+        )
+    )
+    return work_items, resolved_fids, resolved_pids
 
 
 def create_music_apply_batch(
@@ -1739,31 +1921,44 @@ def create_music_apply_batch(
 ) -> tuple[int, str, list[dict[str, Any]], list[int], list[int]]:
     """
     Create a `music_rollback_batches` record (`status='in_progress'`) and resolve work items
-    before mutating any file on disk.
+    before mutating any file on disk. Non-writable formats (.wav/.aiff/.alac) are excluded
+    from actionable `work_items` and persisted upfront as informational `unsupported_format` skips.
     """
     init_db(db_path)
     with db_session(db_path) as read_conn:
-        work_items, resolved_fids, resolved_pids = _resolve_music_apply_work_items(
-            read_conn,
-            items=items,
-            finding_ids=finding_ids,
-            proposal_ids=proposal_ids,
+        work_items, unsupported_skips, resolved_fids, resolved_pids = (
+            _resolve_music_apply_work_items_detailed(
+                read_conn,
+                items=items,
+                finding_ids=finding_ids,
+                proposal_ids=proposal_ids,
+            )
         )
 
-    if not work_items:
+    if not work_items and not unsupported_skips:
         raise ValueError("No eligible tracks, audit findings, or approved proposals found to apply")
 
-    # Verify at least one path resolves within allowed music roots up front
+    # Verify all referenced paths resolve within allowed music roots up front
     allowed_roots = _resolve_music_allowed_roots(music_root=music_root, roots=roots)
     for work in work_items:
         ensure_within_roots(Path(work["path"]), allowed_roots)
         if relocate_files and work.get("target_path"):
             ensure_within_roots(Path(work["target_path"]), allowed_roots)
+    for skip in unsupported_skips:
+        ensure_within_roots(Path(skip["path"]), allowed_roots)
 
     now = _utc_now()
     job_id = f"mm-music-{uuid.uuid4().hex[:12]}"
+    total_count = len(work_items) + len(unsupported_skips)
+    initial_skipped = len(unsupported_skips)
     desc = (description or "").strip() or (
-        f"Music apply batch ({len(work_items)} track{'s' if len(work_items) != 1 else ''})"
+        f"Music apply batch ({len(work_items)} track{'s' if len(work_items) != 1 else ''}"
+        + (
+            f", {initial_skipped} unsupported_format skipped"
+            if initial_skipped > 0
+            else ""
+        )
+        + ")"
     )
 
     with db_write_session(db_path) as write_conn:
@@ -1775,7 +1970,7 @@ def create_music_apply_batch(
                 succeeded_items, skipped_items, failed_items,
                 trigger_jellyfin_refresh, finding_ids_json, proposal_ids_json,
                 work_items_json, resumed_from_batch_id, notes
-            ) VALUES ('in_progress', ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, ?, ?, ?, ?)
+            ) VALUES ('in_progress', ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?)
             """,
             (
                 now,
@@ -1783,7 +1978,9 @@ def create_music_apply_batch(
                 desc,
                 job_id,
                 1 if relocate_files else 0,
-                len(work_items),
+                total_count,
+                initial_skipped,
+                initial_skipped,
                 1 if trigger_jellyfin_refresh_flag else 0,
                 json.dumps(resolved_fids),
                 json.dumps(resolved_pids),
@@ -1793,6 +1990,29 @@ def create_music_apply_batch(
             ),
         )
         batch_id = int(cur.lastrowid)
+
+        for skip in unsupported_skips:
+            write_conn.execute(
+                """
+                INSERT INTO music_rollback_items (
+                    batch_id, track_id, finding_id, proposal_id,
+                    original_path, new_path, original_tags_json, applied_tags_json,
+                    stripped_mb_ids_json, writer_status, file_moved,
+                    status, error_message, executed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, '{}', '{}', '{}', ?, 0, 'skipped', ?, ?)
+                """,
+                (
+                    batch_id,
+                    skip.get("track_id"),
+                    skip.get("finding_id"),
+                    skip.get("proposal_id"),
+                    skip["path"],
+                    skip["path"],
+                    UNSUPPORTED_FORMAT_CODE,
+                    skip.get("message") or f"{UNSUPPORTED_FORMAT_CODE}: excluded from tag writes",
+                    now,
+                ),
+            )
 
     return batch_id, job_id, work_items, resolved_fids, resolved_pids
 
@@ -1820,10 +2040,19 @@ def execute_music_apply_batch(
       4. Control4 SMB dirty counter increment & automatic Jellyfin Music FullRefresh when configured.
     """
     allowed_roots = _resolve_music_allowed_roots(music_root=music_root, roots=roots)
-    total_work = len(work_items)
-    processed = 0
+    initial_skipped = 0
+    with db_session(db_path) as init_conn:
+        brow = init_conn.execute(
+            "SELECT skipped_items FROM music_rollback_batches WHERE id = ?",
+            (int(batch_id),),
+        ).fetchone()
+        if brow is not None:
+            initial_skipped = int(brow["skipped_items"] or 0)
+
+    total_work = len(work_items) + initial_skipped
+    processed = initial_skipped
     succeeded = 0
-    skipped = 0
+    skipped = initial_skipped
     failed = 0
 
     track_db_updates: list[dict[str, Any]] = []
@@ -1834,7 +2063,7 @@ def execute_music_apply_batch(
     _update_music_live(
         active=True,
         batch_id=batch_id,
-        processed=0,
+        processed=processed,
         total=total_work,
         current_file=None,
         status="in_progress",
@@ -1900,6 +2129,46 @@ def execute_music_apply_batch(
                     )
                 continue
 
+            # Belt-and-suspenders guard: never attempt tag writes on non-writable formats (.wav/.aiff/.alac)
+            if not is_writable_audio_format(resolved_src):
+                skip_msg = (
+                    get_unsupported_format_reason(resolved_src)
+                    or f"{UNSUPPORTED_FORMAT_CODE}: excluded from actionable tag writes"
+                )
+                with db_write_session(db_path) as wconn:
+                    wconn.execute(
+                        """
+                        INSERT INTO music_rollback_items (
+                            batch_id, track_id, finding_id, proposal_id,
+                            original_path, new_path, original_tags_json, applied_tags_json,
+                            stripped_mb_ids_json, writer_status, file_moved,
+                            status, error_message, executed_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, '{}', '{}', '{}', ?, 0, 'skipped', ?, ?)
+                        """,
+                        (
+                            batch_id,
+                            track_id,
+                            finding_id,
+                            proposal_id,
+                            resolved_src.as_posix(),
+                            resolved_src.as_posix(),
+                            UNSUPPORTED_FORMAT_CODE,
+                            skip_msg,
+                            executed_at,
+                        ),
+                    )
+                    skipped += 1
+                    processed += 1
+                    wconn.execute(
+                        """
+                        UPDATE music_rollback_batches
+                        SET processed_items = ?, succeeded_items = ?, skipped_items = ?, failed_items = ?
+                        WHERE id = ?
+                        """,
+                        (processed, succeeded, skipped, failed, batch_id),
+                    )
+                continue
+
             # 1. MANDATORY PRE-WRITE SNAPSHOT persisted BEFORE mutating audio file
             snapshot = read_audio_tags_snapshot(resolved_src)
             with db_write_session(db_path) as wconn:
@@ -1936,6 +2205,11 @@ def execute_music_apply_batch(
             if write_res.status.startswith("skipped"):
                 skipped += 1
                 processed += 1
+                recorded_writer_status = (
+                    UNSUPPORTED_FORMAT_CODE
+                    if write_res.warning_code == UNSUPPORTED_FORMAT_CODE
+                    else write_res.status
+                )
                 with db_write_session(db_path) as wconn:
                     wconn.execute(
                         """
@@ -1943,7 +2217,7 @@ def execute_music_apply_batch(
                         SET writer_status = ?, status = 'skipped', error_message = ?
                         WHERE id = ?
                         """,
-                        (write_res.status, write_res.message, rb_item_id),
+                        (recorded_writer_status, write_res.message, rb_item_id),
                     )
                     wconn.execute(
                         """
@@ -2105,31 +2379,46 @@ def execute_music_apply_batch(
                       file_size=upd["file_size"],
                   )
 
-      if succeeded > 0 and finding_ids:
+      if (succeeded > 0 or (failed == 0 and skipped > 0 and len(work_items) == 0)) and finding_ids:
           for fid_chunk in chunk_ids(finding_ids):
               placeholders = ",".join("?" for _ in fid_chunk)
               with db_write_session(db_path) as wconn:
-                  wconn.execute(
-                      f"""
-                      UPDATE music_audit_findings
-                      SET status = 'resolved', resolved_at = ?
-                      WHERE id IN ({placeholders})
-                      """,
-                      [completed_at, *fid_chunk],
-                  )
+                  frows = wconn.execute(
+                      f"SELECT * FROM music_audit_findings WHERE id IN ({placeholders})",
+                      fid_chunk,
+                  ).fetchall()
+                  for frow in frows:
+                      post_hash = (
+                          compute_finding_state_hash_for_row(wconn, frow)
+                          or frow["state_hash"]
+                      )
+                      wconn.execute(
+                          """
+                          UPDATE music_audit_findings
+                          SET status = 'resolved',
+                              resolved_at = ?,
+                              state_hash = COALESCE(?, state_hash),
+                              suppressed_state_hash = COALESCE(?, suppressed_state_hash, state_hash)
+                          WHERE id = ?
+                          """,
+                          (completed_at, post_hash, post_hash, int(frow["id"])),
+                      )
 
-      if succeeded > 0 and proposal_ids:
+      if (succeeded > 0 or (failed == 0 and skipped > 0 and len(work_items) == 0)) and proposal_ids:
           for pid_chunk in chunk_ids(proposal_ids):
-              placeholders = ",".join("?" for _ in pid_chunk)
               with db_write_session(db_path) as wconn:
-                  wconn.execute(
-                      f"""
-                      UPDATE proposals
-                      SET status = 'applied', updated_at = ?
-                      WHERE id IN ({placeholders})
-                      """,
-                      [completed_at, *pid_chunk],
-                  )
+                  for pid in pid_chunk:
+                      post_prop_hash = _compute_proposal_state_hash(wconn, int(pid))
+                      wconn.execute(
+                          """
+                          UPDATE proposals
+                          SET status = 'applied',
+                              updated_at = ?,
+                              state_hash = COALESCE(?, state_hash)
+                          WHERE id = ?
+                          """,
+                          (completed_at, post_prop_hash, int(pid)),
+                      )
 
       # 5. MARK CONTROL4 DIRTY & AUTO-TRIGGER JELLYFIN MUSIC FULLREFRESH (when configured)
       jf_status = "skipped"
@@ -2309,9 +2598,12 @@ def _reconstruct_batch_work_items(
                 for entry in raw_list:
                     if not isinstance(entry, dict) or not entry.get("path"):
                         continue
+                    entry_path = Path(str(entry["path"])).as_posix()
+                    if not is_writable_audio_format(entry_path):
+                        continue
                     cleaned.append(
                         {
-                            "path": Path(str(entry["path"])).as_posix(),
+                            "path": entry_path,
                             "track_id": entry.get("track_id"),
                             "finding_id": entry.get("finding_id"),
                             "proposal_id": entry.get("proposal_id"),
@@ -2352,6 +2644,8 @@ def _reconstruct_batch_work_items(
             ).fetchall()
             for ir in pi_rows:
                 p_str = Path(str(ir["current_path"])).as_posix()
+                if not is_writable_audio_format(p_str):
+                    continue
                 tags = sanitize_tag_fields(
                     {
                         "artist": ir["proposed_artist"],
@@ -2391,6 +2685,8 @@ def _reconstruct_batch_work_items(
         ).fetchall()
         for ir in item_rows:
             p_str = Path(str(ir["original_path"])).as_posix()
+            if not is_writable_audio_format(p_str):
+                continue
             raw_tags = json.loads(ir["applied_tags_json"] or "{}")
             work_by_path[p_str] = {
                 "path": p_str,
@@ -2795,7 +3091,9 @@ def rollback_music_batch(
                 cur = wconn.execute(
                     f"""
                     UPDATE music_audit_findings
-                    SET status = 'open', resolved_at = NULL
+                    SET status = 'open',
+                        resolved_at = NULL,
+                        suppressed_state_hash = NULL
                     WHERE status = 'resolved' AND id IN ({placeholders})
                     """,
                     fid_chunk,

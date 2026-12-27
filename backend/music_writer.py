@@ -56,6 +56,12 @@ TagWriteStatus = Literal[
     "error",
 ]
 
+WRITABLE_AUDIO_EXTENSIONS: frozenset[str] = SUPPORTED_EXTENSIONS
+UNSUPPORTED_TAG_WRITE_EXTENSIONS: frozenset[str] = frozenset(
+    {".wav", ".aiff", ".aif", ".alac"}
+)
+UNSUPPORTED_FORMAT_CODE = "unsupported_format"
+
 # Maximum tag-header blob size (256 KB) cached for byte-exact rollback without bloating SQLite
 MAX_HEADER_SNAPSHOT_BYTES = 256 * 1024
 
@@ -153,6 +159,65 @@ class TagWriteResult:
 def is_appledouble_path(file_path: Path | str) -> bool:
     name = Path(file_path).name
     return name.startswith("._") or name in {".DS_Store", "Thumbs.db", "desktop.ini"}
+
+
+def _normalize_audio_extension(path_or_ext: Path | str) -> str:
+    if isinstance(path_or_ext, Path):
+        return path_or_ext.suffix.lower()
+    raw = str(path_or_ext or "").strip()
+    if not raw:
+        return ""
+    if raw.startswith(".") and "/" not in raw and "\\" not in raw and len(raw) <= 12:
+        return raw.lower()
+    return Path(raw).suffix.lower()
+
+
+def is_writable_audio_format(path_or_ext: Path | str) -> bool:
+    """
+    Return True strictly for audio formats supported for safe in-place tag writes.
+    Non-writable formats such as .wav, .aiff, and .alac return False so they are
+    excluded from actionable tag-write batches and logged as informational skips.
+    """
+    ext = _normalize_audio_extension(path_or_ext)
+    return bool(ext and ext in WRITABLE_AUDIO_EXTENSIONS)
+
+
+def get_unsupported_format_reason(path_or_ext: Path | str) -> Optional[str]:
+    ext = _normalize_audio_extension(path_or_ext)
+    if ext in WRITABLE_AUDIO_EXTENSIONS:
+        return None
+    label = ext or "(none)"
+    return (
+        f"Unsupported non-writable audio format '{label}' excluded from actionable tag writes"
+    )
+
+
+def make_unsupported_format_skip(
+    file_path: Path | str,
+    *,
+    track_id: Optional[int] = None,
+    finding_id: Optional[int] = None,
+    proposal_id: Optional[int] = None,
+) -> dict[str, Any]:
+    p = Path(file_path)
+    ext = p.suffix.lower()
+    entry: dict[str, Any] = {
+        "path": p.as_posix(),
+        "extension": ext,
+        "reason": UNSUPPORTED_FORMAT_CODE,
+        "status": "skipped",
+        "writer_status": UNSUPPORTED_FORMAT_CODE,
+        "informational": True,
+        "message": get_unsupported_format_reason(p)
+        or f"Unsupported audio format '{ext or '(none)'}'",
+    }
+    if track_id is not None:
+        entry["track_id"] = int(track_id)
+    if finding_id is not None:
+        entry["finding_id"] = int(finding_id)
+    if proposal_id is not None:
+        entry["proposal_id"] = int(proposal_id)
+    return entry
 
 
 def detect_magic_container(file_path: Path | str) -> Optional[str]:
@@ -828,12 +893,14 @@ def write_audio_tags(
             message="Skipped macOS AppleDouble/metadata sidecar file",
         )
 
-    if ext not in SUPPORTED_EXTENSIONS:
+    if not is_writable_audio_format(ext):
         return TagWriteResult(
             path=p.as_posix(),
             status="skipped_unsupported",
             extension=ext,
-            message=f"Unsupported audio format for tag writing: {ext or '(none)'}",
+            warning_code=UNSUPPORTED_FORMAT_CODE,
+            message=get_unsupported_format_reason(p)
+            or f"Unsupported audio format for tag writing: {ext or '(none)'}",
         )
 
     if not p.is_file():
@@ -1129,6 +1196,7 @@ def write_audio_tags(
             status="skipped_unsupported",
             format_detected=detected,
             extension=ext,
+            warning_code=UNSUPPORTED_FORMAT_CODE,
             message=f"No writer handler available for {p}",
         )
     except Exception as exc:
