@@ -512,7 +512,7 @@ export function PipelineLiveView({
                       tone={isFailed ? 'danger' : isReady ? 'success' : 'info'}
                     />
                     <div className="flex items-center justify-between text-[11px] text-muted-foreground tabular-nums">
-                      <span className="capitalize">{trace.stage.replace(/_/g, ' ')}</span>
+                      <span className="capitalize">{(trace.stage ?? '').replace(/_/g, ' ')}</span>
                       <span className="font-mono">{Math.round(isReady ? 100 : trace.progress_pct)}%</span>
                     </div>
                   </div>
@@ -599,7 +599,7 @@ export function PipelineLiveView({
                               >
                                 <div className="flex flex-wrap items-center gap-2 min-w-0">
                                   <span className="font-medium text-foreground capitalize">
-                                    {entry.stage.replace(/_/g, ' ')}
+                                    {(entry.stage ?? '').replace(/_/g, ' ')}
                                   </span>
                                   {entry.detail && (
                                     <span className="text-muted-foreground break-words">
