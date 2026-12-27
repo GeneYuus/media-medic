@@ -1,3 +1,4 @@
+import React from 'react';
 import {useCallback, useEffect, useState} from 'react';
 import {ActivityToastStack} from './components/ActivityToastStack';
 import {AudioQuickFixFlyout} from './components/AudioQuickFixFlyout';
@@ -65,11 +66,11 @@ import {VideoHubOverview} from './pages/VideoHubOverview';
 
 type MusicTabId = 'folders' | 'auditor' | 'discs' | 'triage' | 'apply' | 'aliases';
 
-class PipelineErrorBoundary extends Component<
-  { children: ReactNode; onReset?: () => void },
+class PipelineErrorBoundary extends React.Component<
+  { children: React.ReactNode; onReset?: () => void },
   { error: Error | null }
 > {
-  constructor(props: { children: ReactNode; onReset?: () => void }) {
+  constructor(props: { children: React.ReactNode; onReset?: () => void }) {
     super(props);
     this.state = { error: null };
   }
@@ -101,8 +102,7 @@ class PipelineErrorBoundary extends Component<
     return this.props.children;
   }
 }
-
-function AppShell() {
+function AppShell()) {
   const {mode, resolvedTheme, setMode} = useTheme();
   const pipelineStream = usePipelineStream();
   const {
