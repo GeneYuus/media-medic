@@ -947,6 +947,78 @@ class TestMMPass7PipelineHardening(unittest.TestCase):
                 for pi in p_items:
                     self.assertTrue(is_writable_audio_format(pi["current_path"]))
 
+    def test_7b_unsupported_only_folder_with_header_errors_never_emits_open_findings(self) -> None:
+        """
+        Regression test for mutagen-enabled environments where minimal .wav/.aiff/.aif/.alac
+        files record a header_error during scanning: unsupported-only folders must NEVER emit
+        open findings in detect_music_anomalies() and must only appear in unsupported_format_skips.
+        """
+        unsupported_dir = self.music_root / "OnlyWav Artist" / "Studio Masters"
+        wav_file = _make_minimal_wav(unsupported_dir / "01 - Track.wav")
+        aiff_file = _make_minimal_aiff(unsupported_dir / "02 - Track.aiff")
+        aif_file = _make_minimal_aiff(unsupported_dir / "03 - Track.aif")
+        alac_file = _make_minimal_alac(unsupported_dir / "04 - Track.alac")
+
+        # Also verify a mixed folder where sibling .aiff has a header_error doesn't leak a finding
+        mixed_dir = self.music_root / "Clean Artist" / "Clean Album"
+        clean_mp3 = _make_mp3(
+            mixed_dir / "01 - Song.mp3",
+            artist="Clean Artist",
+            album_artist="Clean Artist",
+            album="Clean Album",
+            title="Song",
+        )
+        mixed_aiff = _make_minimal_aiff(mixed_dir / "02 - Bonus.aiff")
+
+        scan_music_sovereignty(music_root=self.music_root, db_path=self.db_path)
+
+        # Simulate mutagen parser exceptions recorded as header_error on non-writable tracks
+        # plus an explicitly seeded .aif track row and AppleDouble sidecar inside the unsupported-only folder.
+        with db_write_session(self.db_path) as conn:
+            frow = conn.execute(
+                "SELECT id FROM music_folders WHERE rel_path = ?",
+                ("OnlyWav Artist/Studio Masters",),
+            ).fetchone()
+            assert frow is not None
+            fid = int(frow["id"])
+            conn.execute(
+                "UPDATE music_folders SET appledouble_files_json = ? WHERE id = ?",
+                (json.dumps(["._01 - Track.wav"]), fid),
+            )
+            st_aif = aif_file.stat()
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO music_tracks (
+                    folder_id, cluster_root_rel_path, path, rel_path, filename, format,
+                    mtime, file_size, header_error, scanned_at
+                ) VALUES (?, ?, ?, ?, ?, 'aif', ?, ?, 'AIFF: missing COMM chunk', '2026-01-01T00:00:00Z')
+                """,
+                (
+                    fid,
+                    "OnlyWav Artist/Studio Masters",
+                    aif_file.as_posix(),
+                    "OnlyWav Artist/Studio Masters/03 - Track.aif",
+                    aif_file.name,
+                    float(st_aif.st_mtime),
+                    int(st_aif.st_size),
+                ),
+            )
+            for pth in (wav_file, aiff_file, alac_file, mixed_aiff):
+                conn.execute(
+                    "UPDATE music_tracks SET header_error = 'mutagen parse error' WHERE path = ?",
+                    (pth.as_posix(),),
+                )
+
+        audit = run_music_audit(db_path=self.db_path)
+        open_findings = list_music_audit_findings(db_path=self.db_path, status="open")["items"]
+        self.assertEqual(open_findings, [])
+        self.assertEqual(audit["total_open"], 0)
+        self.assertGreaterEqual(audit["total_unsupported_format_skips"], 5)
+        skipped_paths = {s["path"] for s in audit["unsupported_format_skips"]}
+        for pth in (wav_file, aiff_file, aif_file, alac_file, mixed_aiff):
+            self.assertIn(pth.as_posix(), skipped_paths)
+        self.assertNotIn(clean_mp3.as_posix(), skipped_paths)
+
     def test_8_suppress_applied_and_dismissed_findings_across_rescans_until_changed(self) -> None:
         # 1) Dismissed finding target
         boc_dir = self.music_root / "Boards of Canada" / "Geogaddi"

@@ -741,14 +741,14 @@ def _pick_solo_title_from_split(
 def _is_suspect_track_for_probe(track: dict[str, Any]) -> bool:
     """
     Probe only suspect writable tracks with missing metadata or recorded header errors
-    so full-library audits stay strictly < 1s and non-writable formats (.wav/.aiff/.alac)
+    so full-library audits stay strictly < 1s and non-writable formats (.wav/.aiff/.aif/.alac)
     are not falsely flagged as corrupt containers.
     """
-    if track.get("header_error"):
-        return True
     path_str = str(track.get("path") or track.get("filename") or "")
     if not is_writable_audio_format(path_str):
         return False
+    if track.get("header_error"):
+        return True
     bitrate = track.get("bitrate")
     has_any_tag = any(
         bool((track.get(k) or "").strip())
@@ -831,6 +831,24 @@ def detect_music_anomalies(
 
         tracks_by_scope[scope_rel].append(track)
         scope_folder_map[scope_rel] = scope_folder
+
+    # Identify folders/scopes containing exclusively non-writable audio formats
+    # (.wav, .aiff, .aif, .alac) so they never emit open findings in any detector
+    # and are surfaced only via unsupported_format_skips.
+    unsupported_only_scopes: set[str] = set()
+    unsupported_only_folder_ids: set[int] = set()
+    for scope_rel, scope_tracks in tracks_by_scope.items():
+        if scope_tracks and not any(
+            is_writable_audio_format(str(t.get("path") or t.get("filename") or ""))
+            for t in scope_tracks
+        ):
+            unsupported_only_scopes.add(scope_rel)
+            scope_folder = scope_folder_map.get(scope_rel)
+            if scope_folder is not None:
+                unsupported_only_folder_ids.add(int(scope_folder["id"]))
+            for t in scope_tracks:
+                if t.get("folder_id") is not None:
+                    unsupported_only_folder_ids.add(int(t["folder_id"]))
 
     findings: list[MusicAuditFinding] = []
     seen_fingerprints: set[str] = set()
@@ -1229,6 +1247,8 @@ def detect_music_anomalies(
     scope_has_flat_prefix: dict[str, bool] = {}
 
     for scope_rel, tracks in tracks_by_scope.items():
+        if scope_rel in unsupported_only_scopes:
+            continue
         folder = scope_folder_map[scope_rel]
         if str(folder.get("role")) == FolderRole.DUMP_OR_SINGLES_CONTAINER.value:
             continue
@@ -1370,6 +1390,8 @@ def detect_music_anomalies(
     by_base_album_all: dict[str, list[str]] = defaultdict(list)
 
     for scope_rel, tracks in tracks_by_scope.items():
+        if scope_rel in unsupported_only_scopes:
+            continue
         folder = scope_folder_map[scope_rel]
         if str(folder.get("role")) == FolderRole.DUMP_OR_SINGLES_CONTAINER.value:
             continue
@@ -1459,6 +1481,8 @@ def detect_music_anomalies(
     for folder in folder_rows:
         folder_id = int(folder["id"])
         rel_path = str(folder["rel_path"])
+        if folder_id in unsupported_only_folder_ids or rel_path in unsupported_only_scopes:
+            continue
         raw_json = folder.get("appledouble_files_json") or "[]"
         try:
             ad_names = json.loads(raw_json) if isinstance(raw_json, str) else list(raw_json)
@@ -1502,6 +1526,8 @@ def detect_music_anomalies(
 
     # 7b. Any ._* entries directly present in music_tracks (e.g. fixture imports)
     for track in appledouble_track_rows:
+        if int(track["folder_id"]) in unsupported_only_folder_ids:
+            continue
         fname = str(track.get("filename") or Path(str(track.get("path") or "")).name)
         if not is_audio_or_audio_appledouble(fname):
             continue
@@ -1537,6 +1563,11 @@ def detect_music_anomalies(
         if fname.startswith("._"):
             continue
         if not is_audio_or_audio_appledouble(fname):
+            continue
+        path_str = str(track.get("path") or fname)
+        if not is_writable_audio_format(path_str):
+            continue
+        if int(track["folder_id"]) in unsupported_only_folder_ids:
             continue
         err = track.get("header_error")
         if not err and probe_suspect_headers and _is_suspect_track_for_probe(track):

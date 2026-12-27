@@ -1712,11 +1712,33 @@ def api_maintenance_archives(
     return list_archive_logs(scope=scope, limit=limit, db_path=get_db_path())
 
 
-@app.get("/api/maintenance/archives/{filename}")
+@app.get("/api/maintenance/archives/{filename:path}")
 def api_maintenance_archive_detail(
     filename: str,
+    request: Request,
     download: bool = Query(default=False),
 ):
+    raw_path = request.scope.get("raw_path")
+    raw_tail = ""
+    if isinstance(raw_path, (bytes, bytearray)):
+        raw_str = raw_path.decode("utf-8", errors="ignore").split("?", 1)[0]
+        prefix = "/api/maintenance/archives/"
+        if prefix in raw_str:
+            raw_tail = raw_str.split(prefix, 1)[1]
+    raw_tail_lower = raw_tail.lower()
+    if (
+        not filename
+        or ".." in filename
+        or "/" in filename
+        or "\\" in filename
+        or ".." in raw_tail
+        or "/" in raw_tail
+        or "\\" in raw_tail
+        or "%2f" in raw_tail_lower
+        or "%5c" in raw_tail_lower
+        or "%2e%2e" in raw_tail_lower
+    ):
+        raise HTTPException(status_code=400, detail="Invalid archive log filename")
     try:
         entry = read_archive_log(filename, db_path=get_db_path())
     except ValueError as exc:
@@ -1734,6 +1756,20 @@ def api_maintenance_archive_detail(
     return entry
 
 
+@app.api_route(
+    "/api/{rest:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+    include_in_schema=False,
+)
+@app.api_route(
+    "/api",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+    include_in_schema=False,
+)
+def api_not_found(rest: str = ""):
+    raise HTTPException(status_code=404, detail="Not Found")
+
+
 # Mount built React/Vite SPA static bundle in production container
 _static_dir = resolve_static_dir()
 if _static_dir.exists() and (_static_dir / "index.html").exists():
@@ -1743,9 +1779,10 @@ if _static_dir.exists() and (_static_dir / "index.html").exists():
 
     @app.get("/{full_path:path}")
     def serve_spa(full_path: str):
-        if full_path.startswith("api/"):
-            return {"detail": "Not Found"}
-        candidate = (_static_dir / full_path).resolve()
+        normalized = full_path.lstrip("/")
+        if normalized == "api" or normalized.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not Found")
+        candidate = (_static_dir / normalized).resolve()
         try:
             candidate.relative_to(_static_dir.resolve())
             if candidate.is_file():

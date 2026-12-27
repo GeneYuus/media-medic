@@ -515,8 +515,21 @@ class TestPass13FastApiEndpoints(unittest.TestCase):
         self.assertEqual(dl_resp.status_code, 200)
         self.assertIn("attachment", dl_resp.headers.get("content-disposition", ""))
 
-        bad_resp = self.client.get("/api/maintenance/archives/..%2Fmedia_medic.db")
-        self.assertIn(bad_resp.status_code, (400, 404))
+        for bad_url in (
+            "/api/maintenance/archives/..%2Fmedia_medic.db",
+            "/api/maintenance/archives/sub/file.json",
+            "/api/maintenance/archives/bad%5Cname.json",
+            "/api/maintenance/archives/..hidden.json",
+        ):
+            bad_resp = self.client.get(bad_url)
+            self.assertEqual(bad_resp.status_code, 400, f"Expected 400 for {bad_url}, got {bad_resp.status_code}")
+
+        # Unmatched /api/* routes must return HTTP 404 JSON (never SPA index.html with 200)
+        for missing_api in ("/api/nonexistent-endpoint", "/api/maintenance/unknown", "/api"):
+            missing_resp = self.client.get(missing_api)
+            self.assertEqual(missing_resp.status_code, 404, f"Expected 404 for {missing_api}")
+            self.assertIn("application/json", missing_resp.headers.get("content-type", ""))
+            self.assertEqual(missing_resp.json().get("detail"), "Not Found")
 
 
 class TestPass13PortabilityAndHygiene(unittest.TestCase):
