@@ -642,6 +642,16 @@ def classify_video_origin(
     # CRITICAL FAIL-SAFE: Untracked files with `und` audio tags must lock REVIEW_REQUIRED
     if has_und_audio:
         named_non_eng = [l for l in normalized_langs if l not in {"und", "eng"}]
+        if cue_lang == "eng" and not named_non_eng and not has_dual_cue:
+            reasons.append("Auto-grabbed English origin from filename cue despite 'und' audio tags")
+            return OriginClassification(
+                origin_lang="eng",
+                origin_confidence=0.80,
+                origin_source="filename_cue",
+                is_foreign_film=False,
+                review_required=False,
+                reasons=tuple(reasons),
+            )
         if cue_lang and cue_lang != "eng":
             candidate_lang = cue_lang
             conf = 0.72
