@@ -40,6 +40,20 @@ from .video_auditor import (
 SPEED_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)x", re.I)
 
 
+def resolve_bluray_source(src_path: Path) -> Path:
+    """Resolve BDMV folders or .m2ts streams to a single remuxable file; reject unmounted .iso."""
+    if src_path.is_file() and src_path.suffix.lower() == ".iso":
+        raise ValueError(f"Unmounted Blu-ray ISO is not directly remuxable by FFmpeg: {src_path}")
+    if src_path.is_dir():
+        stream_dir = src_path / "BDMV" / "STREAM"
+        search_root = stream_dir if stream_dir.is_dir() else src_path
+        candidates = [f for f in search_root.rglob("*.m2ts") if f.is_file()]
+        if not candidates:
+            raise FileNotFoundError(f"No .m2ts streams found under Blu-ray folder: {src_path}")
+        return max(candidates, key=lambda f: f.stat().st_size)
+    return src_path
+
+
 class InsufficientDiskSpaceError(RuntimeError):
     """Raised when disk-space preflight fails before launching FFmpeg."""
 
@@ -1208,21 +1222,7 @@ class VideoJobWorker:
                     (now_iso, now_iso, int(row["id"])),
                 )
 
-    def resolve_bluray_source(src_path: Path) -> Path:
-    """Resolve BDMV folders or .m2ts streams to a single remuxable file; reject unmounted .iso."""
-    if src_path.is_file() and src_path.suffix.lower() == ".iso":
-        raise ValueError(f"Unmounted Blu-ray ISO is not directly remuxable by FFmpeg: {src_path}")
-    if src_path.is_dir():
-        stream_dir = src_path / "BDMV" / "STREAM"
-        search_root = stream_dir if stream_dir.is_dir() else src_path
-        candidates = [f for f in search_root.rglob("*.m2ts") if f.is_file()]
-        if not candidates:
-            raise FileNotFoundError(f"No .m2ts streams found under Blu-ray folder: {src_path}")
-        return max(candidates, key=lambda f: f.stat().st_size)
-    return src_path
-
-
-async def start(self, db_path: Optional[Path] = None) -> None:
+    async def start(self, db_path: Optional[Path] = None) -> None:
         if self._task is not None and not self._task.done():
             return
         target_db = db_path or get_db_path()
