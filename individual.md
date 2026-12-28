@@ -21,3 +21,9 @@ Execute these passes in order inside `D:\Jellyserve\music-curator\src` (branch `
 - Run `python3 -m unittest discover -s tests -t tests -p "test_*.py"`.
 - Run `docker compose config --quiet` in `D:\Jellyserve` and rebuild/recreate `media-medic`.
 - Run a zero-secret / zero-private-IP check on `git diff` before pushing.
+
+## Automatic Missing-Path Pruning Guardrail
+- Wire prune_missing_video_files() into video audit/rescan and post-refresh ackend/sync.py hooks.
+- Skip any ideo_files.id with an active ideo_jobs row (queued, unning, emuxing, swapping) or active staging/backup reference.
+- Confine pruning to configured media roots (/media/movies, /media/tv, ARR_PATH_MAPS targets) with PRAGMA foreign_keys = ON, chunked DELETEs, and dry_run=True support.
+- Exclude LOW-only findings (AUDIO_FOREIGN_DUB_BLOAT, COVER_ART_VIDEO_STREAM, SUBTITLE_BLOAT_STRIPPABLE) from "Needs Remux" filters when stereo AAC is already compatible.

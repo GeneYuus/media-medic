@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import json
 import os
@@ -2203,6 +2203,84 @@ def override_video_origin(
     }
 
 
+ACTIVE_VIDEO_JOB_STATUSES = ("queued", "running", "remuxing", "swapping")
+
+
+def _is_under_any_root(path_str: str, allowed_roots: Sequence[Path]) -> bool:
+    try:
+        resolved = Path(path_str).resolve()
+    except OSError:
+        return False
+    for root in allowed_roots:
+        try:
+            root_resolved = root.resolve()
+            if resolved == root_resolved or resolved.is_relative_to(root_resolved):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def prune_missing_video_files(
+    *,
+    db_path: Path,
+    allowed_roots: Sequence[Path] = (Path("/media/movies"), Path("/media/tv")),
+    dry_run: bool = False,
+    chunk_size: int = 200,
+) -> dict[str, object]:
+    """Remove orphaned video_files rows whose paths no longer exist on disk, skipping active jobs."""
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("PRAGMA foreign_keys = ON")
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(video_files)").fetchall()}
+        path_col = "path" if "path" in cols else ("file_path" if "file_path" in cols else None)
+        if not path_col:
+            return {"checked": 0, "pruned": 0, "skipped_active": 0, "dry_run": dry_run, "sample_pruned": []}
+
+        rows = conn.execute(f"SELECT id, {path_col} FROM video_files").fetchall()
+        active_ids = {
+            r[0]
+            for r in conn.execute(
+                f"SELECT DISTINCT video_file_id FROM video_jobs WHERE status IN ({','.join('?' for _ in ACTIVE_VIDEO_JOB_STATUSES)})",
+                ACTIVE_VIDEO_JOB_STATUSES,
+            ).fetchall()
+        }
+        to_prune: list[tuple[int, str]] = []
+        skipped_active = 0
+        for vid, path_str in rows:
+            if not path_str or not _is_under_any_root(str(path_str), allowed_roots):
+                continue
+            try:
+                exists = Path(str(path_str)).exists()
+            except OSError:
+                continue
+            if exists:
+                continue
+            if vid in active_ids:
+                skipped_active += 1
+                continue
+            to_prune.append((int(vid), str(path_str)))
+
+        if not dry_run and to_prune:
+            ids = [vid for vid, _ in to_prune]
+            step = max(1, int(chunk_size))
+            for i in range(0, len(ids), step):
+                batch = ids[i : i + step]
+                placeholders = ",".join("?" for _ in batch)
+                conn.execute(f"DELETE FROM video_files WHERE id IN ({placeholders})", batch)
+            conn.commit()
+
+        return {
+            "checked": len(rows),
+            "pruned": len(to_prune),
+            "skipped_active": skipped_active,
+            "dry_run": dry_run,
+            "sample_pruned": [p for _, p in to_prune[:10]],
+        }
+    finally:
+        conn.close()
+
+
 def reprobe_video_files(
     video_file_ids: list[int],
     *,
@@ -2276,4 +2354,5 @@ def reprobe_video_files(
         "items": items,
         "errors": errors,
     }
+
 

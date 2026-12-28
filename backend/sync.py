@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import asyncio
 import json
@@ -39,10 +39,10 @@ JellyfinScope = Literal["music", "movies", "tv", "video", "all"]
 CONTROL4_SMB_PATH = r"\\192.168.10.178\Music"
 
 JELLYFIN_AUTH_ERROR_MSG = (
-    "Jellyfin rejected the API key (HTTP 401) — verify JELLYFIN_API_KEY in .env."
+    "Jellyfin rejected the API key (HTTP 401) â€” verify JELLYFIN_API_KEY in .env."
 )
 JELLYFIN_UNAVAILABLE_ERROR_MSG = (
-    "Jellyfin is busy or unreachable (HTTP 503) — confirm the Jellyfin container is running."
+    "Jellyfin is busy or unreachable (HTTP 503) â€” confirm the Jellyfin container is running."
 )
 
 
@@ -896,6 +896,14 @@ async def async_trigger_jellyfin_refresh(
     )
 
 
+def prune_missing_video_files_safe(db_path: Path | None = None) -> None:
+    try:
+        from .db import DEFAULT_DB_PATH
+        from .video_auditor import prune_missing_video_files
+        prune_missing_video_files(db_path=db_path or DEFAULT_DB_PATH, dry_run=False)
+    except Exception:
+        pass
+
 def trigger_jellyfin_video_refresh(
     *,
     scope: Literal["movies", "tv"] = "movies",
@@ -1092,3 +1100,4 @@ __all__ = [
     "trigger_jellyfin_refresh",
     "trigger_jellyfin_video_refresh",
 ]
+
