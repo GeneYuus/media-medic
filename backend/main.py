@@ -1133,6 +1133,94 @@ async def api_webhook_radarr(
 
 
 @app.post("/api/webhooks/sonarr")
+
+
+@app.post("/api/webhooks/seerr")
+async def api_webhook_seerr(
+    request: Request,
+    payload: dict = Body(...),
+) -> dict:
+    try:
+        verify_webhook_secret(request.headers)
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+    event = str(
+        payload.get("notification_type")
+        or payload.get("event")
+        or payload.get("type")
+        or "test"
+    )
+    media = payload.get("media") if isinstance(payload.get("media"), dict) else {}
+    req_info = payload.get("request") if isinstance(payload.get("request"), dict) else {}
+    subject = str(
+        payload.get("subject")
+        or media.get("tmdbId")
+        or payload.get("message")
+        or "Seerr Event"
+    )
+    media_type = str(media.get("media_type") or payload.get("media_type") or "movie")
+    tmdb_id = media.get("tmdbId")
+
+    try:
+        import sqlite3
+        from datetime import datetime, timezone
+        from .webhook_tracker import get_event_hub
+
+        db_path = get_db_path()
+        now = datetime.now(timezone.utc).isoformat()
+        trace_key = f"seerr:{media_type}:{tmdb_id or subject.lower().strip()}"
+        stage = "requested"
+        ev_lower = event.lower()
+        if "fail" in ev_lower or "declin" in ev_lower:
+            stage = "failed"
+        elif "avail" in ev_lower:
+            stage = "ready"
+        elif "approv" in ev_lower:
+            stage = "queued"
+
+        conn = sqlite3.connect(str(db_path))
+        try:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(pipeline_traces)").fetchall()}
+            if cols:
+                existing = conn.execute(
+                    "SELECT id FROM pipeline_traces WHERE trace_key = ?",
+                    (trace_key,),
+                ).fetchone()
+                if existing:
+                    conn.execute(
+                        "UPDATE pipeline_traces SET stage = ?, updated_at = ? WHERE id = ?",
+                        (stage, now, existing[0]),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT INTO pipeline_traces (trace_key, title, media_type, source_client, stage, status, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (trace_key, subject, media_type, "seerr", stage, "active" if stage != "failed" else "failed", now),
+                    )
+                conn.commit()
+        finally:
+            conn.close()
+
+        get_event_hub().publish("seerr_event", {
+            "trace_key": trace_key,
+            "title": subject,
+            "media_type": media_type,
+            "event": event,
+            "stage": stage,
+        })
+    except Exception:
+        pass
+
+    return {
+        "ok": True,
+        "source": "seerr",
+        "event": event,
+        "subject": subject,
+        "media_type": media_type,
+        "tmdb_id": tmdb_id,
+        "requested_by": req_info.get("requestedBy_username") or payload.get("requestedBy"),
+    }
+
 async def api_webhook_sonarr(
     request: Request,
     payload: dict = Body(...),
