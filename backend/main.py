@@ -1401,6 +1401,77 @@ async def api_webhook_seerr(
     }
 
 
+
+import os as _os
+import urllib.request as _urlrequest
+
+def _parse_seerr_profile_ids(env_name: str, default: set[int]) -> set[int]:
+    raw = _os.environ.get(env_name, "").strip()
+    if not raw:
+        return default
+    ids = {int(x.strip()) for x in raw.split(",") if x.strip().isdigit()}
+    return ids or default
+
+def _arr_http_json(url: str, api_key: str, method: str = "GET", body: dict | None = None):
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = _urlrequest.Request(
+        url, data=data, method=method,
+        headers={"X-Api-Key": api_key, "Content-Type": "application/json", "Accept": "application/json"},
+    )
+    with _urlrequest.urlopen(req, timeout=10) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+        return json.loads(raw) if raw.strip() else {}
+
+def _maybe_trigger_seerr_profile_search(payload: dict) -> dict:
+    event = str(payload.get("notification_type") or payload.get("eventType") or payload.get("event") or "").upper()
+    if event not in {"MEDIA_APPROVED", "MEDIA_AUTO_APPROVED"}:
+        return {"triggered": False, "reason": f"ignored_event:{event or 'unknown'}"}
+    media = payload.get("media") if isinstance(payload.get("media"), dict) else {}
+    mtype = str(media.get("media_type") or payload.get("media_type") or "").lower()
+    tmdb_id = media.get("tmdbId") or media.get("tmdb_id")
+    tvdb_id = media.get("tvdbId") or media.get("tvdb_id")
+    r_url = _os.environ.get("RADARR_URL", "http://radarr:7878").rstrip("/")
+    r_key = _os.environ.get("RADARR_API_KEY", "").strip()
+    s_url = _os.environ.get("SONARR_URL", "http://sonarr:8989").rstrip("/")
+    s_key = _os.environ.get("SONARR_API_KEY", "").strip()
+    try:
+        if mtype == "movie" and tmdb_id and r_key:
+            auto_ids = _parse_seerr_profile_ids("MEDIA_MEDIC_SEERR_AUTO_MOVIE_PROFILES", {4, 6})
+            rows = _arr_http_json(f"{r_url}/api/v3/movie?tmdbId={tmdb_id}", r_key)
+            mv = rows[0] if isinstance(rows, list) and rows else None
+            if not mv:
+                return {"triggered": False, "reason": "movie_not_in_radarr"}
+            pid = int(mv.get("qualityProfileId") or 0)
+            if pid not in auto_ids:
+                return {"triggered": False, "reason": f"manual_profile:{pid}"}
+            if mv.get("hasFile"):
+                return {"triggered": False, "reason": "already_has_file"}
+            q = _arr_http_json(f"{r_url}/api/v3/queue?pageSize=100", r_key)
+            if any(int(r.get("movieId") or 0) == int(mv["id"]) for r in (q.get("records") or [])):
+                return {"triggered": False, "reason": "already_in_queue"}
+            cmd = _arr_http_json(f"{r_url}/api/v3/command", r_key, "POST", {"name": "MoviesSearch", "movieIds": [int(mv["id"])]})
+            return {"triggered": True, "target": "radarr", "movie_id": mv["id"], "profile_id": pid, "command_id": cmd.get("id")}
+        if mtype in {"tv", "series"} and tvdb_id and s_key:
+            auto_ids = _parse_seerr_profile_ids("MEDIA_MEDIC_SEERR_AUTO_TV_PROFILES", {4, 6})
+            rows = _arr_http_json(f"{s_url}/api/v3/series?tvdbId={tvdb_id}", s_key)
+            sr = rows[0] if isinstance(rows, list) and rows else None
+            if not sr:
+                return {"triggered": False, "reason": "series_not_in_sonarr"}
+            pid = int(sr.get("qualityProfileId") or 0)
+            if pid not in auto_ids:
+                return {"triggered": False, "reason": f"manual_profile:{pid}"}
+            st = sr.get("statistics") or {}
+            if int(st.get("episodeFileCount") or 0) > 0 and int(st.get("percentOfEpisodes") or 0) >= 100:
+                return {"triggered": False, "reason": "series_complete"}
+            q = _arr_http_json(f"{s_url}/api/v3/queue?pageSize=100", s_key)
+            if any(int(r.get("seriesId") or 0) == int(sr["id"]) for r in (q.get("records") or [])):
+                return {"triggered": False, "reason": "already_in_queue"}
+            cmd = _arr_http_json(f"{s_url}/api/v3/command", s_key, "POST", {"name": "SeriesSearch", "seriesId": int(sr["id"])})
+            return {"triggered": True, "target": "sonarr", "series_id": sr["id"], "profile_id": pid, "command_id": cmd.get("id")}
+    except Exception as exc:
+        return {"triggered": False, "reason": f"arr_lookup_error:{exc}"}
+    return {"triggered": False, "reason": "unsupported_or_missing_ids"}
+
 async def api_webhook_seerr(
     request: Request,
     payload: dict = Body(...),
@@ -1476,7 +1547,8 @@ async def api_webhook_seerr(
     except Exception:
         pass
 
-    return {
+    profile_search = _maybe_trigger_seerr_profile_search(payload)
+    return { "profile_search": profile_search,
         "ok": True,
         "source": "seerr",
         "event": event,
