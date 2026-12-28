@@ -1241,9 +1241,25 @@ async def api_webhook_seerr(
                 """,
                 (trace_key, subject, media_type, "seerr", arr_source, stage, status, pct, now, now, json.dumps(stages)),
             )
+        trace_row = conn.execute(
+            "SELECT * FROM pipeline_traces WHERE trace_key = ? ORDER BY id DESC LIMIT 1",
+            (trace_key,),
+        ).fetchone()
+        trace_dict = (
+            {col[0]: trace_row[i] for i, col in enumerate(conn.execute("PRAGMA table_info(pipeline_traces)").fetchall())}
+            if trace_row is not None
+            else None
+        )
         conn.commit()
     finally:
         conn.close()
+
+    if trace_dict:
+        try:
+            from .notifications import get_notification_hub
+            get_notification_hub().handle_pipeline_trace_update(trace_dict)
+        except Exception:
+            pass
 
     get_event_hub().publish("seerr_event", {
         "trace_key": trace_key,
