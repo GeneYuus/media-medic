@@ -413,6 +413,55 @@ def _get_telegram_trace_message(
     }
 
 
+def _find_reusable_telegram_trace_message(
+    event: NotificationEvent,
+    *,
+    db_path: Path,
+) -> Optional[dict[str, Any]]:
+    import re, sqlite3
+    meta = event.metadata or {}
+    raw_title = str(meta.get("title") or event.title or "").strip()
+    media_type = str(meta.get("media_type") or "").strip().lower()
+    if not raw_title:
+        return None
+
+    def _norm_media(s: str) -> str:
+        s = re.sub(r"[._\-]+", " ", s.lower())
+        s = re.sub(r"\(\d{4}\)|\b(19|20)\d{2}\b", " ", s)
+        s = re.sub(
+            r"\b(2160p|1080p|720p|4k|uhd|bluray|bdrip|web[- ]?dl|webrip|hdr10?|dv|dolby[- ]?vision|remux|x264|x265|h264|h265|hevc|av1|ddp?5?\.?1|truehd|atmos|dts[- ]?hd|aac|multi|proper|repack)\b",
+            " ",
+            s,
+        )
+        s = re.sub(r"-[a-z0-9]+$", "", s)
+        return re.sub(r"\s+", " ", s).strip()
+
+    target_norm = _norm_media(raw_title)
+    if not target_norm:
+        return None
+
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            "SELECT id, title, media_type FROM pipeline_traces ORDER BY id DESC LIMIT 120"
+        ).fetchall()
+        for r in rows:
+            r_type = str(r["media_type"] or "").strip().lower()
+            if media_type and r_type and r_type != media_type:
+                continue
+            r_norm = _norm_media(str(r["title"] or ""))
+            if not r_norm:
+                continue
+            if r_norm == target_norm or target_norm in r_norm or r_norm in target_norm:
+                msg = _get_telegram_trace_message(f"trace:{r['id']}", db_path=db_path)
+                if msg and int(msg.get("message_id") or 0) > 0:
+                    return msg
+    finally:
+        conn.close()
+    return None
+
+
 def _upsert_telegram_trace_message(
     *,
     trace_id: str,
@@ -724,6 +773,8 @@ class TelegramAdapter(BaseNotificationAdapter):
         summary = scrub_secrets(f"{event.title} [{event.stage}] {event.progress_pct:.0f}%", cfg)
 
         existing = _get_telegram_trace_message(event.trace_id, db_path=target_db)
+        if not existing:
+            existing = _find_reusable_telegram_trace_message(event, db_path=target_db)
         same_chat = bool(
             existing
             and existing["chat_id"] in {chat_fp, chat_id}
