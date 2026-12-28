@@ -1379,7 +1379,7 @@ def build_event_from_pipeline_trace(trace: dict[str, Any]) -> Optional[Notificat
     if not isinstance(trace, dict):
         return None
     stage = str(trace.get("current_stage") or "").strip().lower()
-    if not stage or stage in {"downloading", "imported", "probing", "skipped_loop"}:
+    if not stage or stage in {"skipped_loop"}:
         return None
 
     raw_id = trace.get("id")
@@ -1397,12 +1397,29 @@ def build_event_from_pipeline_trace(trace: dict[str, Any]) -> Optional[Notificat
     if stages_list and isinstance(stages_list[-1], dict):
         latest_detail = str(stages_list[-1].get("detail") or "").strip()
 
-    if stage == "downloaded":
+    if stage in {"seerr_requested", "seerr_approved"}:
+        event_type = "remux_progress"
+        severity = "info"
+        arr_src = str(trace.get("arr_source") or ("sonarr" if str(trace.get("media_type") or "").lower() == "tv" else "radarr"))
+        detail = latest_detail or f"Seerr -> {arr_src} ({stage})"
+    elif stage == "downloading":
+        event_type = "remux_progress"
+        severity = "info"
+        src_client = str(trace.get("source_client") or "downloader")
+        detail = latest_detail or f"Downloading via {src_client} ({progress_pct:.1f}%)"
+    elif stage in {"imported", "probing"}:
+        event_type = "remux_progress"
+        severity = "info"
+        arr_src = str(trace.get("arr_source") or "arr")
+        detail = latest_detail or f"{arr_src} -> {stage}"
+    elif stage == "downloaded":
         event_type = "download_complete"
         severity = "info"
         detail = latest_detail or f"Downloaded via {trace.get('source_client') or 'client'}"
     elif stage == "arr_refresh_triggered":
-        return None
+        event_type = "remux_progress"
+        severity = "info"
+        detail = latest_detail or "Arr library refresh triggered"
     elif stage in {"remux_queued", "remuxing", "swapping", "jellyfin_refreshing"}:
         event_type = "remux_progress"
         severity = "info"
