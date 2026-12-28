@@ -1151,6 +1151,123 @@ async def api_webhook_seerr(
         or payload.get("type")
         or "test"
     )
+    ev_lower = event.lower()
+    if "test" in ev_lower:
+        return {"ok": True, "source": "seerr", "event": event, "ignored": "test_notification"}
+
+    media = payload.get("media") if isinstance(payload.get("media"), dict) else {}
+    req_info = payload.get("request") if isinstance(payload.get("request"), dict) else {}
+    subject = str(
+        payload.get("subject")
+        or media.get("tmdbId")
+        or payload.get("message")
+        or "Seerr Event"
+    ).strip()
+    media_type = str(media.get("media_type") or payload.get("media_type") or "movie").lower()
+    tmdb_id = media.get("tmdbId")
+
+    stage = "seerr_requested"
+    status = "active"
+    pct = 5.0
+    if "fail" in ev_lower or "declin" in ev_lower:
+        stage = "failed"
+        status = "failed"
+        pct = 0.0
+    elif "avail" in ev_lower:
+        stage = "ready"
+        status = "ready"
+        pct = 100.0
+    elif "approv" in ev_lower:
+        stage = "seerr_approved"
+        pct = 10.0
+
+    import json, re, sqlite3
+    from datetime import datetime, timezone
+    from .webhook_tracker import get_event_hub
+
+    def _norm(s: str) -> str:
+        s = re.sub(r"[\._\-]+", " ", s.lower())
+        s = re.sub(r"\(\d{4}\)", "", s)
+        return re.sub(r"[^a-z0-9]+", " ", s).strip()
+
+    now = datetime.now(timezone.utc).isoformat()
+    norm_subject = _norm(subject)
+    trace_key = f"seerr:{media_type}:{tmdb_id or norm_subject or 'unknown'}"
+
+    conn = sqlite3.connect(str(get_db_path()))
+    try:
+        rows = conn.execute(
+            "SELECT id, trace_key, title, stages_json, progress_pct, status FROM pipeline_traces ORDER BY id DESC LIMIT 50"
+        ).fetchall()
+        matched = None
+        for r in rows:
+            if r[1] == trace_key or (norm_subject and norm_subject in _norm(str(r[2] or ""))):
+                matched = r
+                break
+
+        if matched:
+            tid, existing_key, _, stages_raw, cur_pct, cur_status = matched
+            try:
+                stages = json.loads(stages_raw or "{}")
+            except Exception:
+                stages = {}
+            stages["seerr"] = {"event": event, "stage": stage, "at": now}
+            new_pct = max(float(cur_pct or 0.0), pct)
+            new_status = "failed" if status == "failed" else (cur_status or status)
+            conn.execute(
+                "UPDATE pipeline_traces SET current_stage = ?, status = ?, progress_pct = ?, stages_json = ?, updated_at = ? WHERE id = ?",
+                (stage, new_status, new_pct, json.dumps(stages), now, tid),
+            )
+            trace_key = existing_key
+        else:
+            stages = {"seerr": {"event": event, "stage": stage, "at": now}}
+            conn.execute(
+                """
+                INSERT INTO pipeline_traces
+                (trace_key, title, media_type, source_client, current_stage, status, progress_pct, started_at, updated_at, stages_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (trace_key, subject, media_type, "seerr", stage, status, pct, now, now, json.dumps(stages)),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    get_event_hub().publish("seerr_event", {
+        "trace_key": trace_key,
+        "title": subject,
+        "media_type": media_type,
+        "event": event,
+        "stage": stage,
+    })
+
+    return {
+        "ok": True,
+        "source": "seerr",
+        "trace_key": trace_key,
+        "event": event,
+        "subject": subject,
+        "media_type": media_type,
+        "tmdb_id": tmdb_id,
+        "requested_by": req_info.get("requestedBy_username") or payload.get("requestedBy"),
+    }
+
+
+async def api_webhook_seerr(
+    request: Request,
+    payload: dict = Body(...),
+) -> dict:
+    try:
+        verify_webhook_secret(request.headers)
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+    event = str(
+        payload.get("notification_type")
+        or payload.get("event")
+        or payload.get("type")
+        or "test"
+    )
     media = payload.get("media") if isinstance(payload.get("media"), dict) else {}
     req_info = payload.get("request") if isinstance(payload.get("request"), dict) else {}
     subject = str(
