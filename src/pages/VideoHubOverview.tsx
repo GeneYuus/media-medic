@@ -322,6 +322,38 @@ export function VideoHubOverview({
     [selectedVideos],
   );
 
+
+  const selectedTranscodeable = useMemo(
+    () => selectedVideos.filter((v) => v.roku_status === 'VIDEO_TRANSCODE_NEEDED'),
+    [selectedVideos],
+  );
+
+  const handleBulkQueueTranscode = async () => {
+    const ids = selectedTranscodeable.map((v) => v.id);
+    if (ids.length === 0 || bulkBusy) return;
+    setBulkBusy(true);
+    const actId = startActivity({
+      kind: 'bulk_op',
+      label: `Queue Transcode (${ids.length})`,
+      stage: 'Queueing',
+      percent: null,
+    });
+    try {
+      const res = await enqueueVideoJobs({
+        video_file_ids: ids,
+        allow_video_transcode: true,
+      });
+      completeActivity(actId, `Queued ${res.enqueued} transcode job(s)`, 'Queued');
+      selection.clear();
+      await loadData();
+      onJobsChanged();
+    } catch (err) {
+      failActivity(actId, err instanceof Error ? err.message : 'Failed to queue transcode jobs');
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
   const handleScan = async () => {
     setScanning(true);
     const actId = startActivity({
@@ -672,6 +704,32 @@ export function VideoHubOverview({
                     Queue Selected ({selectedRemuxable.length})
                   </span>
                 </button>
+                {selectedReviewRequired.length > 0 ? (
+                  <button
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={() => setOriginPickerOpen(true)}
+                    className="fluent-btn-secondary h-[30px] px-3 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                  >
+                    <Globe className="h-3 w-3" aria-hidden="true" />
+                    <span className="fluent-tabular">
+                      Confirm Origin ({selectedReviewRequired.length})
+                    </span>
+                  </button>
+                ) : null}
+                {selectedTranscodeable.length > 0 ? (
+                  <button
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={() => void handleBulkQueueTranscode()}
+                    className="fluent-btn-secondary h-[30px] px-3 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                  >
+                    <Play className="h-3 w-3" aria-hidden="true" />
+                    <span className="fluent-tabular">
+                      Queue Transcode ({selectedTranscodeable.length})
+                    </span>
+                  </button>
+                ) : null}
               </div>
             </div>
 
