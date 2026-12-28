@@ -1214,8 +1214,14 @@ async def api_webhook_seerr(
         if matched:
             tid, existing_key, _, _, existing_arr, stages_raw, cur_pct, cur_status = matched
             try:
-                stages = json.loads(stages_raw or "{}")
+                parsed_stages = json.loads(stages_raw or "{}")
             except Exception:
+                parsed_stages = {}
+            if isinstance(parsed_stages, dict):
+                stages = parsed_stages
+            elif isinstance(parsed_stages, list):
+                stages = {"history": parsed_stages}
+            else:
                 stages = {}
             stages["seerr"] = {"event": event, "stage": stage, "arr_source": arr_source, "at": now}
             new_pct = max(float(cur_pct or 0.0), pct)
