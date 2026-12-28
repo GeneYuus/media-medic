@@ -1225,7 +1225,7 @@ class TestMMPass12WebhookDedupeAndRouting(unittest.TestCase):
             }
             profile_calls: list[dict[str, Any]] = []
 
-            def _fake_profile_search(payload: dict[str, Any]) -> dict[str, Any]:
+            def _fake_profile_search(payload: dict[str, Any], **_kw: Any) -> dict[str, Any]:
                 profile_calls.append(payload)
                 return {"triggered": True, "action": "profile_search"}
 

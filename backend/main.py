@@ -1646,8 +1646,7 @@ async def api_pipeline_trace_arr_refresh(trace_id: int) -> dict:
     )
     updated = record_trace_operator_action(
         trace_id,
-        action="arr_refresh",
-        note=note,
+        detail=note,
         db_path=db_path,
     )
     return {
@@ -1688,9 +1687,8 @@ async def api_pipeline_trace_jellyfin_scan(trace_id: int) -> dict:
 
     updated = record_trace_operator_action(
         trace_id,
-        action="jellyfin_scan",
-        note=f"Operator triggered Jellyfin {scope} scan ({res.message})",
-        jellyfin_refreshed=bool(res.refreshed),
+        detail=f"Operator triggered Jellyfin {scope} scan ({res.message})",
+        jellyfin_refreshed=bool(res.ok),
         jellyfin_status_code=res.status_code,
         db_path=db_path,
     )

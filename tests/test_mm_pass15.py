@@ -692,12 +692,14 @@ class TestMMPass15SSEAndOperatorActions(unittest.TestCase):
 
             async def _fake_jf_refresh(**kwargs: Any) -> JellyfinSyncResponse:
                 return JellyfinSyncResponse(
-                    refreshed=True,
+                    ok=True,
                     status_code=204,
-                    message="Triggered tv library scan",
+                    target="http://jellyfin:8096",
                     scope=kwargs.get("scope", "tv"),
-                    target_library_ids=["tv-lib-1"],
-                    library_name="TV Shows",
+                    library_id="tv-lib-1",
+                    already_running=False,
+                    message="Triggered tv library scan",
+                    triggered_at="2026-12-28T00:00:00Z",
                 )
 
             with patch("backend.main.async_trigger_jellyfin_refresh", side_effect=_fake_jf_refresh):
