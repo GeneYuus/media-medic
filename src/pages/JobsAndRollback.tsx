@@ -28,6 +28,7 @@ import {
   deleteVideoJobBackup,
   fetchMusicRollbackBatches,
   fetchStagingBackupsUsage,
+  fetchStagingStatus,
   fetchVideoBackupPrefs,
   fetchVideoJobs,
   purgeAllVideoBackups,
@@ -37,8 +38,11 @@ import {
   updateVideoBackupPrefs,
   type MusicRollbackBatchRecord,
   type StagingBackupsUsage,
+  type StagingStatusResponse,
+  type VideoBackupsPurgeResponse,
   type VideoJobRecord,
 } from '../lib/api';
+import {StagingDiskGuardPanel} from '../components/StagingDiskGuardPanel';
 import {
   ArchiveConfirmModal,
   ArchiveLogsDrawer,
@@ -71,7 +75,7 @@ function jobTone(
 ): 'success' | 'warning' | 'danger' | 'info' | 'neutral' {
   if (status === 'completed') return 'success';
   if (status === 'running') return 'info';
-  if (status === 'queued') return 'warning';
+  if (status === 'queued' || status === 'paused_low_disk') return 'warning';
   if (status === 'failed') return 'danger';
   return 'neutral';
 }
@@ -89,7 +93,10 @@ export function JobsAndRollback({
   const [autoWipeBackups, setAutoWipeBackups] = useState(false);
   const [savingAutoWipe, setSavingAutoWipe] = useState(false);
   const [backupsUsage, setBackupsUsage] = useState<StagingBackupsUsage | null>(null);
+  const [stagingStatus, setStagingStatus] = useState<StagingStatusResponse | null>(null);
   const [purgingAll, setPurgingAll] = useState(false);
+  const [includeRemuxWorkOnWipe, setIncludeRemuxWorkOnWipe] = useState(false);
+  const [lastWipeReport, setLastWipeReport] = useState<VideoBackupsPurgeResponse | null>(null);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [confirmPurgeAll, setConfirmPurgeAll] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
@@ -104,14 +111,16 @@ export function JobsAndRollback({
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const [jobsRes, musicRes, usageRes] = await Promise.all([
+        const [jobsRes, musicRes, usageRes, stagingRes] = await Promise.all([
           fetchVideoJobs(),
           fetchMusicRollbackBatches(40).catch(() => ({items: [], total: 0})),
           fetchStagingBackupsUsage().catch(() => null),
+          fetchStagingStatus().catch(() => null),
         ]);
         setJobs(jobsRes.items);
         setMusicBatches(musicRes.items);
         if (usageRes) setBackupsUsage(usageRes);
+        if (stagingRes) setStagingStatus(stagingRes);
       } catch (err) {
         if (!silent) {
           onNotify(err instanceof Error ? err.message : 'Unable to load job queues', 'danger');
@@ -176,7 +185,14 @@ export function JobsAndRollback({
   const liveBackupGbLabel = backupsUsage
     ? `${backupsUsage.total_gb.toFixed(2)} GB`
     : formatGb(reclaimableBytes);
-  const hasAnyBackupsToPurge = liveBackupBytes > 0 || backupJobs.length > 0;
+  const remuxWorkBytes =
+    stagingStatus?.directories.find((d) => d.key === 'remux_work')?.size_bytes ?? 0;
+  const hasAnyBackupsToPurge =
+    liveBackupBytes > 0 ||
+    (backupsUsage?.file_count ?? 0) > 0 ||
+    (backupsUsage?.folder_count ?? 0) > 0 ||
+    backupJobs.length > 0 ||
+    remuxWorkBytes > 0;
 
   const handleToggleAutoWipe = async (next: boolean) => {
     if (savingAutoWipe) return;
@@ -211,19 +227,26 @@ export function JobsAndRollback({
     setPurgingAll(true);
     const actId = startActivity({
       kind: 'bulk_op',
-      label: `Wipe All Backups (${liveBackupGbLabel})`,
+      label: `Wipe All Staging Backups (${liveBackupGbLabel})`,
       stage: 'Deleting',
       percent: null,
     });
     try {
-      const res = await purgeAllVideoBackups();
+      const res = await purgeAllVideoBackups({includeRemuxWork: includeRemuxWorkOnWipe});
       if (res.backups_usage) setBackupsUsage(res.backups_usage);
+      setLastWipeReport(res);
+      const delFiles = res.deleted_files ?? res.purged_count;
+      const delDirs = res.deleted_dirs ?? 0;
+      const freed = res.freed_bytes ?? res.reclaimed_bytes;
+      const skipped = res.skipped_active?.length ?? 0;
+      const errCount = res.errors?.length ?? res.failed ?? 0;
       completeActivity(
         actId,
-        `${res.purged_count} wiped · ${formatGb(res.reclaimed_bytes)} reclaimed in /staging`,
+        `${delFiles} file${delFiles === 1 ? '' : 's'} · ${delDirs} dir${delDirs === 1 ? '' : 's'} removed · ${formatGb(freed)} freed${skipped > 0 ? ` · ${skipped} active skipped` : ''}${errCount > 0 ? ` · ${errCount} error(s)` : ''}`,
       );
       backupSelection.clear();
       setConfirmPurgeAll(false);
+      setIncludeRemuxWorkOnWipe(false);
       await loadAll(true);
       onRefreshSystemInfo();
     } catch (err) {
@@ -440,7 +463,10 @@ export function JobsAndRollback({
           <div className="divide-y divide-border">
             {jobs.map((job) => {
               const activeStage = (job.stage || job.status || '').toLowerCase();
-              const isActive = job.status === 'running' || job.status === 'queued';
+              const isActive =
+                job.status === 'running' ||
+                job.status === 'queued' ||
+                job.status === 'paused_low_disk';
               const busy = busyJobId === job.id;
               return (
                 <div key={job.id} className="p-4 space-y-3">
@@ -454,7 +480,7 @@ export function JobsAndRollback({
                           {job.video_title || `Video #${job.video_file_id}`}
                         </span>
                         <FluentStatusBadge tone={jobTone(job.status)}>
-                          {job.status}
+                          {job.status === 'paused_low_disk' ? 'Paused · Low Disk' : job.status}
                         </FluentStatusBadge>
                         {job.status === 'completed' && job.double_verified && (
                           <FluentStatusBadge
@@ -545,6 +571,14 @@ export function JobsAndRollback({
                     </div>
                   </div>
 
+                  {job.status === 'paused_low_disk' && (
+                    <p className="text-[12px] text-[var(--fluent-warning)]">
+                      {job.error_message ||
+                        'Paused by C:/D: disk-space circuit breaker — will auto-resume when free space recovers.'}{' '}
+                      Auto-resumes automatically once disk floors recover.
+                    </p>
+                  )}
+
                   {job.error_message && !isActive && (
                     <p className="text-[12px] text-[var(--fluent-danger)]">{job.error_message}</p>
                   )}
@@ -554,6 +588,17 @@ export function JobsAndRollback({
           </div>
         )}
       </div>
+
+      {/* Pass 14: C:/D: Disk Guard Telemetry, Staging Explorer & Orphan Sweeper */}
+      <StagingDiskGuardPanel
+        status={stagingStatus}
+        loading={loading}
+        onRefresh={async () => {
+          await loadAll(true);
+          onRefreshSystemInfo();
+        }}
+        onNotify={onNotify}
+      />
 
       {/* Staging Backups (/staging/backups) with Live Disk Telemetry & Storage Controls */}
       <div className="fluent-card overflow-hidden">
@@ -601,6 +646,40 @@ export function JobsAndRollback({
             description="Only deletes /staging/backups/<job> automatically after post-swap byte-size, zero-fill, and ffprobe verification pass."
           />
         </div>
+
+        {lastWipeReport && (
+          <div className="px-4 py-3 border-b border-border bg-[var(--fluent-canvas)]/45 space-y-1 text-[12px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-foreground fluent-tabular">
+                Last Wipe Report: {lastWipeReport.deleted_files ?? lastWipeReport.purged_count}{' '}
+                file{(lastWipeReport.deleted_files ?? lastWipeReport.purged_count) === 1 ? '' : 's'}{' '}
+                deleted · {lastWipeReport.deleted_dirs ?? 0} dir
+                {(lastWipeReport.deleted_dirs ?? 0) === 1 ? '' : 's'} removed ·{' '}
+                {formatGb(lastWipeReport.freed_bytes ?? lastWipeReport.reclaimed_bytes)} freed
+                {(lastWipeReport.skipped_active?.length ?? 0) > 0
+                  ? ` · ${lastWipeReport.skipped_active?.length} active skipped`
+                  : ''}
+                {' · '}/staging/sabnzbd &amp; /staging/rdtclient preserved
+              </span>
+              <button
+                type="button"
+                onClick={() => setLastWipeReport(null)}
+                className="text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+            {lastWipeReport.errors && lastWipeReport.errors.length > 0 && (
+              <div className="text-[11px] text-[var(--fluent-danger)] space-y-0.5">
+                {lastWipeReport.errors.slice(0, 5).map((e) => (
+                  <div key={e.path} className="font-mono truncate">
+                    {e.path}: {e.error}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {backupJobs.length === 0 ? (
           <div className="px-4 py-6 text-center text-[13px] text-muted-foreground">
@@ -872,15 +951,32 @@ export function JobsAndRollback({
       <FrostedConfirmDialog
         open={confirmPurgeAll}
         title={`Wipe all staging backups (${liveBackupGbLabel})?`}
-        description={`This permanently removes every backup file in /staging/backups (reclaiming ${liveBackupGbLabel}) while skipping any active queued/running jobs. Replaced media files in /media are untouched.`}
+        description="Recursively removes leftover backup files, nested directories, and temp artifacts in /staging while strictly preserving /staging/sabnzbd, /staging/rdtclient, and active job files. Replaced media files in /media/* are untouched."
         confirmLabel={
           purgingAll ? 'Wiping…' : `Wipe All (${liveBackupGbLabel})`
         }
         confirmTone="danger"
         busy={purgingAll}
         onConfirm={() => void handlePurgeAllBackups()}
-        onCancel={() => setConfirmPurgeAll(false)}
-      />
+        onCancel={() => {
+          setConfirmPurgeAll(false);
+          setIncludeRemuxWorkOnWipe(false);
+        }}
+      >
+        <label className="flex items-start gap-2.5 p-3 rounded-[8px] border border-border bg-[var(--fluent-canvas)]/45 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={includeRemuxWorkOnWipe}
+            disabled={purgingAll}
+            onChange={(e) => setIncludeRemuxWorkOnWipe(e.target.checked)}
+            className="mt-0.5 h-4 w-4 accent-[var(--fluent-accent)] cursor-pointer"
+          />
+          <span className="text-[12px] text-foreground leading-snug">
+            Also wipe stale leftovers in <span className="font-mono">/remux-work</span>
+            {remuxWorkBytes > 0 ? ` (${formatGb(remuxWorkBytes)} currently on disk)` : ''}
+          </span>
+        </label>
+      </FrostedConfirmDialog>
     </section>
   );
 }

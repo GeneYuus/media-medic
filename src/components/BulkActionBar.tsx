@@ -117,6 +117,7 @@ export interface FrostedConfirmDialogProps {
   confirmLabel: string;
   confirmTone?: 'danger' | 'primary';
   busy?: boolean;
+  children?: ReactNode;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -128,6 +129,7 @@ export function FrostedConfirmDialog({
   confirmLabel,
   confirmTone = 'primary',
   busy = false,
+  children,
   onConfirm,
   onCancel,
 }: FrostedConfirmDialogProps) {
@@ -171,6 +173,8 @@ export function FrostedConfirmDialog({
             {description}
           </p>
         </div>
+
+        {children}
 
         <div className="flex items-center justify-end gap-2 pt-1">
           <button

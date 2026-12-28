@@ -325,6 +325,8 @@ class TestMmPass5VideoWorker(unittest.TestCase):
                 "ALWAYS_USE_STAGING": "true",
                 "STAGING_SPACE_MULTIPLIER": "2.1",
                 "MIN_FREE_SPACE_MULTIPLIER": "1.15",
+                "C_MIN_FREE_GB": "0",
+                "D_MIN_FREE_GB": "0",
                 "JELLYFIN_URL": "http://jellyfin:8096",
                 "JELLYFIN_API_KEY": "jf-test-key",
                 "RADARR_URL": "http://radarr:7878",

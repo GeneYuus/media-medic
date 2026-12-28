@@ -6,6 +6,7 @@ import type {Pass4VideoStore} from './server-mm-pass4';
 type PreviewJobStatus =
   | 'queued'
   | 'running'
+  | 'paused_low_disk'
   | 'completed'
   | 'failed'
   | 'cancelled'
@@ -64,7 +65,10 @@ function resolveTargetOutput(sourcePath: string): string {
 }
 
 function syncCapabilities(job: PreviewVideoJob): PreviewVideoJob {
-  job.can_cancel = job.status === 'queued' || job.status === 'running';
+  job.can_cancel =
+    job.status === 'queued' ||
+    job.status === 'running' ||
+    job.status === 'paused_low_disk';
   job.can_rollback = job.status === 'completed' && job.backup_exists;
   job.can_delete_backup = job.status === 'completed' && job.backup_exists;
   return job;
@@ -75,8 +79,48 @@ export function registerMmPass5Routes(app: Express, pass4Store: Pass4VideoStore)
   const jobs = new Map<number, PreviewVideoJob>();
   let autoWipeSwapBackups = false;
 
+  const stagingRoot = (process.env.STAGING_ROOT || '/staging').replace(/\/+$/, '');
+  const remuxWorkRoot = (process.env.REMUX_WORK_ROOT || '/remux-work').replace(/\/+$/, '');
+  const remuxOutRoot = (process.env.REMUX_OUT_ROOT || '/remux-out').replace(/\/+$/, '');
+  const cMinFreeGb = Number(process.env.C_MIN_FREE_GB || 25);
+  const dMinFreeGb = Number(process.env.D_MIN_FREE_GB || 50);
+  const cPreflightMultiplier = Number(process.env.C_PREFLIGHT_MULTIPLIER || 1.2);
+  const defaultOrphanHours = Number(process.env.STAGING_ORPHAN_HOURS || 24);
+
+  interface PreviewStagingArtifact {
+    path: string;
+    scope: 'staging' | 'remux_work';
+    size_bytes: number;
+    age_hours: number;
+    is_backup?: boolean;
+  }
+
+  let previewArtifacts: PreviewStagingArtifact[] = [
+    {
+      path: `${stagingRoot}/backups/legacy_swap_01/severance_s02e04.bak`,
+      scope: 'staging',
+      size_bytes: 2_415_919_104,
+      age_hours: 38.5,
+      is_backup: true,
+    },
+    {
+      path: `${stagingRoot}/work/aborted_remux_09.mm.part`,
+      scope: 'staging',
+      size_bytes: 912_261_120,
+      age_hours: 31.2,
+      is_backup: false,
+    },
+    {
+      path: `${remuxWorkRoot}/stale_job_42/interrupted_audio.mkv.mm.part`,
+      scope: 'remux_work',
+      size_bytes: 1_342_177_280,
+      age_hours: 29.0,
+      is_backup: false,
+    },
+  ];
+
   function measurePreviewBackupsUsage() {
-    const backupsRoot = path.resolve(process.env.STAGING_ROOT || '/staging', 'backups');
+    const backupsRoot = path.resolve(stagingRoot, 'backups');
     let totalBytes = 0;
     let fileCount = 0;
     let folderCount = 0;
@@ -104,19 +148,243 @@ export function registerMmPass5Routes(app: Express, pass4Store: Pass4VideoStore)
       }
     }
     if (totalBytes === 0) {
+      for (const art of previewArtifacts) {
+        if (art.scope === 'staging') {
+          totalBytes += art.size_bytes;
+          fileCount += 1;
+        }
+      }
       for (const j of jobs.values()) {
         if (j.backup_exists && j.backup_size_bytes) {
           totalBytes += j.backup_size_bytes;
           fileCount += 1;
         }
       }
+      if (fileCount > 0 && folderCount === 0) {
+        folderCount = 1;
+      }
     }
     return {
       path: backupsRoot,
+      exists: true,
       total_bytes: totalBytes,
       total_gb: Number((totalBytes / 1024 ** 3).toFixed(2)),
       file_count: fileCount,
       folder_count: folderCount,
+    };
+  }
+
+  function buildPreviewStagingStatus() {
+    const nowIso = new Date().toISOString();
+    const stagingArts = previewArtifacts.filter((a) => a.scope === 'staging');
+    const remuxArts = previewArtifacts.filter((a) => a.scope === 'remux_work');
+    const stagingSize = stagingArts.reduce((s, a) => s + a.size_bytes, 0);
+    const remuxSize = remuxArts.reduce((s, a) => s + a.size_bytes, 0);
+    const oldestStaging = stagingArts.length
+      ? Math.max(...stagingArts.map((a) => a.age_hours))
+      : null;
+    const oldestRemux = remuxArts.length
+      ? Math.max(...remuxArts.map((a) => a.age_hours))
+      : null;
+
+    const cTotalBytes = 500 * 1024 ** 3;
+    const cUsedBytes = 318 * 1024 ** 3 + stagingSize + remuxSize;
+    const cFreeBytes = Math.max(0, cTotalBytes - cUsedBytes);
+    const cFreeGb = Number((cFreeBytes / 1024 ** 3).toFixed(2));
+    const cUsedGb = Number((cUsedBytes / 1024 ** 3).toFixed(2));
+    const cTotalGb = Number((cTotalBytes / 1024 ** 3).toFixed(2));
+    const cUsedPct = Number(((cUsedBytes / cTotalBytes) * 100).toFixed(1));
+    const cBelow = cFreeGb < cMinFreeGb;
+
+    const dTotalBytes = 12_000 * 1024 ** 3;
+    const dUsedBytes = 7_420 * 1024 ** 3;
+    const dFreeBytes = dTotalBytes - dUsedBytes;
+    const dFreeGb = Number((dFreeBytes / 1024 ** 3).toFixed(2));
+    const dUsedGb = Number((dUsedBytes / 1024 ** 3).toFixed(2));
+    const dTotalGb = Number((dTotalBytes / 1024 ** 3).toFixed(2));
+    const dUsedPct = Number(((dUsedBytes / dTotalBytes) * 100).toFixed(1));
+    const dBelow = dFreeGb < dMinFreeGb;
+
+    const allJobs = Array.from(jobs.values());
+    const pausedLowDisk = allJobs.filter((j) => j.status === 'paused_low_disk').length;
+    const activeJobs = allJobs.filter(
+      (j) => j.status === 'queued' || j.status === 'running',
+    ).length;
+
+    const makeMount = (key: string, mountPath: string, vol: 'c' | 'd') => {
+      const isC = vol === 'c';
+      return {
+        key,
+        path: mountPath,
+        exists: true,
+        writable: true,
+        free_bytes: isC ? cFreeBytes : dFreeBytes,
+        used_bytes: isC ? cUsedBytes : dUsedBytes,
+        total_bytes: isC ? cTotalBytes : dTotalBytes,
+        free_gb: isC ? cFreeGb : dFreeGb,
+        used_gb: isC ? cUsedGb : dUsedGb,
+        total_gb: isC ? cTotalGb : dTotalGb,
+        used_pct: isC ? cUsedPct : dUsedPct,
+        min_free_gb: isC ? cMinFreeGb : dMinFreeGb,
+        below_floor: isC ? cBelow : dBelow,
+      };
+    };
+
+    return {
+      checked_at: nowIso,
+      always_use_staging: (process.env.ALWAYS_USE_STAGING || 'true').toLowerCase() !== 'false',
+      volumes: {
+        c: {
+          label: 'SSD Staging Volume (C:)',
+          available: true,
+          status: cBelow ? 'low_disk' : 'healthy',
+          free_bytes: cFreeBytes,
+          used_bytes: cUsedBytes,
+          total_bytes: cTotalBytes,
+          free_gb: cFreeGb,
+          used_gb: cUsedGb,
+          total_gb: cTotalGb,
+          used_pct: cUsedPct,
+          min_free_gb: cMinFreeGb,
+          below_floor: cBelow,
+          mounts: {
+            staging: makeMount('staging', stagingRoot, 'c'),
+            remux_work: makeMount('remux_work', remuxWorkRoot, 'c'),
+            remux_out: makeMount('remux_out', remuxOutRoot, 'c'),
+          },
+        },
+        d: {
+          label: 'Media Library Volume (D:)',
+          available: true,
+          status: dBelow ? 'low_disk' : 'healthy',
+          free_bytes: dFreeBytes,
+          used_bytes: dUsedBytes,
+          total_bytes: dTotalBytes,
+          free_gb: dFreeGb,
+          used_gb: dUsedGb,
+          total_gb: dTotalGb,
+          used_pct: dUsedPct,
+          min_free_gb: dMinFreeGb,
+          below_floor: dBelow,
+          mounts: {
+            movies: makeMount('movies', '/media/movies', 'd'),
+            tv: makeMount('tv', '/media/tv', 'd'),
+            music: makeMount('music', '/media/music', 'd'),
+          },
+        },
+      },
+      thresholds: {
+        c_min_free_gb: cMinFreeGb,
+        d_min_free_gb: dMinFreeGb,
+        c_preflight_multiplier: cPreflightMultiplier,
+        staging_orphan_hours: defaultOrphanHours,
+      },
+      circuit_breaker_tripped: cBelow || dBelow,
+      paused_low_disk_jobs: pausedLowDisk,
+      active_jobs: activeJobs,
+      directories: [
+        {
+          key: 'staging',
+          label: 'Staging Root (Backups & Work)',
+          path: stagingRoot,
+          volume: 'c',
+          protected: false,
+          exists: true,
+          writable: true,
+          size_bytes: stagingSize,
+          size_gb: Number((stagingSize / 1024 ** 3).toFixed(3)),
+          file_count: stagingArts.length,
+          dir_count: stagingArts.length > 0 ? 2 : 0,
+          oldest_file_mtime:
+            oldestStaging !== null
+              ? new Date(Date.now() - oldestStaging * 3600_000).toISOString()
+              : null,
+          oldest_file_age_hours: oldestStaging,
+          disk_free_gb: cFreeGb,
+          disk_used_gb: cUsedGb,
+          disk_total_gb: cTotalGb,
+          disk_used_pct: cUsedPct,
+        },
+        {
+          key: 'staging_sabnzbd',
+          label: 'SABnzbd Active Queue (Protected)',
+          path: `${stagingRoot}/sabnzbd`,
+          volume: 'c',
+          protected: true,
+          exists: true,
+          writable: true,
+          size_bytes: 4_831_838_208,
+          size_gb: 4.5,
+          file_count: 2,
+          dir_count: 1,
+          oldest_file_mtime: new Date(Date.now() - 0.5 * 3600_000).toISOString(),
+          oldest_file_age_hours: 0.5,
+          disk_free_gb: cFreeGb,
+          disk_used_gb: cUsedGb,
+          disk_total_gb: cTotalGb,
+          disk_used_pct: cUsedPct,
+        },
+        {
+          key: 'staging_rdtclient',
+          label: 'RDT-Client Active Queue (Protected)',
+          path: `${stagingRoot}/rdtclient`,
+          volume: 'c',
+          protected: true,
+          exists: true,
+          writable: true,
+          size_bytes: 0,
+          size_gb: 0,
+          file_count: 0,
+          dir_count: 0,
+          oldest_file_mtime: null,
+          oldest_file_age_hours: null,
+          disk_free_gb: cFreeGb,
+          disk_used_gb: cUsedGb,
+          disk_total_gb: cTotalGb,
+          disk_used_pct: cUsedPct,
+        },
+        {
+          key: 'remux_work',
+          label: 'Remux Work Scratch',
+          path: remuxWorkRoot,
+          volume: 'c',
+          protected: false,
+          exists: true,
+          writable: true,
+          size_bytes: remuxSize,
+          size_gb: Number((remuxSize / 1024 ** 3).toFixed(3)),
+          file_count: remuxArts.length,
+          dir_count: remuxArts.length > 0 ? 1 : 0,
+          oldest_file_mtime:
+            oldestRemux !== null
+              ? new Date(Date.now() - oldestRemux * 3600_000).toISOString()
+              : null,
+          oldest_file_age_hours: oldestRemux,
+          disk_free_gb: cFreeGb,
+          disk_used_gb: cUsedGb,
+          disk_total_gb: cTotalGb,
+          disk_used_pct: cUsedPct,
+        },
+        {
+          key: 'remux_out',
+          label: 'Remux Output Handoff',
+          path: remuxOutRoot,
+          volume: 'c',
+          protected: false,
+          exists: true,
+          writable: true,
+          size_bytes: 0,
+          size_gb: 0,
+          file_count: 0,
+          dir_count: 0,
+          oldest_file_mtime: null,
+          oldest_file_age_hours: null,
+          disk_free_gb: cFreeGb,
+          disk_used_gb: cUsedGb,
+          disk_total_gb: cTotalGb,
+          disk_used_pct: cUsedPct,
+        },
+      ],
     };
   }
 
@@ -285,6 +553,7 @@ export function registerMmPass5Routes(app: Express, pass4Store: Pass4VideoStore)
     const counts: Record<string, number> = {
       queued: 0,
       running: 0,
+      paused_low_disk: 0,
       completed: 0,
       failed: 0,
       cancelled: 0,
@@ -316,7 +585,11 @@ export function registerMmPass5Routes(app: Express, pass4Store: Pass4VideoStore)
       res.status(404).json({detail: 'Video job not found'});
       return;
     }
-    if (job.status !== 'queued' && job.status !== 'running') {
+    if (
+      job.status !== 'queued' &&
+      job.status !== 'running' &&
+      job.status !== 'paused_low_disk'
+    ) {
       res.status(400).json({detail: `Cannot cancel job in status '${job.status}'`});
       return;
     }
@@ -410,24 +683,102 @@ export function registerMmPass5Routes(app: Express, pass4Store: Pass4VideoStore)
     res.json(measurePreviewBackupsUsage());
   });
 
-  app.delete('/api/video/backups/purge', (_req: Request, res: Response) => {
-    let purgedCount = 0;
-    let reclaimedBytes = 0;
+  app.delete('/api/video/backups/purge', (req: Request, res: Response) => {
+    const includeRemuxWork =
+      String(req.query.include_remux_work || '').toLowerCase() === 'true' ||
+      String(req.query.include_remux_work || '') === '1';
+    let deletedFiles = 0;
+    let deletedDirs = 0;
+    let freedBytes = 0;
     const deletedAt = new Date().toISOString();
+
     for (const job of jobs.values()) {
       if (job.status === 'completed' && job.backup_exists) {
-        reclaimedBytes += job.backup_size_bytes || 0;
+        freedBytes += job.backup_size_bytes || 0;
         job.backup_exists = false;
         job.backup_path = null;
         job.backup_deleted_at = deletedAt;
         syncCapabilities(job);
-        purgedCount += 1;
+        deletedFiles += 1;
       }
     }
+
+    const remaining: PreviewStagingArtifact[] = [];
+    for (const art of previewArtifacts) {
+      if (art.scope === 'staging' || (includeRemuxWork && art.scope === 'remux_work')) {
+        deletedFiles += 1;
+        deletedDirs += 1;
+        freedBytes += art.size_bytes;
+      } else {
+        remaining.push(art);
+      }
+    }
+    previewArtifacts = remaining;
+
     res.json({
-      purged_count: purgedCount,
-      reclaimed_bytes: reclaimedBytes,
+      ok: true,
+      deleted_files: deletedFiles,
+      deleted_dirs: deletedDirs,
+      freed_bytes: freedBytes,
+      skipped_active: [],
+      errors: [],
+      include_remux_work: includeRemuxWork,
+      preserved_dirs: [`${stagingRoot}/sabnzbd`, `${stagingRoot}/rdtclient`],
+      purged_count: deletedFiles,
+      reclaimed_bytes: freedBytes,
+      failed: 0,
       backups_usage: measurePreviewBackupsUsage(),
+    });
+  });
+
+  app.get('/api/staging/status', (_req: Request, res: Response) => {
+    res.json(buildPreviewStagingStatus());
+  });
+
+  app.post('/api/staging/cleanup', (req: Request, res: Response) => {
+    const dryRunParam = String(req.query.dry_run ?? 'true').toLowerCase();
+    const dryRun = dryRunParam !== 'false' && dryRunParam !== '0';
+    const rawHours = Number(req.query.orphan_hours);
+    const cutoffHours =
+      Number.isFinite(rawHours) && rawHours >= 0 ? rawHours : defaultOrphanHours;
+    const includeRemuxParam = String(req.query.include_remux_work ?? 'true').toLowerCase();
+    const includeRemuxWork = includeRemuxParam !== 'false' && includeRemuxParam !== '0';
+
+    const matched: PreviewStagingArtifact[] = [];
+    const remaining: PreviewStagingArtifact[] = [];
+    for (const art of previewArtifacts) {
+      const inScope =
+        art.scope === 'staging' || (includeRemuxWork && art.scope === 'remux_work');
+      if (inScope && art.age_hours >= cutoffHours) {
+        matched.push(art);
+      } else {
+        remaining.push(art);
+      }
+    }
+
+    const reclaimableBytes = matched.reduce((s, a) => s + a.size_bytes, 0);
+    if (!dryRun) {
+      previewArtifacts = remaining;
+    }
+
+    res.json({
+      ok: true,
+      dry_run: dryRun,
+      cutoff_hours: cutoffHours,
+      include_remux_work: includeRemuxWork,
+      candidate_files: matched.length,
+      reclaimable_bytes: reclaimableBytes,
+      deleted_files: dryRun ? 0 : matched.length,
+      deleted_dirs: dryRun ? 0 : matched.length,
+      freed_bytes: dryRun ? 0 : reclaimableBytes,
+      skipped_active: [],
+      errors: [],
+      candidates: matched.map((a) => ({
+        path: a.path,
+        size_bytes: a.size_bytes,
+        age_hours: a.age_hours,
+      })),
+      preserved_dirs: [`${stagingRoot}/sabnzbd`, `${stagingRoot}/rdtclient`],
     });
   });
 }

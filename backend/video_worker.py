@@ -24,7 +24,16 @@ from .ffmpeg_planner import (
     resolve_target_output_path,
 )
 from .foreign_detector import normalize_language_code
+from .notifications import NotificationEvent, get_notification_hub
 from .pipeline_tracer import record_remux_job_enqueued, record_remux_stage
+from .staging_fs import (
+    GIB,
+    PROTECTED_STAGING_SUBDIRS,
+    _scan_directory_metrics,
+    atomic_cross_volume_move,
+    check_disk_guard_preflight,
+    wipe_staging_backups,
+)
 from .sync import trigger_jellyfin_video_refresh
 from .video_auditor import (
     COVER_VIDEO_CODECS,
@@ -36,6 +45,7 @@ from .video_auditor import (
     parse_ffprobe_payload,
     run_ffprobe,
 )
+from .webhook_tracker import get_event_hub
 
 SPEED_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)x", re.I)
 
@@ -100,8 +110,9 @@ def _assert_path_confined(path: Path, allowed_roots: Sequence[Path], label: str)
 
 def _move_file_exdev_safe(src: Path, dst: Path, progress_cb: Optional[Any] = None) -> None:
     """
-    Move `src` -> `dst`, handling cross-filesystem moves (`EXDEV`, e.g., D: <-> C:/Temp/media-medic)
-    safely via 4 MB chunked copy-to-temp + fsync + atomic os.replace + source unlink with telemetry.
+    Move `src` -> `dst`, handling cross-filesystem moves (`EXDEV`, e.g., D: <-> /staging)
+    via centralized `staging_fs.atomic_cross_volume_move` (`<target>.mm.part` + byte-size
+    & head/tail SHA-256 verification + atomic os.replace + source unlink).
     """
     if not src.is_file():
         raise FileNotFoundError(f"Source file does not exist: {src}")
@@ -122,50 +133,13 @@ def _move_file_exdev_safe(src: Path, dst: Path, progress_cb: Optional[Any] = Non
             if exc.errno not in {errno.EXDEV, errno.EACCES, errno.EPERM}:
                 pass
 
-    tmp_dst = dst.parent / f".{dst.name}.mm_swapping_{os.getpid()}_{threading.get_ident()}"
-    chunk_size = 4 * 1024 * 1024
-    copied = 0
-    ema_mbps = 0.0
-    last_emit = time.monotonic()
-    last_bytes = 0
-    try:
-        with open(src, "rb") as fsrc, open(tmp_dst, "wb") as fdst:
-            while True:
-                buf = fsrc.read(chunk_size)
-                if not buf:
-                    break
-                fdst.write(buf)
-                copied += len(buf)
-                if progress_cb is not None:
-                    now = time.monotonic()
-                    dt = now - last_emit
-                    if dt >= 0.5 or copied >= total_bytes:
-                        inst = ((copied - last_bytes) / max(dt, 0.001)) / (1024.0 * 1024.0)
-                        ema_mbps = inst if ema_mbps <= 0.0 else (0.3 * inst + 0.7 * ema_mbps)
-                        try:
-                            progress_cb(copied, total_bytes, ema_mbps)
-                        except Exception:
-                            pass
-                        last_emit = now
-                        last_bytes = copied
-            fdst.flush()
-            try:
-                os.fsync(fdst.fileno())
-            except OSError:
-                pass
-        try:
-            shutil.copystat(str(src), str(tmp_dst))
-        except OSError:
-            pass
-        os.replace(str(tmp_dst), str(dst))
-        src.unlink()
-    except Exception:
-        if tmp_dst.exists():
-            try:
-                tmp_dst.unlink()
-            except OSError:
-                pass
-        raise
+    atomic_cross_volume_move(
+        src,
+        dst,
+        progress_cb=progress_cb,
+        verify_hash=True,
+        remove_source=True,
+    )
 
 
 def _cleanup_empty_dir(directory: Path, stop_root: Path) -> None:
@@ -360,90 +334,40 @@ def set_auto_wipe_backup_pref(enabled: bool) -> dict[str, Any]:
 
 
 def get_staging_backups_usage(settings: Optional[RuntimeSettings] = None) -> dict[str, Any]:
-    """Measure live on-disk byte usage and file count under `/staging/backups`."""
+    """Measure live on-disk byte usage and file count across `/staging` (excluding protected downloader mounts)."""
     cfg = settings or get_settings()
+    metrics = _scan_directory_metrics(
+        cfg.staging_root, exclude_top_subdirs=PROTECTED_STAGING_SUBDIRS
+    )
     backups_root = cfg.staging_root / "backups"
-    total_bytes = 0
-    file_count = 0
-    folder_count = 0
-    if backups_root.is_dir():
-        try:
-            root_res = backups_root.resolve()
-            for entry in root_res.iterdir():
-                if entry.is_dir():
-                    folder_count += 1
-            for dirpath, _dirnames, filenames in os.walk(root_res):
-                for fname in filenames:
-                    fpath = Path(dirpath) / fname
-                    try:
-                        if fpath.is_file() and not fpath.is_symlink():
-                            total_bytes += int(fpath.stat().st_size)
-                            file_count += 1
-                    except OSError:
-                        pass
-        except OSError:
-            pass
     return {
         "path": backups_root.as_posix(),
-        "total_bytes": total_bytes,
-        "total_gb": round(total_bytes / (1024 ** 3), 2),
-        "file_count": file_count,
-        "folder_count": folder_count,
+        "exists": bool(metrics["exists"]),
+        "total_bytes": int(metrics["size_bytes"]),
+        "total_gb": round(int(metrics["size_bytes"]) / GIB, 2),
+        "file_count": int(metrics["file_count"]),
+        "folder_count": int(metrics["dir_count"]),
     }
 
 
-def purge_all_video_backups(*, db_path: Path, settings: Optional[RuntimeSettings] = None) -> dict[str, Any]:
+def purge_all_video_backups(
+    *,
+    db_path: Path,
+    settings: Optional[RuntimeSettings] = None,
+    include_remux_work: bool = False,
+) -> dict[str, Any]:
+    """
+    Recursively wipe leftover staging backup files, nested dirs, and temp artifacts
+    while strictly preserving `/staging/sabnzbd`, `/staging/rdtclient`, and active job files.
+    """
     cfg = settings or get_settings()
-    jobs = list_video_jobs(limit=500, db_path=db_path)
-    active_job_ids: set[str] = {
-        str(j["id"])
-        for j in jobs.get("items", [])
-        if j.get("status") in {"queued", "running"} and j.get("id") is not None
-    }
-    purged = 0
-    reclaimed = 0
-    for j in jobs.get("items", []):
-        if j.get("can_delete_backup") and j.get("id"):
-            try:
-                res = delete_job_backup(int(j["id"]), db_path=db_path, settings=cfg)
-                purged += 1
-                reclaimed += int(res.get("reclaimed_bytes") or 0)
-            except Exception:
-                pass
-
-    # Also clean up any orphaned backup files inside /staging/backups not belonging to active jobs
-    backups_root = cfg.staging_root / "backups"
-    if backups_root.is_dir():
-        backups_res = backups_root.resolve()
-        for child in list(backups_res.iterdir()):
-            if child.name in active_job_ids:
-                continue
-            try:
-                child_confined = _assert_path_confined(child, [backups_res], "Staging backup")
-                if child_confined.is_file() and not child_confined.is_symlink():
-                    reclaimed += int(child_confined.stat().st_size)
-                    child_confined.unlink()
-                    purged += 1
-                elif child_confined.is_dir() and not child_confined.is_symlink():
-                    for sub_root, _dirs, files in os.walk(child_confined):
-                        for fname in files:
-                            fp = Path(sub_root) / fname
-                            try:
-                                if fp.is_file() and not fp.is_symlink():
-                                    reclaimed += int(fp.stat().st_size)
-                                    fp.unlink()
-                                    purged += 1
-                            except OSError:
-                                pass
-                    shutil.rmtree(child_confined, ignore_errors=True)
-            except (PermissionError, OSError):
-                pass
-    usage = get_staging_backups_usage(cfg)
-    return {
-        "purged_count": purged,
-        "reclaimed_bytes": reclaimed,
-        "backups_usage": usage,
-    }
+    report = wipe_staging_backups(
+        db_path=db_path,
+        settings=cfg,
+        include_remux_work=include_remux_work,
+    )
+    get_video_worker().notify()
+    return report
 
 
 def _copy_file_to_tmp_verified(
@@ -452,39 +376,18 @@ def _copy_file_to_tmp_verified(
     *,
     progress_cb: Optional[Any] = None,
 ) -> int:
-    """Copy `src` to `tmp_dst` in 4 MB chunks with live telemetry and fsync; returns bytes copied."""
-    tmp_dst.parent.mkdir(parents=True, exist_ok=True)
-    total_bytes = int(src.stat().st_size)
-    chunk_size = 4 * 1024 * 1024
-    copied = 0
-    ema_mbps = 0.0
-    last_emit = time.monotonic()
-    last_bytes = 0
-    with open(src, "rb") as fsrc, open(tmp_dst, "wb") as fdst:
-        while True:
-            buf = fsrc.read(chunk_size)
-            if not buf:
-                break
-            fdst.write(buf)
-            copied += len(buf)
-            if progress_cb is not None:
-                now = time.monotonic()
-                dt = now - last_emit
-                if dt >= 0.5 or copied >= total_bytes:
-                    inst = ((copied - last_bytes) / max(dt, 0.001)) / (1024.0 * 1024.0)
-                    ema_mbps = inst if ema_mbps <= 0.0 else (0.3 * inst + 0.7 * ema_mbps)
-                    try:
-                        progress_cb(copied, total_bytes, ema_mbps)
-                    except Exception:
-                        pass
-                    last_emit = now
-                    last_bytes = copied
-        fdst.flush()
-        try:
-            os.fsync(fdst.fileno())
-        except OSError:
-            pass
-    return copied
+    """
+    Copy `src` to `tmp_dst` via centralized `staging_fs.atomic_cross_volume_move`
+    (`<tmp_dst>.mm.part` + exact byte-size + fast head/tail SHA-256 verification + atomic replace).
+    """
+    res = atomic_cross_volume_move(
+        src,
+        tmp_dst,
+        progress_cb=progress_cb,
+        verify_hash=True,
+        remove_source=False,
+    )
+    return int(res["size_bytes"])
 
 
 def safe_cross_drive_swap(
@@ -802,7 +705,7 @@ def _row_to_job_record(row: sqlite3.Row) -> dict[str, Any]:
         "rolled_back_at": row["rolled_back_at"],
         "double_verified": bool(row["double_verified"]) if "double_verified" in keys else False,
         "verification_summary": row["verification_summary"] if "verification_summary" in keys else None,
-        "can_cancel": status in {"queued", "running"},
+        "can_cancel": status in {"queued", "running", "paused_low_disk"},
         "can_rollback": status == "completed" and backup_exists,
         "can_delete_backup": status == "completed" and backup_exists,
     }
@@ -863,7 +766,12 @@ def list_video_jobs(
             LEFT JOIN video_files v ON v.id = j.video_file_id
             {where_sql}
             ORDER BY
-                CASE j.status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
+                CASE j.status
+                    WHEN 'running' THEN 0
+                    WHEN 'paused_low_disk' THEN 1
+                    WHEN 'queued' THEN 2
+                    ELSE 3
+                END,
                 j.id DESC
             LIMIT ?
             """,
@@ -876,6 +784,7 @@ def list_video_jobs(
         counts = {
             "queued": 0,
             "running": 0,
+            "paused_low_disk": 0,
             "completed": 0,
             "failed": 0,
             "cancelled": 0,
@@ -959,7 +868,7 @@ def enqueue_video_jobs(
             existing = conn.execute(
                 """
                 SELECT id FROM video_jobs
-                WHERE video_file_id = ? AND status IN ('queued', 'running')
+                WHERE video_file_id = ? AND status IN ('queued', 'running', 'paused_low_disk')
                 ORDER BY id DESC LIMIT 1
                 """,
                 (vid,),
@@ -1185,6 +1094,144 @@ class VideoJobWorker:
         self._encode_sem: Optional[asyncio.Semaphore] = None
         self._swap_lock: Optional[asyncio.Lock] = None
         self._job_tasks: dict[int, asyncio.Task[None]] = {}
+        self._low_disk_alerted_jobs: set[int] = set()
+
+    def _emit_disk_guard_alert(
+        self,
+        *,
+        job_id: int,
+        video_id: int,
+        title: str,
+        library_type: str,
+        guard: dict[str, Any],
+        db_path: Path,
+        settings: RuntimeSettings,
+    ) -> bool:
+        """Emit deduplicated SSE + Telegram/NotificationHub alert when Disk-Guard pauses a job."""
+        if job_id in self._low_disk_alerted_jobs:
+            return False
+        self._low_disk_alerted_jobs.add(job_id)
+
+        payload = {
+            "event": "paused_low_disk",
+            "job_id": job_id,
+            "video_file_id": video_id,
+            "title": title,
+            "media_type": library_type,
+            "code": guard.get("code"),
+            "reason": guard.get("reason"),
+            "c_free_gb": guard.get("c_free_gb"),
+            "c_min_free_gb": guard.get("c_min_free_gb"),
+            "d_free_gb": guard.get("d_free_gb"),
+            "d_min_free_gb": guard.get("d_min_free_gb"),
+            "timestamp": _utc_now_iso(),
+        }
+        try:
+            get_event_hub().publish("disk_guard", payload)
+        except Exception:
+            pass
+
+        try:
+            hub = get_notification_hub()
+            ev = NotificationEvent(
+                event_type="failure",
+                trace_id=f"disk-guard:job-{job_id}",
+                title=f"Low Disk Paused: {title}",
+                stage="paused_low_disk",
+                progress_pct=0.0,
+                detail=str(guard.get("reason") or "Job paused by C:/D: disk-space circuit breaker"),
+                severity="warning",
+                metadata={
+                    "media_type": library_type,
+                    "job_id": job_id,
+                    "code": guard.get("code"),
+                    "c_free_gb": guard.get("c_free_gb"),
+                    "c_min_free_gb": guard.get("c_min_free_gb"),
+                    "d_free_gb": guard.get("d_free_gb"),
+                    "d_min_free_gb": guard.get("d_min_free_gb"),
+                },
+            )
+            if not hub.enqueue(ev):
+                # If worker loop isn't running (e.g., direct async call), schedule dispatch if configured
+                if settings.telegram_enabled or settings.ntfy_enabled or settings.discord_enabled or settings.webhook_enabled:
+                    try:
+                        loop = asyncio.get_running_loop()
+                        loop.create_task(hub.dispatch_event(ev, settings=settings, db_path=db_path))
+                    except RuntimeError:
+                        pass
+        except Exception:
+            pass
+        return True
+
+    def reconcile_paused_low_disk_jobs(
+        self,
+        db_path: Optional[Path] = None,
+        *,
+        settings: Optional[RuntimeSettings] = None,
+        disk_usage_fn: Optional[Any] = None,
+    ) -> list[int]:
+        """
+        Inspect all `paused_low_disk` jobs and automatically resume any whose C:/D: free space
+        has recovered above safety floors (`C_MIN_FREE_GB`, `D_MIN_FREE_GB`, and `1.2x` source).
+        """
+        cfg = settings or get_settings()
+        target_db = db_path or get_db_path()
+        init_db(target_db)
+        resumed_ids: list[int] = []
+
+        with db_session(target_db) as conn:
+            rows = conn.execute(
+                """
+                SELECT j.id, j.video_file_id, j.source_path, v.title AS video_title
+                FROM video_jobs j
+                LEFT JOIN video_files v ON v.id = j.video_file_id
+                WHERE j.status = 'paused_low_disk'
+                ORDER BY j.id ASC
+                """
+            ).fetchall()
+
+        for row in rows:
+            jid = int(row["id"])
+            src_raw = row["source_path"]
+            src_path = Path(str(src_raw)) if src_raw else None
+            src_size = 0
+            if src_path is not None and src_path.is_file():
+                try:
+                    src_size = int(src_path.stat().st_size)
+                except OSError:
+                    src_size = 0
+            guard = check_disk_guard_preflight(
+                src_size,
+                target_path=src_path,
+                settings=cfg,
+                disk_usage_fn=disk_usage_fn,
+            )
+            if guard["ok"]:
+                _update_job_fields(
+                    target_db,
+                    jid,
+                    status="queued",
+                    stage="queued",
+                    error_message=None,
+                )
+                self._low_disk_alerted_jobs.discard(jid)
+                resumed_ids.append(jid)
+                try:
+                    get_event_hub().publish(
+                        "disk_guard",
+                        {
+                            "event": "resumed_disk_recovered",
+                            "job_id": jid,
+                            "video_file_id": int(row["video_file_id"]),
+                            "title": str(row["video_title"] or f"Job #{jid}"),
+                            "c_free_gb": guard.get("c_free_gb"),
+                            "d_free_gb": guard.get("d_free_gb"),
+                            "timestamp": _utc_now_iso(),
+                        },
+                    )
+                except Exception:
+                    pass
+        return resumed_ids
 
     def notify(self) -> None:
         if self._wake_event is not None:
@@ -1275,6 +1322,10 @@ class VideoJobWorker:
         while not self._stop_event.is_set():
             if self._encode_sem is None:
                 self._encode_sem = asyncio.Semaphore(self._max_encode_workers)
+            try:
+                self.reconcile_paused_low_disk_jobs(db_path)
+            except Exception:
+                pass
             launched = False
             if len(self._job_tasks) < (self._max_encode_workers + 1) and not self._encode_sem.locked():
                 next_job_id: Optional[int] = None
@@ -1453,10 +1504,11 @@ class VideoJobWorker:
         jellyfin_client: Any = None,
         arr_http_client: Any = None,
         post_verify_hook: Optional[Callable[[Path], None]] = None,
+        disk_usage_fn: Optional[Any] = None,
     ) -> dict[str, Any]:
         """
         Execute a single queued video job end-to-end:
-          Preflight -> Remuxing -> Verifying -> EXDEV-Safe Swapping -> Notifying -> Done.
+          Disk-Guard Preflight -> Remuxing -> Verifying -> EXDEV-Safe Swapping -> Notifying -> Done.
         """
         cfg = settings or get_settings()
         target_db = db_path or get_db_path()
@@ -1504,10 +1556,55 @@ class VideoJobWorker:
                 if not src_confined.is_file():
                     raise FileNotFoundError(f"Source media missing on disk: {src_confined}")
 
-                # Stage 0: Re-verify disk-space preflight immediately before starting FFmpeg
+                source_size_bytes = int(src_confined.stat().st_size)
+
+                # Stage 0a: Pass 14 C:/D: Disk-Space Circuit Breaker (pauses job cleanly without touching /media/*)
+                disk_guard = check_disk_guard_preflight(
+                    source_size_bytes,
+                    target_path=src_confined,
+                    settings=cfg,
+                    disk_usage_fn=disk_usage_fn,
+                )
+                if not disk_guard["ok"]:
+                    _update_job_fields(
+                        target_db,
+                        job_id,
+                        status="paused_low_disk",
+                        stage="paused_low_disk",
+                        error_message=disk_guard["reason"],
+                    )
+                    try:
+                        record_remux_stage(
+                            remux_job_id=job_id,
+                            video_file_id=video_id,
+                            title=str(video_row["title"] or src_confined.stem),
+                            file_path=src_confined.as_posix(),
+                            media_type=library_type,
+                            stage="stalled",
+                            progress_pct=0.0,
+                            jellyfin_refreshed=False,
+                            error_message=disk_guard["reason"],
+                            detail=disk_guard["reason"],
+                            db_path=target_db,
+                        )
+                    except Exception:
+                        pass
+                    self._emit_disk_guard_alert(
+                        job_id=job_id,
+                        video_id=video_id,
+                        title=str(video_row["title"] or src_confined.stem),
+                        library_type=library_type,
+                        guard=disk_guard,
+                        db_path=target_db,
+                        settings=cfg,
+                    )
+                    return get_video_job(job_id, db_path=target_db) or {}
+
+                self._low_disk_alerted_jobs.discard(job_id)
+
+                # Stage 0b: Re-verify legacy staging preflight immediately before starting FFmpeg
                 preflight = preflight_video_job(src_confined, settings=cfg)
                 use_staging = bool(preflight["use_staging_swap"])
-                source_size_bytes = int(src_confined.stat().st_size)
 
                 # Load fresh plan (or stored plan)
                 plan_bundle = get_video_plan(
@@ -1866,8 +1963,10 @@ class VideoJobWorker:
             status = str(row["status"])
             temp_path_raw = row["staging_temp_path"]
 
-        if status not in {"queued", "running"}:
+        if status not in {"queued", "running", "paused_low_disk"}:
             raise ValueError(f"Cannot cancel job id={job_id} in terminal status '{status}'")
+
+        self._low_disk_alerted_jobs.discard(job_id)
 
         self._cancelled_jobs.add(job_id)
         proc = self._active_procs.get(job_id)
@@ -2070,7 +2169,7 @@ def delete_job_backup(
         status = str(row["status"])
         backup_raw = row["backup_path"] or row["backup_orig_path"]
 
-    if status in {"queued", "running"}:
+    if status in {"queued", "running", "paused_low_disk"}:
         raise ValueError(f"Cannot delete backup while job id={job_id} is '{status}'")
     if not backup_raw:
         raise ValueError(f"Job id={job_id} has no staging backup to delete")

@@ -929,6 +929,62 @@ def _migration_014_mm_audit_state_hash_and_suppression(conn: sqlite3.Connection)
     )
 
 
+def _migration_015_mm_pass12_pipeline_state_machine(conn: sqlite3.Connection) -> None:
+    _add_column_if_missing(
+        conn, "pipeline_traces", "canonical_stage", "TEXT"
+    )
+    _add_column_if_missing(
+        conn, "pipeline_traces", "stage_reason", "TEXT"
+    )
+    _add_column_if_missing(
+        conn, "pipeline_traces", "reconciled_at", "TEXT"
+    )
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS webhook_dedupe_log (
+            dedupe_key TEXT PRIMARY KEY,
+            source TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            first_seen_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            hit_count INTEGER NOT NULL DEFAULT 1,
+            response_json TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS webhook_source_health (
+            source TEXT PRIMARY KEY,
+            last_test_at TEXT,
+            last_event_at TEXT,
+            last_event_type TEXT,
+            test_count INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_webhook_dedupe_last_seen
+            ON webhook_dedupe_log(last_seen_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_webhook_dedupe_source_seen
+            ON webhook_dedupe_log(source, last_seen_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_pipeline_traces_canonical_stage
+            ON pipeline_traces(canonical_stage, updated_at DESC);
+        """
+    )
+
+
+def _migration_016_mm_pass15_downloader_bus(conn: sqlite3.Connection) -> None:
+    _add_column_if_missing(conn, "pipeline_traces", "download_path", "TEXT")
+    _add_column_if_missing(conn, "pipeline_traces", "download_size_bytes", "INTEGER")
+    _add_column_if_missing(conn, "pipeline_traces", "raw_hook_payload_json", "TEXT")
+    _add_column_if_missing(conn, "download_bridge_seen", "download_path", "TEXT")
+    _add_column_if_missing(conn, "download_bridge_seen", "size_bytes", "INTEGER")
+    _add_column_if_missing(conn, "download_bridge_seen", "trace_id", "INTEGER")
+    conn.executescript(
+        """
+        CREATE INDEX IF NOT EXISTS idx_pipeline_traces_download_path
+            ON pipeline_traces(download_path);
+        """
+    )
+
+
 MIGRATIONS: tuple[tuple[int, str, object], ...] = (
     (1, "legacy_music_tables", _migration_001_legacy_music_tables),
     (2, "media_medic_unified_schema", _migration_002_media_medic_unified_schema),
@@ -944,6 +1000,8 @@ MIGRATIONS: tuple[tuple[int, str, object], ...] = (
     (12, "mm_pass11_download_bridge_and_pipeline_tracer", _migration_012_mm_pass11_download_bridge_and_pipeline_tracer),
     (13, "mm_pass12_notifications", _migration_013_mm_pass12_notifications),
     (14, "mm_audit_state_hash_and_suppression", _migration_014_mm_audit_state_hash_and_suppression),
+    (15, "mm_pass12_pipeline_state_machine", _migration_015_mm_pass12_pipeline_state_machine),
+    (16, "mm_pass15_downloader_bus", _migration_016_mm_pass15_downloader_bus),
 )
 
 

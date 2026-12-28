@@ -17,6 +17,7 @@ try:
 except ImportError:  # pragma: no cover - stdlib-only environment fallback
     httpx = None  # type: ignore[assignment]
 
+from .arr_client import record_webhook_source_health
 from .config import RuntimeSettings, get_settings, sanitize_url_for_display
 from .db import db_session, db_write_session, get_db_path, init_db
 from .pipeline_tracer import infer_media_type_from_category, record_download_stage
@@ -108,10 +109,13 @@ def resolve_target_arrs(
 
     is_tv = any(tok in cat for tok in ("tv", "sonarr", "series", "show", "anime"))
     is_movie = any(tok in cat for tok in ("movie", "radarr", "film", "cinema"))
+    is_music = any(tok in cat for tok in ("music", "lidarr", "audio", "flac", "mp3", "album", "lossless"))
     if is_tv and not is_movie:
         return ("sonarr",)
     if is_movie and not is_tv:
         return ("radarr",)
+    if is_music and not is_tv and not is_movie:
+        return ()
     return ("sonarr", "radarr")
 
 
@@ -680,8 +684,14 @@ def _upsert_seen_item(
     title: str,
     category: str,
     state: str,
+    download_path: Optional[str] = None,
+    size_bytes: Optional[int] = None,
+    trace_id: Optional[int] = None,
 ) -> dict[str, Any]:
     now_iso = _utc_now_iso()
+    clean_path = str(download_path or "").strip() or None
+    clean_size = int(size_bytes) if size_bytes is not None else None
+    clean_trace_id = int(trace_id) if trace_id is not None else None
     with db_write_session(db_path) as conn:
         existing = conn.execute(
             """
@@ -696,10 +706,22 @@ def _upsert_seen_item(
                 """
                 INSERT INTO download_bridge_seen (
                     client_type, external_id, title, category, state,
+                    download_path, size_bytes, trace_id,
                     arr_refresh_sent_at, first_seen_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
                 """,
-                (client_type, external_id, title, category, state, now_iso, now_iso),
+                (
+                    client_type,
+                    external_id,
+                    title,
+                    category,
+                    state,
+                    clean_path,
+                    clean_size,
+                    clean_trace_id,
+                    now_iso,
+                    now_iso,
+                ),
             )
             return {
                 "client_type": client_type,
@@ -707,6 +729,9 @@ def _upsert_seen_item(
                 "title": title,
                 "category": category,
                 "state": state,
+                "download_path": clean_path,
+                "size_bytes": clean_size,
+                "trace_id": clean_trace_id,
                 "arr_refresh_sent_at": None,
                 "first_seen_at": now_iso,
                 "updated_at": now_iso,
@@ -718,19 +743,36 @@ def _upsert_seen_item(
                SET title = COALESCE(NULLIF(?, ''), title),
                    category = COALESCE(NULLIF(?, ''), category),
                    state = ?,
+                   download_path = COALESCE(?, download_path),
+                   size_bytes = COALESCE(?, size_bytes),
+                   trace_id = COALESCE(?, trace_id),
                    updated_at = ?
              WHERE client_type = ? AND external_id = ?
             """,
-            (title, category, state, now_iso, client_type, external_id),
+            (
+                title,
+                category,
+                state,
+                clean_path,
+                clean_size,
+                clean_trace_id,
+                now_iso,
+                client_type,
+                external_id,
+            ),
         )
+        ex_dict = dict(existing)
         return {
             "client_type": client_type,
             "external_id": external_id,
-            "title": title or existing["title"],
-            "category": category or existing["category"],
+            "title": title or ex_dict.get("title"),
+            "category": category or ex_dict.get("category"),
             "state": state,
-            "arr_refresh_sent_at": existing["arr_refresh_sent_at"],
-            "first_seen_at": existing["first_seen_at"],
+            "download_path": clean_path or ex_dict.get("download_path"),
+            "size_bytes": clean_size if clean_size is not None else ex_dict.get("size_bytes"),
+            "trace_id": clean_trace_id if clean_trace_id is not None else ex_dict.get("trace_id"),
+            "arr_refresh_sent_at": ex_dict.get("arr_refresh_sent_at"),
+            "first_seen_at": ex_dict.get("first_seen_at"),
             "updated_at": now_iso,
         }
 
@@ -764,8 +806,13 @@ async def _dispatch_arr_refresh_command(
     *,
     http_client: Any = None,
     timeout_seconds: float = DEFAULT_HTTP_TIMEOUT_SECONDS,
+    max_retries: int = 3,
+    retry_base_delay: float = 0.5,
 ) -> dict[str, Any]:
-    """POST `/api/v3/command` with `{"name": "RefreshMonitoredDownloads"}` to Sonarr or Radarr."""
+    """
+    POST `/api/v3/command` with `{"name": "RefreshMonitoredDownloads"}` to Sonarr or Radarr.
+    Applies short exponential backoff on HTTP 5xx, 429, or transient transport errors.
+    """
     svc = arr_service.strip().lower()
     if svc == "sonarr":
         raw_url = settings.sonarr_url
@@ -774,7 +821,7 @@ async def _dispatch_arr_refresh_command(
         raw_url = settings.radarr_url
         api_key = settings.radarr_api_key
     else:
-        return {"ok": False, "skipped": True, "service": svc, "reason": "Unknown *Arr target"}
+        return {"ok": False, "skipped": True, "service": svc, "reason": "Unknown *Arr target", "attempts": 0}
 
     if not raw_url or not api_key:
         return {
@@ -782,12 +829,13 @@ async def _dispatch_arr_refresh_command(
             "skipped": True,
             "service": svc,
             "reason": f"{svc.capitalize()} is not configured",
+            "attempts": 0,
         }
 
     try:
         base_url = _validate_http_base_url(raw_url, svc.capitalize())
     except ValueError as exc:
-        return {"ok": False, "skipped": False, "service": svc, "error": str(exc)}
+        return {"ok": False, "skipped": False, "service": svc, "error": str(exc), "attempts": 0}
 
     owns_client = http_client is None
     if owns_client:
@@ -797,57 +845,82 @@ async def _dispatch_arr_refresh_command(
                 "skipped": False,
                 "service": svc,
                 "error": "httpx is not installed",
+                "attempts": 0,
             }
         client = httpx.AsyncClient(timeout=timeout_seconds)
     else:
         client = http_client
 
+    attempts_limit = max(1, int(max_retries))
+    base_delay = max(0.0, float(retry_base_delay))
+    last_result: dict[str, Any] = {
+        "ok": False,
+        "skipped": False,
+        "service": svc,
+        "command": "RefreshMonitoredDownloads",
+        "attempts": 0,
+        "error": f"{svc.capitalize()} refresh failed",
+    }
+
     try:
-        resp = await _async_http_call(
-            client,
-            "POST",
-            f"{base_url}/api/v3/command",
-            headers={
-                "X-Api-Key": api_key,
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-            },
-            json_payload={"name": "RefreshMonitoredDownloads"},
-            timeout_seconds=timeout_seconds,
-        )
-        code = int(getattr(resp, "status_code", 0) or 0)
-        if 200 <= code < 300:
-            command_id = None
+        for attempt in range(1, attempts_limit + 1):
             try:
-                body = resp.json()
-                if isinstance(body, dict):
-                    command_id = body.get("id")
-            except Exception:
-                pass
-            return {
-                "ok": True,
-                "skipped": False,
-                "service": svc,
-                "command": "RefreshMonitoredDownloads",
-                "status_code": code,
-                "command_id": command_id,
-            }
-        return {
-            "ok": False,
-            "skipped": False,
-            "service": svc,
-            "command": "RefreshMonitoredDownloads",
-            "status_code": code,
-            "error": f"{svc.capitalize()} returned HTTP {code}",
-        }
-    except Exception as exc:
-        return {
-            "ok": False,
-            "skipped": False,
-            "service": svc,
-            "command": "RefreshMonitoredDownloads",
-            "error": _redact_error_text(str(exc), (api_key,)),
-        }
+                resp = await _async_http_call(
+                    client,
+                    "POST",
+                    f"{base_url}/api/v3/command",
+                    headers={
+                        "X-Api-Key": api_key,
+                        "Accept": "application/json",
+                        "Content-Type": "application/json",
+                    },
+                    json_payload={"name": "RefreshMonitoredDownloads"},
+                    timeout_seconds=timeout_seconds,
+                )
+                code = int(getattr(resp, "status_code", 0) or 0)
+                if 200 <= code < 300:
+                    command_id = None
+                    try:
+                        body = resp.json()
+                        if isinstance(body, dict):
+                            command_id = body.get("id")
+                    except Exception:
+                        pass
+                    return {
+                        "ok": True,
+                        "skipped": False,
+                        "service": svc,
+                        "command": "RefreshMonitoredDownloads",
+                        "status_code": code,
+                        "command_id": command_id,
+                        "attempts": attempt,
+                    }
+                last_result = {
+                    "ok": False,
+                    "skipped": False,
+                    "service": svc,
+                    "command": "RefreshMonitoredDownloads",
+                    "status_code": code,
+                    "attempts": attempt,
+                    "error": f"{svc.capitalize()} returned HTTP {code}",
+                }
+                # Fail fast on non-retryable 4xx client errors (except 429 Too Many Requests)
+                if 400 <= code < 500 and code != 429:
+                    return last_result
+            except Exception as exc:
+                last_result = {
+                    "ok": False,
+                    "skipped": False,
+                    "service": svc,
+                    "command": "RefreshMonitoredDownloads",
+                    "attempts": attempt,
+                    "error": _redact_error_text(str(exc), (api_key,)),
+                }
+
+            if attempt < attempts_limit and base_delay > 0.0:
+                await asyncio.sleep(base_delay * (2 ** (attempt - 1)))
+
+        return last_result
     finally:
         if owns_client and hasattr(client, "aclose"):
             await client.aclose()
@@ -859,10 +932,12 @@ def generate_portable_hook_script(
     settings: Optional[RuntimeSettings] = None,
 ) -> dict[str, Any]:
     """
-    Generate ready-to-use, strictly secret-free portable completion stub scripts for
-    SABnzbd (Python) or RDT-Client (POSIX shell).
-    - Never embeds Sonarr/Radarr API keys or raw ARR_WEBHOOK_SECRET values.
-    - Reads optional `MM_WEBHOOK_SECRET` from environment variables at runtime.
+    Generate ready-to-use, strictly secret-free, `/hooks:ro`-safe completion hook scripts for
+    SABnzbd (stdlib-only Python) or RDT-Client (POSIX shell with curl/wget fallback).
+    - Never embeds Sonarr/Radarr API keys or raw webhook secrets.
+    - Never writes temp files, logs, or `__pycache__` into `/hooks`.
+    - Reads optional `MM_WEBHOOK_SECRET` from container environment at runtime.
+    - Emits concise one-line status output and always exits `0` on transient network errors.
     """
     cfg = settings or get_settings()
     client_key = (client or "").strip().lower()
@@ -876,59 +951,137 @@ def generate_portable_hook_script(
         public_base = "http://media-medic:3090"
     if any(ch in public_base for ch in ('"', "'", "`", "$", "\n", "\r", ";", "|", "&", "{", "}", " ")):
         public_base = "http://media-medic:3090"
-    target_url = f"{public_base}/api/pipeline/download-complete"
+    hooks_url = f"{public_base}/api/hooks/download-complete"
+    legacy_url = f"{public_base}/api/pipeline/download-complete"
+
+    secret_configured = bool(cfg.effective_webhook_secret)
 
     if client_key == "sabnzbd":
-        py_target_literal = json.dumps(target_url)
+        py_hooks_literal = json.dumps(hooks_url)
+        py_legacy_literal = json.dumps(legacy_url)
         script = "\n".join(
             [
                 "#!/usr/bin/env python3",
                 '"""',
-                "Media Medic — Portable SABnzbd Completion Hook (Pass 11)",
-                "Zero Sonarr/Radarr API keys required. Pings Media Medic on download completion.",
+                "Media Medic — Read-Only Safe SABnzbd Completion Hook (Pass 15)",
+                "Zero third-party deps, zero /hooks writes, zero embedded API keys.",
                 "Optional auth: set MM_WEBHOOK_SECRET in SABnzbd's container environment.",
                 '"""',
+                "import sys",
+                "",
+                "# Strictly prevent __pycache__ creation when mounted on /hooks:ro",
+                "sys.dont_write_bytecode = True",
+                "",
                 "import json",
                 "import os",
-                "import sys",
+                "import time",
+                "import urllib.error",
                 "import urllib.request",
                 "",
-                f'MM_ENDPOINT = os.environ.get("MM_DOWNLOAD_COMPLETE_URL", {py_target_literal}).strip()',
+                f'MM_ENDPOINT = os.environ.get("MM_DOWNLOAD_COMPLETE_URL", {py_hooks_literal}).strip()',
+                f'MM_FALLBACK_ENDPOINT = {py_legacy_literal}',
                 'MM_WEBHOOK_SECRET = os.environ.get("MM_WEBHOOK_SECRET", "").strip()',
                 "",
                 "",
+                "def _parse_int(raw: str):",
+                "    try:",
+                "        val = int(float(str(raw).strip()))",
+                "        return val if val >= 0 else None",
+                "    except Exception:",
+                "        return None",
+                "",
+                "",
+                "def _compute_size_bytes(path_str: str):",
+                '    env_bytes = _parse_int(os.environ.get("SAB_BYTES", ""))',
+                "    if env_bytes is not None:",
+                "        return env_bytes",
+                "    if not path_str:",
+                "        return None",
+                "    try:",
+                "        if os.path.isfile(path_str):",
+                "            return os.path.getsize(path_str)",
+                "        if os.path.isdir(path_str):",
+                "            total = 0",
+                "            for root, _dirs, files in os.walk(path_str):",
+                "                for fname in files:",
+                "                    try:",
+                "                        total += os.path.getsize(os.path.join(root, fname))",
+                "                    except OSError:",
+                "                        pass",
+                "            return total",
+                "    except OSError:",
+                "        return None",
+                "    return None",
+                "",
+                "",
+                "def _post_json(url: str, body: bytes, headers: dict):",
+                '    req = urllib.request.Request(url, data=body, headers=headers, method="POST")',
+                "    with urllib.request.urlopen(req, timeout=10) as resp:",
+                "        code = int(getattr(resp, 'status', 200) or 200)",
+                '        raw = resp.read().decode("utf-8", errors="replace")',
+                "        return code, raw",
+                "",
+                "",
                 "def main() -> int:",
-                '    status = os.environ.get("SAB_STATUS") or (sys.argv[7] if len(sys.argv) > 7 else "0")',
-                '    if str(status).strip() not in {"", "0", "completed", "Completed"}:',
-                "        return 0",
+                '    raw_status = (os.environ.get("SAB_STATUS") or (sys.argv[7] if len(sys.argv) > 7 else "0")).strip().lower()',
+                '    status = "completed" if raw_status in {"", "0", "completed", "ok", "success"} else "failed"',
                 "",
-                '    nzo_id = os.environ.get("SAB_NZO_ID") or (sys.argv[2] if len(sys.argv) > 2 else "")',
-                '    title = os.environ.get("SAB_FINAL_NAME") or (sys.argv[3] if len(sys.argv) > 3 else "")',
-                '    category = os.environ.get("SAB_CAT") or (sys.argv[5] if len(sys.argv) > 5 else "")',
+                '    path_str = (os.environ.get("SAB_COMPLETE_DIR") or (sys.argv[1] if len(sys.argv) > 1 else "")).strip()',
+                '    nzo_id = (os.environ.get("SAB_NZO_ID") or (sys.argv[2] if len(sys.argv) > 2 else "")).strip()',
+                '    title = (os.environ.get("SAB_FINAL_NAME") or (sys.argv[3] if len(sys.argv) > 3 else "")).strip()',
+                '    category = (os.environ.get("SAB_CAT") or (sys.argv[5] if len(sys.argv) > 5 else "")).strip()',
+                "    size_bytes = _compute_size_bytes(path_str)",
                 "",
-                "    payload = json.dumps(",
-                "        {",
-                '            "client": "sabnzbd",',
-                '            "external_id": nzo_id or title,',
-                '            "title": title,',
-                '            "category": category,',
-                '            "status": "completed",',
-                "        }",
-                '    ).encode("utf-8")',
+                "    payload_obj = {",
+                '        "client": "sabnzbd",',
+                '        "category": category,',
+                '        "title": title or nzo_id,',
+                '        "download_id": nzo_id or title,',
+                '        "external_id": nzo_id or title,',
+                '        "path": path_str or None,',
+                '        "status": status,',
+                '        "size_bytes": size_bytes,',
+                "    }",
+                '    payload = json.dumps(payload_obj, separators=(",", ":")).encode("utf-8")',
                 "",
                 "    headers = {",
                 '        "Content-Type": "application/json",',
                 '        "Accept": "application/json",',
                 "    }",
                 "    if MM_WEBHOOK_SECRET:",
-                '        headers["X-MM-Webhook-Secret"] = MM_WEBHOOK_SECRET',
+                '        headers["X-Media-Medic-Secret"] = MM_WEBHOOK_SECRET',
                 "",
-                '    req = urllib.request.Request(MM_ENDPOINT, data=payload, headers=headers, method="POST")',
-                "    try:",
-                "        with urllib.request.urlopen(req, timeout=10) as resp:",
-                '            print(f"Media Medic notified (HTTP {resp.status})")',
-                "    except Exception as exc:",
-                '        print(f"Media Medic notification warning: {exc}", file=sys.stderr)',
+                "    endpoints = [MM_ENDPOINT]",
+                "    if MM_FALLBACK_ENDPOINT and MM_FALLBACK_ENDPOINT != MM_ENDPOINT:",
+                "        endpoints.append(MM_FALLBACK_ENDPOINT)",
+                "",
+                "    last_err = ''",
+                "    for endpoint in endpoints:",
+                "        for attempt in range(1, 3):",
+                "            try:",
+                "                code, raw = _post_json(endpoint, payload, headers)",
+                "                trace_id = ''",
+                "                try:",
+                "                    parsed = json.loads(raw) if raw.strip() else {}",
+                "                    if isinstance(parsed, dict) and parsed.get('trace_id') is not None:",
+                "                        trace_id = f\" trace_id={parsed['trace_id']}\"",
+                "                except Exception:",
+                "                    pass",
+                '                print(f"media-medic hook=sabnzbd outcome=ok http={code} status={status}{trace_id}")',
+                "                return 0",
+                "            except urllib.error.HTTPError as exc:",
+                "                last_err = f'HTTP {exc.code}'",
+                "                if exc.code == 404:",
+                "                    break",
+                "                if 400 <= exc.code < 500 and exc.code != 429:",
+                '                    print(f"media-medic hook=sabnzbd outcome=rejected http={exc.code} status={status}")',
+                "                    return 0",
+                "            except Exception as exc:",
+                "                last_err = str(exc).replace('\\n', ' ')[:160]",
+                "            if attempt < 2:",
+                "                time.sleep(0.5)",
+                "",
+                '    print(f"media-medic hook=sabnzbd outcome=transient_error error={last_err} exit=0")',
                 "    return 0",
                 "",
                 "",
@@ -942,33 +1095,48 @@ def generate_portable_hook_script(
             "filename": "mm_sabnzbd_complete.py",
             "language": "python",
             "content_type": "text/x-python",
-            "target_url": target_url,
+            "target_url": legacy_url,
+            "canonical_url": hooks_url,
+            "endpoint": hooks_url,
+            "read_only_safe": True,
             "secret_env_var": "MM_WEBHOOK_SECRET",
+            "secret_header": "X-Media-Medic-Secret",
+            "secret_configured": secret_configured,
             "contains_secrets": False,
             "install_instructions": (
-                "Save to your SABnzbd scripts folder, chmod +x mm_sabnzbd_complete.py, "
+                "Save into your read-only /hooks directory, chmod +x mm_sabnzbd_complete.py, "
                 "assign it as the Post-Processing Script for your TV/Movies categories, and "
-                "optionally set MM_WEBHOOK_SECRET in SABnzbd's environment if ARR_WEBHOOK_SECRET is enabled."
+                "set MM_WEBHOOK_SECRET in SABnzbd's container environment when webhook authentication is enabled."
             ),
             "script": script,
         }
 
-    # RDT-Client / qBittorrent POSIX shell script
-    sh_default_endpoint = shlex.quote(target_url)
+    # RDT-Client / qBittorrent POSIX shell script (strictly /hooks:ro safe, zero temp files)
+    sh_hooks_endpoint = shlex.quote(hooks_url)
+    sh_legacy_endpoint = shlex.quote(legacy_url)
     script = "\n".join(
         [
             "#!/bin/sh",
-            "# Media Medic — Portable RDT-Client / qBittorrent Completion Hook (Pass 11)",
-            "# Zero Sonarr/Radarr API keys required. Pings Media Medic on download completion.",
+            "# Media Medic — Read-Only Safe RDT-Client / qBittorrent Completion Hook (Pass 15)",
+            "# Zero temp files, zero /hooks writes, POSIX sh + curl/wget only.",
             "# Optional auth: set MM_WEBHOOK_SECRET in RDT-Client's container environment.",
-            "# Usage in RDT-Client external command: /path/to/mm_rdtclient_complete.sh \"%N\" \"%L\" \"%I\"",
+            '# Usage in RDT-Client external command: /hooks/mm_rdtclient_complete.sh "%N" "%L" "%I" "%F" "%Z"',
             "set -eu",
             "",
-            f"DEFAULT_MM_ENDPOINT={sh_default_endpoint}",
+            f"DEFAULT_MM_ENDPOINT={sh_hooks_endpoint}",
+            f"FALLBACK_MM_ENDPOINT={sh_legacy_endpoint}",
             'MM_ENDPOINT="${MM_DOWNLOAD_COMPLETE_URL:-$DEFAULT_MM_ENDPOINT}"',
             'TITLE="${1:-}"',
             'CATEGORY="${2:-}"',
-            'EXTERNAL_ID="${3:-$TITLE}"',
+            'DOWNLOAD_ID="${3:-$TITLE}"',
+            'DL_PATH="${4:-}"',
+            'RAW_SIZE="${5:-}"',
+            'RAW_STATUS="${6:-completed}"',
+            "",
+            'case "$RAW_STATUS" in',
+            '  failed|error|Failed|Error) STATUS="failed" ;;',
+            '  *) STATUS="completed" ;;',
+            "esac",
             "",
             "json_escape() {",
             "  printf '%s' \"$1\" | sed 's/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g' | tr '\\r\\n' '  '",
@@ -976,20 +1144,64 @@ def generate_portable_hook_script(
             "",
             'ESC_TITLE="$(json_escape "$TITLE")"',
             'ESC_CATEGORY="$(json_escape "$CATEGORY")"',
-            'ESC_ID="$(json_escape "$EXTERNAL_ID")"',
+            'ESC_ID="$(json_escape "$DOWNLOAD_ID")"',
+            'ESC_PATH="$(json_escape "$DL_PATH")"',
             "",
-            'PAYLOAD=$(printf \'{"client":"rdtclient","external_id":"%s","title":"%s","category":"%s","status":"completed"}\' "$ESC_ID" "$ESC_TITLE" "$ESC_CATEGORY")',
+            'SIZE_FIELD="null"',
+            'case "$RAW_SIZE" in',
+            '  ""|*[!0-9]*) SIZE_FIELD="null" ;;',
+            '  *) SIZE_FIELD="$RAW_SIZE" ;;',
+            "esac",
             "",
-            'if [ -n "${MM_WEBHOOK_SECRET:-}" ]; then',
-            '  curl -fsS -m 10 -X POST "$MM_ENDPOINT" \\',
-            '    -H "Content-Type: application/json" \\',
-            '    -H "X-MM-Webhook-Secret: ${MM_WEBHOOK_SECRET}" \\',
-            '    -d "$PAYLOAD" >/dev/null || true',
-            "else",
-            '  curl -fsS -m 10 -X POST "$MM_ENDPOINT" \\',
-            '    -H "Content-Type: application/json" \\',
-            '    -d "$PAYLOAD" >/dev/null || true',
-            "fi",
+            'PAYLOAD=$(printf \'{"client":"rdtclient","category":"%s","title":"%s","download_id":"%s","external_id":"%s","path":"%s","status":"%s","size_bytes":%s}\' "$ESC_CATEGORY" "$ESC_TITLE" "$ESC_ID" "$ESC_ID" "$ESC_PATH" "$STATUS" "$SIZE_FIELD")',
+            "",
+            "send_once() {",
+            '  TARGET="$1"',
+            "  if command -v curl >/dev/null 2>&1; then",
+            '    if [ -n "${MM_WEBHOOK_SECRET:-}" ]; then',
+            '      curl -fsS -m 10 -X POST "$TARGET" \\',
+            '        -H "Content-Type: application/json" \\',
+            '        -H "Accept: application/json" \\',
+            '        -H "X-Media-Medic-Secret: ${MM_WEBHOOK_SECRET}" \\',
+            '        -d "$PAYLOAD" >/dev/null 2>&1',
+            "    else",
+            '      curl -fsS -m 10 -X POST "$TARGET" \\',
+            '        -H "Content-Type: application/json" \\',
+            '        -H "Accept: application/json" \\',
+            '        -d "$PAYLOAD" >/dev/null 2>&1',
+            "    fi",
+            "    return $?",
+            "  elif command -v wget >/dev/null 2>&1; then",
+            '    if [ -n "${MM_WEBHOOK_SECRET:-}" ]; then',
+            '      wget -qO- -T 10 --header="Content-Type: application/json" \\',
+            '        --header="Accept: application/json" \\',
+            '        --header="X-Media-Medic-Secret: ${MM_WEBHOOK_SECRET}" \\',
+            '        --post-data="$PAYLOAD" "$TARGET" >/dev/null 2>&1',
+            "    else",
+            '      wget -qO- -T 10 --header="Content-Type: application/json" \\',
+            '        --header="Accept: application/json" \\',
+            '        --post-data="$PAYLOAD" "$TARGET" >/dev/null 2>&1',
+            "    fi",
+            "    return $?",
+            "  else",
+            "    return 127",
+            "  fi",
+            "}",
+            "",
+            'for ENDPOINT in "$MM_ENDPOINT" "$FALLBACK_MM_ENDPOINT"; do',
+            '  for ATTEMPT in 1 2; do',
+            '    if send_once "$ENDPOINT"; then',
+            '      printf \'media-medic hook=rdtclient outcome=ok status=%s title=%s\\n\' "$STATUS" "$ESC_TITLE"',
+            "      exit 0",
+            "    fi",
+            '    if [ "$ATTEMPT" -eq 1 ]; then',
+            "      sleep 1",
+            "    fi",
+            "  done",
+            "done",
+            "",
+            'printf \'media-medic hook=rdtclient outcome=transient_error status=%s exit=0\\n\' "$STATUS"',
+            "exit 0",
             "",
         ]
     )
@@ -998,13 +1210,18 @@ def generate_portable_hook_script(
         "filename": "mm_rdtclient_complete.sh",
         "language": "sh",
         "content_type": "text/x-shellscript",
-        "target_url": target_url,
+        "target_url": legacy_url,
+        "canonical_url": hooks_url,
+        "endpoint": hooks_url,
+        "read_only_safe": True,
         "secret_env_var": "MM_WEBHOOK_SECRET",
+        "secret_header": "X-Media-Medic-Secret",
+        "secret_configured": secret_configured,
         "contains_secrets": False,
         "install_instructions": (
-            "Save to your RDT-Client scripts volume, chmod +x mm_rdtclient_complete.sh, "
-            "configure RDT-Client's external command to call it with \"%N\" \"%L\" \"%I\", and "
-            "optionally set MM_WEBHOOK_SECRET in RDT-Client's environment if ARR_WEBHOOK_SECRET is enabled."
+            "Save into your read-only /hooks directory, chmod +x mm_rdtclient_complete.sh, "
+            "configure RDT-Client's external command to call it with \"%N\" \"%L\" \"%I\" \"%F\" \"%Z\", and "
+            "set MM_WEBHOOK_SECRET in RDT-Client's container environment when webhook authentication is enabled."
         ),
         "script": script,
     }
@@ -1121,6 +1338,8 @@ class DownloadBridgeService:
         settle_delay_seconds: Optional[float] = None,
         coalesce_window_seconds: Optional[float] = None,
         explicit_target_arr: Optional[str] = None,
+        max_retries: int = 3,
+        retry_base_delay: float = 0.5,
     ) -> dict[str, Any]:
         if not items:
             return {"dispatched_targets": {}, "coalesced_targets": [], "triggered_count": 0}
@@ -1174,6 +1393,8 @@ class DownloadBridgeService:
                 tgt,
                 settings,
                 http_client=arr_client,
+                max_retries=max_retries,
+                retry_base_delay=retry_base_delay,
             )
             dispatched_targets[tgt] = res
             if res.get("ok"):
@@ -1187,7 +1408,7 @@ class DownloadBridgeService:
             targets = item_targets[(ctype, ext_id)]
             target_results = [dispatched_targets[t] for t in targets if t in dispatched_targets]
             any_ok = any(bool(r.get("ok")) for r in target_results)
-            all_unconfigured = bool(target_results) and all(bool(r.get("skipped")) for r in target_results)
+            all_unconfigured = (not targets) or (bool(target_results) and all(bool(r.get("skipped")) for r in target_results))
 
             if any_ok or all_unconfigured:
                 mark_keys.append((ctype, ext_id))
@@ -1204,6 +1425,8 @@ class DownloadBridgeService:
                     title=str(item.get("title") or ext_id),
                     stage="arr_refresh_triggered",
                     category=str(item.get("category") or ""),
+                    download_path=item.get("download_path"),
+                    size_bytes=item.get("size_bytes"),
                     progress_pct=100.0,
                     detail=detail,
                     db_path=db_path,
@@ -1215,6 +1438,31 @@ class DownloadBridgeService:
             "coalesced_targets": coalesced_targets,
             "triggered_count": len(mark_keys),
         }
+
+    async def trigger_arr_refresh_now(
+        self,
+        targets: Sequence[str],
+        *,
+        settings: Optional[RuntimeSettings] = None,
+        arr_client: Any = None,
+        max_retries: int = 3,
+        retry_base_delay: float = 0.5,
+    ) -> dict[str, dict[str, Any]]:
+        """Immediately dispatch RefreshMonitoredDownloads to the specified Arr service(s)."""
+        cfg = settings or get_settings()
+        results: dict[str, dict[str, Any]] = {}
+        for tgt in targets:
+            svc = str(tgt or "").strip().lower()
+            if svc not in {"sonarr", "radarr"}:
+                continue
+            results[svc] = await _dispatch_arr_refresh_command(
+                svc,
+                cfg,
+                http_client=arr_client,
+                max_retries=max_retries,
+                retry_base_delay=retry_base_delay,
+            )
+        return results
 
     async def poll_once(
         self,
@@ -1438,30 +1686,73 @@ class DownloadBridgeService:
         *,
         client_type: str = "manual",
         external_id: Optional[str] = None,
+        download_id: Optional[str] = None,
         title: Optional[str] = None,
         category: Optional[str] = None,
+        path: Optional[str] = None,
         status: str = "completed",
+        size_bytes: Optional[int] = None,
+        raw_payload: Optional[dict[str, Any]] = None,
         target_arr: Optional[str] = None,
         settle_delay_seconds: Optional[float] = None,
         coalesce_window_seconds: Optional[float] = None,
+        max_retries: int = 3,
+        retry_base_delay: float = 0.5,
         db_path: Optional[Path] = None,
         settings: Optional[RuntimeSettings] = None,
         arr_client: Any = None,
     ) -> dict[str, Any]:
         """
-        Handle `POST /api/pipeline/download-complete`:
-        Immediately marks a download completed in `download_bridge_seen`, advances its
-        unified trace, and dispatches `RefreshMonitoredDownloads` to target *Arr app(s).
+        Handle `POST /api/hooks/download-complete` (and legacy alias `/api/pipeline/download-complete`):
+        - Normalizes standardized SABnzbd / RDT-Client payloads.
+        - Advances matching trace to `downloaded` with `downloader_client` badge and correlation hints
+          (`download_id`, `path`, `size_bytes`, scrubbed `raw_payload`).
+        - Dispatches targeted `RefreshMonitoredDownloads` to Sonarr/Radarr with short exponential retry.
         """
         cfg = settings or get_settings()
         target_db = Path(db_path) if db_path is not None else get_db_path()
         init_db(target_db)
 
-        ctype = (client_type or "manual").strip().lower()
-        clean_title = (title or "").strip() or (external_id or "").strip() or "Manual Download"
-        clean_ext_id = (external_id or "").strip() or f"hook-{uuid.uuid4().hex[:12]}"
+        raw_client = (client_type or "manual").strip().lower()
+        if raw_client in {"sab", "sabnzbd"}:
+            ctype = "sabnzbd"
+        elif raw_client in {"rdt", "rdt-client", "rdt_client", "rdtclient"}:
+            ctype = "rdtclient"
+        else:
+            ctype = raw_client or "manual"
+
+        effective_dl_id = (download_id or external_id or "").strip()
+        clean_path = (path or "").strip() or None
+        fallback_title = Path(clean_path).name if clean_path else ""
+        clean_title = (title or "").strip() or fallback_title or effective_dl_id or "Manual Download"
+        clean_ext_id = effective_dl_id or f"hook-{uuid.uuid4().hex[:12]}"
         clean_cat = (category or "").strip()
         clean_status = (status or "completed").strip().lower()
+        clean_size = int(size_bytes) if size_bytes is not None and int(size_bytes) >= 0 else None
+
+        hook_payload_snapshot: dict[str, Any] = (
+            dict(raw_payload)
+            if isinstance(raw_payload, dict) and raw_payload
+            else {
+                "client": ctype,
+                "category": clean_cat,
+                "title": clean_title,
+                "download_id": clean_ext_id,
+                "path": clean_path,
+                "status": clean_status,
+                "size_bytes": clean_size,
+            }
+        )
+
+        try:
+            record_webhook_source_health(
+                target_db,
+                source=ctype,
+                event_type=f"download_{clean_status}",
+                is_test=(clean_status == "test"),
+            )
+        except Exception:
+            pass
 
         seen = _upsert_seen_item(
             target_db,
@@ -1470,6 +1761,8 @@ class DownloadBridgeService:
             title=clean_title,
             category=clean_cat,
             state=clean_status,
+            download_path=clean_path,
+            size_bytes=clean_size,
         )
 
         if clean_status in {"failed", "error"}:
@@ -1479,17 +1772,36 @@ class DownloadBridgeService:
                 title=clean_title,
                 stage="failed",
                 category=clean_cat,
+                download_path=clean_path,
+                size_bytes=clean_size,
+                raw_hook_payload=hook_payload_snapshot,
                 progress_pct=0.0,
                 detail=f"Download reported failed by {ctype} webhook",
                 error_message="Download client reported failure",
                 db_path=target_db,
             )
+            _upsert_seen_item(
+                target_db,
+                client_type=ctype,
+                external_id=clean_ext_id,
+                title=clean_title,
+                category=clean_cat,
+                state=clean_status,
+                download_path=clean_path,
+                size_bytes=clean_size,
+                trace_id=trace["id"],
+            )
             return {
                 "ok": True,
                 "client": ctype,
+                "downloader_client": ctype,
                 "external_id": clean_ext_id,
+                "download_id": clean_ext_id,
                 "title": clean_title,
                 "category": clean_cat,
+                "path": clean_path,
+                "size_bytes": clean_size,
+                "status": clean_status,
                 "already_dispatched": False,
                 "dispatched_targets": {},
                 "trace_id": trace["id"],
@@ -1502,6 +1814,9 @@ class DownloadBridgeService:
                 title=clean_title,
                 stage="arr_refresh_triggered",
                 category=clean_cat,
+                download_path=clean_path,
+                size_bytes=clean_size,
+                raw_hook_payload=hook_payload_snapshot,
                 progress_pct=100.0,
                 detail="Duplicate download-complete ignored (already dispatched)",
                 db_path=target_db,
@@ -1509,9 +1824,14 @@ class DownloadBridgeService:
             return {
                 "ok": True,
                 "client": ctype,
+                "downloader_client": ctype,
                 "external_id": clean_ext_id,
+                "download_id": clean_ext_id,
                 "title": clean_title,
                 "category": clean_cat,
+                "path": clean_path,
+                "size_bytes": clean_size,
+                "status": clean_status,
                 "already_dispatched": True,
                 "dispatched_targets": {},
                 "trace_id": trace["id"],
@@ -1523,9 +1843,23 @@ class DownloadBridgeService:
             title=clean_title,
             stage="downloaded",
             category=clean_cat,
+            download_path=clean_path,
+            size_bytes=clean_size,
+            raw_hook_payload=hook_payload_snapshot,
             progress_pct=100.0,
             detail=f"Completed via {ctype} webhook",
             db_path=target_db,
+        )
+        _upsert_seen_item(
+            target_db,
+            client_type=ctype,
+            external_id=clean_ext_id,
+            title=clean_title,
+            category=clean_cat,
+            state=clean_status,
+            download_path=clean_path,
+            size_bytes=clean_size,
+            trace_id=trace["id"],
         )
 
         # Default settle delay for instant webhook push is 0s unless explicitly overridden
@@ -1537,6 +1871,8 @@ class DownloadBridgeService:
                     "external_id": clean_ext_id,
                     "title": clean_title,
                     "category": clean_cat,
+                    "download_path": clean_path,
+                    "size_bytes": clean_size,
                 }
             ],
             db_path=target_db,
@@ -1545,19 +1881,32 @@ class DownloadBridgeService:
             settle_delay_seconds=effective_delay,
             coalesce_window_seconds=coalesce_window_seconds,
             explicit_target_arr=target_arr,
+            max_retries=max_retries,
+            retry_base_delay=retry_base_delay,
         )
 
         return {
             "ok": True,
             "client": ctype,
+            "downloader_client": ctype,
             "external_id": clean_ext_id,
+            "download_id": clean_ext_id,
             "title": clean_title,
             "category": clean_cat,
+            "path": clean_path,
+            "size_bytes": clean_size,
+            "status": clean_status,
             "already_dispatched": False,
             "target_arrs": list(resolve_target_arrs(clean_cat, explicit_target=target_arr)),
             "dispatched_targets": dispatch["dispatched_targets"],
             "coalesced_targets": dispatch["coalesced_targets"],
             "trace_id": trace["id"],
+            "correlation_hint": {
+                "trace_id": trace["id"],
+                "download_id": clean_ext_id,
+                "path": clean_path,
+                "downloader_client": ctype,
+            },
         }
 
 

@@ -1458,7 +1458,7 @@ def build_event_from_pipeline_trace(trace: dict[str, Any]) -> Optional[Notificat
     if stages_list and isinstance(stages_list[-1], dict):
         latest_detail = str(stages_list[-1].get("detail") or "").strip()
 
-    if stage in {"seerr_requested", "seerr_approved"}:
+    if stage in {"seerr_requested", "seerr_approved", "requested", "grabbed"}:
         event_type = "remux_progress"
         severity = "info"
         arr_src = str(trace.get("arr_source") or ("sonarr" if str(trace.get("media_type") or "").lower() == "tv" else "radarr"))
@@ -1468,7 +1468,7 @@ def build_event_from_pipeline_trace(trace: dict[str, Any]) -> Optional[Notificat
         severity = "info"
         src_client = str(trace.get("source_client") or "downloader")
         detail = latest_detail or f"Downloading via {src_client} ({progress_pct:.1f}%)"
-    elif stage in {"imported", "probing"}:
+    elif stage in {"importing", "imported", "probing"}:
         event_type = "remux_progress"
         severity = "info"
         arr_src = str(trace.get("arr_source") or "arr")
@@ -1481,11 +1481,11 @@ def build_event_from_pipeline_trace(trace: dict[str, Any]) -> Optional[Notificat
         event_type = "remux_progress"
         severity = "info"
         detail = latest_detail or "Arr library refresh triggered"
-    elif stage in {"remux_queued", "remuxing", "swapping", "jellyfin_refreshing"}:
+    elif stage in {"remux_queued", "remuxing", "swapping", "jellyfin_refreshing", "indexed"}:
         event_type = "remux_progress"
         severity = "info"
         detail = latest_detail or f"Stage: {stage}"
-    elif stage == "ready":
+    elif stage in {"ready", "complete"}:
         if remux_job_id is None and roku_status == "DIRECT_PLAY_READY":
             event_type = "direct_play_ready"
             detail = latest_detail or "Direct Play ready on Roku & Jellyfin"
@@ -1494,10 +1494,14 @@ def build_event_from_pipeline_trace(trace: dict[str, Any]) -> Optional[Notificat
             detail = latest_detail or "Remux complete and Jellyfin refreshed"
         severity = "success"
         progress_pct = 100.0
+    elif stage == "stalled":
+        event_type = "remux_progress"
+        severity = "warning"
+        detail = str(trace.get("stage_reason") or latest_detail or "Pipeline trace stalled")
     elif stage == "failed":
         event_type = "failure"
         severity = "error"
-        detail = str(trace.get("error_message") or latest_detail or "Pipeline processing failed")
+        detail = str(trace.get("error_message") or trace.get("stage_reason") or latest_detail or "Pipeline processing failed")
     else:
         return None
 
@@ -1513,13 +1517,13 @@ def build_event_from_pipeline_trace(trace: dict[str, Any]) -> Optional[Notificat
             "media_type": str(trace.get("media_type") or "unknown"),
             "source_client": trace.get("source_client"),
             "arr_source": trace.get("arr_source"),
+            "canonical_stage": trace.get("canonical_stage"),
+            "stage_reason": trace.get("stage_reason"),
             "roku_status": roku_status,
             "remux_job_id": remux_job_id,
             "video_file_id": trace.get("video_file_id"),
             "jellyfin_refreshed": jf_refreshed,
             "jellyfin_status_code": jf_code,
-            "arr_source": trace.get("arr_source"),
-            "source_client": trace.get("source_client"),
             "pipeline_stages": stages_list,
         },
         created_at=str(trace.get("updated_at") or _utc_now_iso()),

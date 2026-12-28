@@ -604,5 +604,636 @@ class TestPass13PortabilityAndHygiene(unittest.TestCase):
         self.assertEqual(violations, [], "Hygiene violations detected:\n" + "\n".join(violations))
 
 
+class _SyncMockHttpClient:
+    """Synchronous in-memory HTTP mock for Pipeline Doctor & Arr webhook sync tests."""
+
+    def __init__(self, handler: Callable[[str, str, dict[str, Any]], _MockResponse]) -> None:
+        self._handler = handler
+        self.calls: list[dict[str, Any]] = []
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Optional[dict[str, str]] = None,
+        params: Optional[dict[str, Any]] = None,
+        json: Any = None,
+        data: Any = None,
+    ) -> _MockResponse:
+        call = {
+            "method": method.upper(),
+            "url": url,
+            "headers": headers or {},
+            "params": params or {},
+            "json": json,
+            "data": data,
+        }
+        self.calls.append(call)
+        return self._handler(method.upper(), url, call)
+
+
+class TestPass13PipelineDoctorDiagnostics(unittest.TestCase):
+    """Section 13.1 & 13.4: GET /api/doctor parity, Jellyfin, heartbeat, mount, and auth checks."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.db_path = self.root / "media_medic.db"
+        init_db(self.db_path)
+
+        self.mounts: dict[str, Path] = {}
+        for name in (
+            "staging",
+            "remux_work",
+            "remux_out",
+            "movies",
+            "tv",
+            "music",
+            "jellyfin_music",
+        ):
+            p = self.root / name
+            p.mkdir(parents=True, exist_ok=True)
+            self.mounts[name] = p
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _base_env(self, **overrides: str) -> dict[str, str]:
+        env = {
+            "MEDIA_MEDIC_DB_PATH": str(self.db_path),
+            "PUBLIC_MEDIA_MEDIC_URL": "http://media-medic:3090",
+            "SONARR_URL": "http://sonarr:8989",
+            "SONARR_API_KEY": "sonarr-secret-key-999",
+            "RADARR_URL": "http://radarr:7878",
+            "RADARR_API_KEY": "radarr-secret-key-888",
+            "JELLYFIN_URL": "http://jellyfin:8096",
+            "JELLYFIN_API_KEY": "jellyfin-secret-key-777",
+            "MM_WEBHOOK_SECRET": "mm-doctor-secret-42",
+            "ARR_WEBHOOK_SECRET": "",
+            "STAGING_ROOT": str(self.mounts["staging"]),
+            "REMUX_WORK_ROOT": str(self.mounts["remux_work"]),
+            "REMUX_OUT_ROOT": str(self.mounts["remux_out"]),
+            "MOVIES_ROOT": str(self.mounts["movies"]),
+            "TV_ROOT": str(self.mounts["tv"]),
+            "MUSIC_ROOT": str(self.mounts["music"]),
+            "JELLYFIN_MUSIC_ROOT": str(self.mounts["jellyfin_music"]),
+        }
+        env.update(overrides)
+        return env
+
+    @staticmethod
+    def _compliant_webhook(
+        service: str,
+        *,
+        hook_id: int = 10,
+        name: str = "Media Medic",
+        url: Optional[str] = None,
+        secret: str = "mm-doctor-secret-42",
+        on_rename: bool = True,
+        on_import_complete: bool = True,
+    ) -> dict[str, Any]:
+        target = url or f"http://media-medic:3090/api/webhooks/{service}"
+        fields: list[dict[str, Any]] = [
+            {"name": "url", "value": target},
+            {"name": "method", "value": 1},
+        ]
+        if secret:
+            fields.append(
+                {
+                    "name": "headers",
+                    "value": [{"key": "X-Media-Medic-Secret", "value": secret}],
+                }
+            )
+        hook: dict[str, Any] = {
+            "id": hook_id,
+            "name": name,
+            "implementation": "Webhook",
+            "implementationName": "Webhook",
+            "configContract": "WebhookSettings",
+            "onDownload": True,
+            "onUpgrade": True,
+            "onRename": on_rename,
+            "fields": fields,
+            "tags": [],
+        }
+        if service == "sonarr":
+            hook["onImportComplete"] = on_import_complete
+        return hook
+
+    def test_doctor_all_healthy_passes_with_zero_secret_leakage(self) -> None:
+        from backend.arr_client import record_webhook_source_health
+        from backend.pipeline_doctor import run_pipeline_doctor
+
+        record_webhook_source_health(self.db_path, source="sabnzbd", event_type="download_completed")
+        record_webhook_source_health(self.db_path, source="rdtclient", event_type="download_completed")
+
+        sonarr_hooks = [self._compliant_webhook("sonarr", hook_id=1)]
+        radarr_hooks = [self._compliant_webhook("radarr", hook_id=2)]
+
+        def handler(method: str, url: str, _call: dict[str, Any]) -> _MockResponse:
+            if url == "http://sonarr:8989/api/v3/system/status":
+                return _MockResponse(200, {"version": "4.0.9"})
+            if url == "http://radarr:7878/api/v3/system/status":
+                return _MockResponse(200, {"version": "5.14.0"})
+            if url == "http://sonarr:8989/api/v3/notification":
+                return _MockResponse(200, sonarr_hooks)
+            if url == "http://radarr:7878/api/v3/notification":
+                return _MockResponse(200, radarr_hooks)
+            if url == "http://jellyfin:8096/System/Info":
+                return _MockResponse(200, {"ServerName": "HomeJellyfin", "Version": "10.10.3"})
+            return _MockResponse(404, {})
+
+        mock_http = _SyncMockHttpClient(handler)
+        env = self._base_env()
+        with patch.dict(os.environ, env, clear=False):
+            report = run_pipeline_doctor(
+                settings=get_settings(),
+                db_path=self.db_path,
+                http_client=mock_http,
+            )
+
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["status"], "pass")
+        self.assertEqual(report["summary"]["fail"], 0)
+        self.assertEqual(report["summary"]["warn"], 0)
+        self.assertEqual(report["heartbeats"]["sabnzbd"]["status"], "pass")
+        self.assertEqual(report["heartbeats"]["rdtclient"]["status"], "pass")
+        self.assertTrue(report["heartbeats"]["sabnzbd"]["auth_configured"])
+        self.assertEqual(report["auth"]["status"], "pass")
+        self.assertEqual(report["auth"]["source"], "MM_WEBHOOK_SECRET")
+
+        # Never leak raw secrets in Doctor output
+        serialized = json.dumps(report)
+        for canary in (
+            "sonarr-secret-key-999",
+            "radarr-secret-key-888",
+            "jellyfin-secret-key-777",
+            "mm-doctor-secret-42",
+        ):
+            self.assertNotIn(canary, serialized)
+
+    def test_doctor_flags_missing_sonarr_webhook_duplicate_radarr_unwritable_staging_and_unreachable_jellyfin(
+        self,
+    ) -> None:
+        from backend.pipeline_doctor import run_pipeline_doctor
+
+        jellyfin_connect = {
+            "id": 99,
+            "name": "Jellyfin",
+            "implementation": "MediaBrowser",
+            "onDownload": False,
+            "onUpgrade": False,
+            "onRename": True,
+            "fields": [],
+        }
+        sonarr_hooks = [jellyfin_connect]  # Missing Media Medic webhook!
+        radarr_hooks = [
+            self._compliant_webhook("radarr", hook_id=10, secret=""),
+            self._compliant_webhook(
+                "radarr",
+                hook_id=11,
+                name="Media Medic Duplicate",
+                url="http://media-medic:3090/api/webhooks/radarr",
+                secret="",
+            ),
+            jellyfin_connect,
+        ]
+
+        def handler(method: str, url: str, _call: dict[str, Any]) -> _MockResponse:
+            if url == "http://sonarr:8989/api/v3/system/status":
+                return _MockResponse(200, {"version": "4.0.9"})
+            if url == "http://radarr:7878/api/v3/system/status":
+                return _MockResponse(200, {"version": "5.14.0"})
+            if url == "http://sonarr:8989/api/v3/notification":
+                return _MockResponse(200, sonarr_hooks)
+            if url == "http://radarr:7878/api/v3/notification":
+                return _MockResponse(200, radarr_hooks)
+            if url == "http://jellyfin:8096/System/Info":
+                raise ConnectionError("Connection refused to jellyfin:8096 token=jellyfin-secret-key-777")
+            return _MockResponse(404, {})
+
+        mock_http = _SyncMockHttpClient(handler)
+        staging_path = self.mounts["staging"]
+
+        def fake_writable(p: Path) -> bool:
+            return Path(p) != staging_path
+
+        env = self._base_env(MM_WEBHOOK_SECRET="", ARR_WEBHOOK_SECRET="")
+        with (
+            patch.dict(os.environ, env, clear=False),
+            patch("backend.pipeline_doctor._is_dir_writable", side_effect=fake_writable),
+        ):
+            report = run_pipeline_doctor(
+                settings=get_settings(),
+                db_path=self.db_path,
+                http_client=mock_http,
+            )
+
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["status"], "fail")
+        checks_by_id = {c["id"]: c for c in report["checks"]}
+
+        # 1. Missing Sonarr webhook flagged as fail
+        self.assertEqual(checks_by_id["webhook_parity_sonarr"]["status"], "fail")
+        self.assertIn("sync-arr-webhooks", checks_by_id["webhook_parity_sonarr"]["remediation"])
+
+        # 2. Duplicate media-medic webhook on Radarr flagged as fail
+        self.assertEqual(checks_by_id["webhook_parity_radarr"]["status"], "fail")
+        self.assertEqual(checks_by_id["webhook_parity_radarr"]["details"]["duplicate_count"], 1)
+        self.assertEqual(checks_by_id["webhook_parity_radarr"]["details"]["duplicate_ids"], [11])
+
+        # 3. Unwritable staging mount flagged as fail
+        self.assertEqual(checks_by_id["mount_staging"]["status"], "fail")
+        self.assertFalse(checks_by_id["mount_staging"]["details"]["writable"])
+        self.assertEqual(checks_by_id["mount_movies"]["status"], "pass")
+
+        # 4. Unreachable Jellyfin flagged as fail without leaking API key
+        self.assertEqual(checks_by_id["jellyfin"]["status"], "fail")
+        self.assertNotIn("jellyfin-secret-key-777", json.dumps(checks_by_id["jellyfin"]))
+
+        # 5. Unset MM_WEBHOOK_SECRET surfaces non-blocking warn
+        self.assertEqual(checks_by_id["webhook_secret"]["status"], "warn")
+        self.assertFalse(checks_by_id["webhook_secret"]["details"]["configured"])
+
+        # 6. Missing downloader heartbeats surface warn
+        self.assertEqual(checks_by_id["heartbeat_sabnzbd"]["status"], "warn")
+        self.assertEqual(checks_by_id["heartbeat_rdtclient"]["status"], "warn")
+
+
+class TestPass13ArrWebhookSync(unittest.TestCase):
+    """Section 13.2 & 13.4: POST /api/doctor/sync-arr-webhooks idempotency, dry_run, and Jellyfin preservation."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.db_path = self.root / "media_medic.db"
+        init_db(self.db_path)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _base_env(self, **overrides: str) -> dict[str, str]:
+        env = {
+            "MEDIA_MEDIC_DB_PATH": str(self.db_path),
+            "PUBLIC_MEDIA_MEDIC_URL": "http://media-medic:3090",
+            "SONARR_URL": "http://sonarr:8989",
+            "SONARR_API_KEY": "sonarr-key-abc",
+            "RADARR_URL": "http://radarr:7878",
+            "RADARR_API_KEY": "radarr-key-def",
+            "MM_WEBHOOK_SECRET": "sync-secret-xyz",
+            "ARR_WEBHOOK_SECRET": "",
+        }
+        env.update(overrides)
+        return env
+
+    def test_sync_arr_webhooks_dry_run_then_apply_then_idempotent_preserves_jellyfin(self) -> None:
+        from backend.pipeline_doctor import sync_arr_webhooks
+
+        sonarr_jellyfin = {
+            "id": 50,
+            "name": "Jellyfin",
+            "implementation": "MediaBrowser",
+            "onDownload": False,
+            "onUpgrade": False,
+            "onRename": True,
+            "fields": [{"name": "host", "value": "jellyfin"}],
+        }
+        radarr_jellyfin = {
+            "id": 60,
+            "name": "Jellyfin",
+            "implementation": "MediaBrowser",
+            "onDownload": True,  # Intentionally distinct so we prove Doctor NEVER mutates Jellyfin
+            "onUpgrade": False,
+            "onRename": True,
+            "fields": [{"name": "host", "value": "jellyfin"}],
+        }
+        state: dict[str, list[dict[str, Any]]] = {
+            # Sonarr has ONLY Jellyfin (Media Medic webhook missing -> must create from schema)
+            "sonarr": [json.loads(json.dumps(sonarr_jellyfin))],
+            # Radarr has a drifted Media Medic webhook + 1 duplicate media-medic webhook + Jellyfin
+            "radarr": [
+                {
+                    "id": 21,
+                    "name": "Media Medic",
+                    "implementation": "Webhook",
+                    "implementationName": "Webhook",
+                    "configContract": "WebhookSettings",
+                    "onDownload": True,
+                    "onUpgrade": False,
+                    "onRename": False,
+                    "fields": [
+                        {"name": "url", "value": "http://old-media-medic:3090/api/webhooks/radarr"},
+                        {"name": "method", "value": 1},
+                    ],
+                    "tags": [],
+                },
+                {
+                    "id": 22,
+                    "name": "Legacy Media Medic",
+                    "implementation": "Webhook",
+                    "implementationName": "Webhook",
+                    "configContract": "WebhookSettings",
+                    "onDownload": True,
+                    "onUpgrade": True,
+                    "onRename": True,
+                    "fields": [
+                        {"name": "url", "value": "http://media-medic:3090/api/webhooks/radarr"},
+                        {"name": "method", "value": 1},
+                    ],
+                    "tags": [],
+                },
+                json.loads(json.dumps(radarr_jellyfin)),
+            ],
+        }
+        next_id = {"val": 100}
+        tested_services: list[str] = []
+
+        def handler(method: str, url: str, call: dict[str, Any]) -> _MockResponse:
+            svc = "sonarr" if "sonarr:8989" in url else "radarr"
+            if method == "GET" and url.endswith("/api/v3/notification"):
+                return _MockResponse(200, json.loads(json.dumps(state[svc])))
+            if method == "GET" and url.endswith("/api/v3/notification/schema"):
+                return _MockResponse(
+                    200,
+                    [
+                        {
+                            "name": "",
+                            "implementation": "Webhook",
+                            "implementationName": "Webhook",
+                            "configContract": "WebhookSettings",
+                            "onDownload": False,
+                            "onUpgrade": False,
+                            "onRename": False,
+                            "onImportComplete": False,
+                            "fields": [
+                                {"name": "url", "value": ""},
+                                {"name": "method", "value": 1},
+                                {"name": "headers", "value": []},
+                            ],
+                            "tags": [],
+                        }
+                    ],
+                )
+            if method == "POST" and url.endswith("/api/v3/notification"):
+                body = json.loads(json.dumps(call["json"]))
+                body["id"] = next_id["val"]
+                next_id["val"] += 1
+                state[svc].append(body)
+                return _MockResponse(201, body)
+            if method == "PUT" and "/api/v3/notification/" in url:
+                target_id = int(url.rsplit("/", 1)[-1])
+                body = json.loads(json.dumps(call["json"]))
+                body["id"] = target_id
+                state[svc] = [body if n.get("id") == target_id else n for n in state[svc]]
+                return _MockResponse(200, body)
+            if method == "DELETE" and "/api/v3/notification/" in url:
+                target_id = int(url.rsplit("/", 1)[-1])
+                state[svc] = [n for n in state[svc] if n.get("id") != target_id]
+                return _MockResponse(200, {})
+            if method == "POST" and url.endswith("/api/v3/notification/test"):
+                tested_services.append(svc)
+                return _MockResponse(200, {})
+            return _MockResponse(404, {})
+
+        with patch.dict(os.environ, self._base_env(), clear=False):
+            # 1. Dry run: ZERO mutations, ZERO test pings, full planned diff
+            dry_http = _SyncMockHttpClient(handler)
+            dry_res = sync_arr_webhooks(dry_run=True, settings=get_settings(), http_client=dry_http)
+            self.assertTrue(dry_res["ok"])
+            self.assertTrue(dry_res["dry_run"])
+            self.assertTrue(dry_res["changed"])
+            self.assertEqual(dry_res["services"]["sonarr"]["action"], "create")
+            self.assertEqual(dry_res["services"]["radarr"]["action"], "update")
+            self.assertEqual(len(dry_res["services"]["radarr"]["deleted_duplicates"]), 1)
+            self.assertEqual(dry_res["services"]["radarr"]["deleted_duplicates"][0]["resource_id"], 22)
+            self.assertFalse(dry_res["services"]["sonarr"]["test_ping"]["attempted"])
+            mutating_dry = [c for c in dry_http.calls if c["method"] in {"POST", "PUT", "DELETE"}]
+            self.assertEqual(mutating_dry, [])
+
+            # 2. Apply sync: creates Sonarr hook from schema, updates Radarr hook, deletes dup #22, pings both
+            apply_http = _SyncMockHttpClient(handler)
+            apply_res = sync_arr_webhooks(dry_run=False, settings=get_settings(), http_client=apply_http)
+            self.assertTrue(apply_res["ok"])
+            self.assertFalse(apply_res["dry_run"])
+            self.assertTrue(apply_res["changed"])
+            self.assertEqual(apply_res["services"]["sonarr"]["action"], "create")
+            self.assertTrue(apply_res["services"]["sonarr"]["diff"]["seeded_from_schema"])
+            self.assertEqual(apply_res["services"]["radarr"]["action"], "update")
+            self.assertEqual(apply_res["services"]["radarr"]["deleted_duplicates"][0]["applied"], True)
+            self.assertTrue(apply_res["services"]["sonarr"]["test_ping"]["ok"])
+            self.assertTrue(apply_res["services"]["radarr"]["test_ping"]["ok"])
+            self.assertEqual(tested_services, ["sonarr", "radarr"])
+            self.assertNotIn("sync-secret-xyz", json.dumps(apply_res))
+
+            # Verify both apps now have identical single Media Medic webhook + untouched Jellyfin
+            for svc in ("sonarr", "radarr"):
+                webhooks = [n for n in state[svc] if n.get("implementation") == "Webhook"]
+                self.assertEqual(len(webhooks), 1, f"{svc} should have exactly 1 Media Medic webhook")
+                wh = webhooks[0]
+                self.assertEqual(wh["name"], "Media Medic")
+                self.assertTrue(wh["onDownload"])
+                self.assertTrue(wh["onUpgrade"])
+                self.assertTrue(wh["onRename"])
+                if svc == "sonarr":
+                    self.assertTrue(wh["onImportComplete"])
+                fields_map = {f["name"]: f["value"] for f in wh["fields"]}
+                self.assertEqual(fields_map["url"], f"http://media-medic:3090/api/webhooks/{svc}")
+                self.assertEqual(fields_map["method"], 1)
+                self.assertEqual(
+                    fields_map["headers"],
+                    [{"key": "X-Media-Medic-Secret", "value": "sync-secret-xyz"}],
+                )
+
+            # Verify Jellyfin entries are completely untouched on both apps
+            sonarr_jf_after = [n for n in state["sonarr"] if n.get("implementation") == "MediaBrowser"]
+            radarr_jf_after = [n for n in state["radarr"] if n.get("implementation") == "MediaBrowser"]
+            self.assertEqual(sonarr_jf_after, [sonarr_jellyfin])
+            self.assertEqual(radarr_jf_after, [radarr_jellyfin])
+
+            # 3. Second apply is strictly idempotent (zero changes, zero POST/PUT/DELETE to /notification)
+            idemp_http = _SyncMockHttpClient(handler)
+            idemp_res = sync_arr_webhooks(dry_run=False, settings=get_settings(), http_client=idemp_http)
+            self.assertTrue(idemp_res["ok"])
+            self.assertFalse(idemp_res["changed"])
+            self.assertEqual(idemp_res["services"]["sonarr"]["action"], "unchanged")
+            self.assertEqual(idemp_res["services"]["radarr"]["action"], "unchanged")
+            non_test_mutations = [
+                c
+                for c in idemp_http.calls
+                if c["method"] in {"POST", "PUT", "DELETE"} and not c["url"].endswith("/test")
+            ]
+            self.assertEqual(non_test_mutations, [])
+
+
+class TestPass13WebhookSecretHardeningAndHookScripts(unittest.TestCase):
+    """Section 13.3 & 13.4: MM_WEBHOOK_SECRET auth, legacy fallback, hook scripts, and FastAPI routes."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.db_path = self.root / "media_medic.db"
+        init_db(self.db_path)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_verify_webhook_secret_priority_fallback_header_and_query(self) -> None:
+        from backend.arr_client import verify_webhook_secret
+
+        # 1. Both unset -> open for local Docker network
+        with patch.dict(os.environ, {"MM_WEBHOOK_SECRET": "", "ARR_WEBHOOK_SECRET": ""}, clear=False):
+            self.assertTrue(verify_webhook_secret({}))
+
+        # 2. MM_WEBHOOK_SECRET enabled -> accepts X-Media-Medic-Secret, ?secret=, and legacy header
+        with patch.dict(
+            os.environ,
+            {"MM_WEBHOOK_SECRET": "primary-mm-secret", "ARR_WEBHOOK_SECRET": "legacy-arr-secret"},
+            clear=False,
+        ):
+            self.assertTrue(verify_webhook_secret({"X-Media-Medic-Secret": "primary-mm-secret"}))
+            self.assertTrue(verify_webhook_secret({"X-MM-Webhook-Secret": "primary-mm-secret"}))
+            self.assertTrue(verify_webhook_secret({}, query_params={"secret": "primary-mm-secret"}))
+
+            with self.assertRaises(PermissionError):
+                verify_webhook_secret({})
+            with self.assertRaises(PermissionError):
+                verify_webhook_secret({"X-Media-Medic-Secret": "wrong-secret"})
+            # MM_WEBHOOK_SECRET takes priority over ARR_WEBHOOK_SECRET
+            with self.assertRaises(PermissionError):
+                verify_webhook_secret({"X-Media-Medic-Secret": "legacy-arr-secret"})
+
+        # 3. Fallback to ARR_WEBHOOK_SECRET when MM_WEBHOOK_SECRET is unset
+        with patch.dict(
+            os.environ,
+            {"MM_WEBHOOK_SECRET": "", "ARR_WEBHOOK_SECRET": "legacy-only-secret"},
+            clear=False,
+        ):
+            self.assertTrue(verify_webhook_secret({"X-MM-Webhook-Secret": "legacy-only-secret"}))
+            self.assertTrue(verify_webhook_secret({"X-Media-Medic-Secret": "legacy-only-secret"}))
+            self.assertTrue(verify_webhook_secret({}, query_params={"secret": "legacy-only-secret"}))
+            with self.assertRaises(PermissionError):
+                verify_webhook_secret({})
+
+    def test_hook_scripts_read_mm_webhook_secret_env_and_use_canonical_header(self) -> None:
+        from backend.download_bridge import generate_portable_hook_script
+
+        with patch.dict(
+            os.environ,
+            {
+                "MM_WEBHOOK_SECRET": "super-secret-canary-13",
+                "PUBLIC_MEDIA_MEDIC_URL": "http://media-medic:3090",
+            },
+            clear=False,
+        ):
+            cfg = get_settings()
+            sab = generate_portable_hook_script("sabnzbd", settings=cfg)
+            rdt = generate_portable_hook_script("rdtclient", settings=cfg)
+
+        self.assertTrue(sab["secret_configured"])
+        self.assertTrue(rdt["secret_configured"])
+        self.assertEqual(sab["secret_env_var"], "MM_WEBHOOK_SECRET")
+        self.assertEqual(rdt["secret_env_var"], "MM_WEBHOOK_SECRET")
+        self.assertEqual(sab["secret_header"], "X-Media-Medic-Secret")
+        self.assertEqual(rdt["secret_header"], "X-Media-Medic-Secret")
+        self.assertFalse(sab["contains_secrets"])
+        self.assertFalse(rdt["contains_secrets"])
+        self.assertIn('headers["X-Media-Medic-Secret"] = MM_WEBHOOK_SECRET', sab["script"])
+        self.assertIn('-H "X-Media-Medic-Secret: ${MM_WEBHOOK_SECRET}"', rdt["script"])
+        compile(sab["script"], sab["filename"], "exec")
+        self.assertNotIn("super-secret-canary-13", json.dumps(sab) + json.dumps(rdt))
+
+    @unittest.skipIf(
+        TestClient is None or fastapi_app is None,
+        "FastAPI TestClient not available in this Python environment",
+    )
+    def test_fastapi_doctor_sync_and_secret_enforcement_routes(self) -> None:
+        env_enabled = {
+            "MEDIA_MEDIC_DB_PATH": str(self.db_path),
+            "MM_WEBHOOK_SECRET": "route-mm-secret-99",
+            "ARR_WEBHOOK_SECRET": "",
+            "SONARR_URL": "",
+            "SONARR_API_KEY": "",
+            "RADARR_URL": "",
+            "RADARR_API_KEY": "",
+        }
+        with patch.dict(os.environ, env_enabled, clear=False):
+            client = TestClient(fastapi_app)
+
+            # 1. /api/webhooks/* and /api/hooks/* reject missing/wrong secret with 401
+            for path, body in (
+                ("/api/webhooks/sonarr", {"eventType": "Test"}),
+                ("/api/webhooks/radarr", {"eventType": "Test"}),
+                ("/api/webhooks/seerr", {"notification_type": "TEST_NOTIFICATION"}),
+                (
+                    "/api/hooks/download-complete",
+                    {"client": "sabnzbd", "external_id": "nzo-13", "title": "Ep1", "category": "tv"},
+                ),
+                (
+                    "/api/pipeline/download-complete",
+                    {"client": "rdtclient", "external_id": "rdt-13", "title": "Mov1", "category": "movies"},
+                ),
+            ):
+                r_missing = client.post(path, json=body)
+                self.assertEqual(r_missing.status_code, 401, f"Expected 401 without secret on {path}")
+                r_bad = client.post(path, json=body, headers={"X-Media-Medic-Secret": "nope"})
+                self.assertEqual(r_bad.status_code, 401, f"Expected 401 with bad secret on {path}")
+
+            # 2. Header X-Media-Medic-Secret and ?secret= query parameter succeed with 200
+            r_sonarr_hdr = client.post(
+                "/api/webhooks/sonarr",
+                json={"eventType": "Test"},
+                headers={"X-Media-Medic-Secret": "route-mm-secret-99"},
+            )
+            self.assertEqual(r_sonarr_hdr.status_code, 200)
+
+            r_radarr_qs = client.post(
+                "/api/webhooks/radarr?secret=route-mm-secret-99",
+                json={"eventType": "Test"},
+            )
+            self.assertEqual(r_radarr_qs.status_code, 200)
+
+            r_seerr_legacy = client.post(
+                "/api/webhooks/seerr",
+                json={"notification_type": "TEST_NOTIFICATION"},
+                headers={"X-MM-Webhook-Secret": "route-mm-secret-99"},
+            )
+            self.assertEqual(r_seerr_legacy.status_code, 200)
+
+            with patch(
+                "backend.download_bridge._dispatch_arr_refresh_command",
+                return_value={"ok": True, "service": "sonarr"},
+            ):
+                r_hook = client.post(
+                    "/api/hooks/download-complete?secret=route-mm-secret-99",
+                    json={"client": "sabnzbd", "external_id": "nzo-ok-1", "title": "Show.S01E01", "category": "tv"},
+                )
+            self.assertEqual(r_hook.status_code, 200)
+
+            # 3. GET /api/doctor returns structured checks and shows recorded sabnzbd heartbeat
+            r_doc = client.get("/api/doctor")
+            self.assertEqual(r_doc.status_code, 200)
+            doc_body = r_doc.json()
+            self.assertIn("checks", doc_body)
+            self.assertEqual(doc_body["auth"]["status"], "pass")
+            self.assertEqual(doc_body["heartbeats"]["sabnzbd"]["status"], "pass")
+            self.assertNotIn("route-mm-secret-99", r_doc.text)
+
+            # 4. POST /api/doctor/sync-arr-webhooks?dry_run=true returns structured diff
+            r_sync = client.post("/api/doctor/sync-arr-webhooks?dry_run=true")
+            self.assertEqual(r_sync.status_code, 200)
+            self.assertTrue(r_sync.json()["dry_run"])
+
+        # 5. Disabled mode: MM_WEBHOOK_SECRET unset allows local traffic and Doctor warns
+        env_disabled = {**env_enabled, "MM_WEBHOOK_SECRET": "", "ARR_WEBHOOK_SECRET": ""}
+        with patch.dict(os.environ, env_disabled, clear=False):
+            client = TestClient(fastapi_app)
+            r_open = client.post("/api/webhooks/sonarr", json={"eventType": "Test"})
+            self.assertEqual(r_open.status_code, 200)
+            r_doc_open = client.get("/api/doctor")
+            self.assertEqual(r_doc_open.status_code, 200)
+            self.assertEqual(r_doc_open.json()["auth"]["status"], "warn")
+
+
 if __name__ == "__main__":
     unittest.main()

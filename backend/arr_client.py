@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import os
+import re
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 from urllib.parse import urlparse
@@ -23,6 +25,7 @@ from .pipeline_tracer import (
     correlate_arr_import_started,
     record_arr_import_outcome,
     record_arr_loop_skipped,
+    record_seerr_stage,
 )
 from .video_auditor import (
     ProbeFn,
@@ -47,20 +50,25 @@ def _validate_http_url(raw_url: str, service_name: str) -> str:
 def verify_webhook_secret(
     headers: Mapping[str, str],
     *,
+    query_params: Optional[Mapping[str, str]] = None,
     settings: Optional[RuntimeSettings] = None,
 ) -> bool:
     """
     Verify optional shared webhook secret using constant-time comparison.
-    When ARR_WEBHOOK_SECRET is unset/blank, local Docker network webhooks are permitted.
+    Resolves `MM_WEBHOOK_SECRET` first, falling back to legacy `ARR_WEBHOOK_SECRET`.
+    When both are unset/blank, local Docker network webhooks are permitted.
+    Accepts `X-Media-Medic-Secret`, legacy `X-MM-Webhook-Secret`, `X-Webhook-Secret`,
+    `X-Api-Key`, `Authorization: Bearer ...`, or `?secret=` query parameter.
     """
     cfg = settings or get_settings()
-    expected = cfg.arr_webhook_secret.strip()
+    expected = cfg.effective_webhook_secret
     if not expected:
         return True
 
     lowered = {str(k).lower(): str(v).strip() for k, v in headers.items()}
     candidate = (
-        lowered.get("x-mm-webhook-secret")
+        lowered.get("x-media-medic-secret")
+        or lowered.get("x-mm-webhook-secret")
         or lowered.get("x-webhook-secret")
         or lowered.get("x-api-key")
         or ""
@@ -69,6 +77,10 @@ def verify_webhook_secret(
         auth = lowered.get("authorization", "")
         if auth.lower().startswith("bearer "):
             candidate = auth[7:].strip()
+    if not candidate and query_params is not None:
+        raw_query_secret = query_params.get("secret")
+        if raw_query_secret is not None:
+            candidate = str(raw_query_secret).strip()
 
     if not candidate or not hmac.compare_digest(candidate, expected):
         raise PermissionError("Invalid or missing webhook secret")
@@ -441,6 +453,188 @@ def _maybe_enqueue_auto_remux(
         return int(cur.lastrowid)
 
 
+def _parse_iso_utc(raw: Optional[str]) -> Optional[datetime]:
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError:
+        return None
+
+
+def compute_webhook_dedupe_key(
+    *,
+    source: str,
+    event_type: str,
+    media_id: Any = None,
+    file_or_download_id: Any = None,
+) -> str:
+    """
+    Compute a deterministic webhook idempotency key from
+    (source, eventType, mediaId_or_episodeId, filePath_or_downloadId).
+    """
+    src_norm = str(source or "").strip().lower()
+    ev_norm = str(event_type or "").strip().lower()
+    if isinstance(media_id, (list, tuple, set)):
+        media_norm = ",".join(sorted(str(x).strip().lower() for x in media_id if x is not None and str(x).strip()))
+    else:
+        media_norm = str(media_id if media_id is not None else "").strip().lower()
+    file_norm = str(file_or_download_id if file_or_download_id is not None else "").strip().replace("\\", "/").lower()
+    canonical_tuple = f"{src_norm}|{ev_norm}|{media_norm}|{file_norm}"
+    digest = hashlib.sha256(canonical_tuple.encode("utf-8")).hexdigest()[:32]
+    return f"{src_norm}:{ev_norm}:{digest}"
+
+
+def check_and_record_webhook_dedupe(
+    db_path: Path,
+    *,
+    source: str,
+    event_type: str,
+    dedupe_key: str,
+    window_seconds: int = 120,
+    now_dt: Optional[datetime] = None,
+) -> Optional[dict[str, Any]]:
+    """
+    Atomically check whether `dedupe_key` was already processed inside `window_seconds`.
+    - If duplicate inside window: increments `hit_count`, updates `last_seen_at`, and
+      returns the `duplicate_ignored` response dict.
+    - Otherwise: records/refreshes the key and returns `None` so processing proceeds.
+    """
+    window = max(0, int(window_seconds))
+    if window <= 0:
+        return None
+
+    now = now_dt or datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+    cutoff_dt = now - timedelta(seconds=window)
+
+    with db_write_session(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT dedupe_key, first_seen_at, last_seen_at, hit_count
+            FROM webhook_dedupe_log
+            WHERE dedupe_key = ?
+            LIMIT 1
+            """,
+            (dedupe_key,),
+        ).fetchone()
+
+        if row is not None:
+            first_seen_dt = _parse_iso_utc(row["first_seen_at"])
+            if first_seen_dt is not None and first_seen_dt >= cutoff_dt:
+                next_hits = int(row["hit_count"] or 1) + 1
+                conn.execute(
+                    """
+                    UPDATE webhook_dedupe_log
+                       SET last_seen_at = ?, hit_count = ?
+                     WHERE dedupe_key = ?
+                    """,
+                    (now_iso, next_hits, dedupe_key),
+                )
+                return {
+                    "ok": True,
+                    "status": "duplicate_ignored",
+                    "duplicate": True,
+                    "dedupe_key": dedupe_key,
+                    "source": source,
+                    "event_type": event_type,
+                    "hit_count": next_hits,
+                    "window_seconds": window,
+                }
+
+        conn.execute(
+            """
+            INSERT INTO webhook_dedupe_log (
+                dedupe_key, source, event_type, first_seen_at, last_seen_at, hit_count
+            ) VALUES (?, ?, ?, ?, ?, 1)
+            ON CONFLICT(dedupe_key) DO UPDATE SET
+                source = excluded.source,
+                event_type = excluded.event_type,
+                first_seen_at = excluded.first_seen_at,
+                last_seen_at = excluded.last_seen_at,
+                hit_count = 1
+            """,
+            (dedupe_key, source, event_type, now_iso, now_iso),
+        )
+    return None
+
+
+def record_webhook_source_health(
+    db_path: Path,
+    *,
+    source: str,
+    event_type: str,
+    is_test: bool = False,
+) -> dict[str, Any]:
+    """Record per-source `last_test_at` or `last_event_at` health timestamps cleanly."""
+    src_clean = str(source or "unknown").strip().lower()
+    now_iso = _utc_now_iso()
+    with db_write_session(db_path) as conn:
+        existing = conn.execute(
+            "SELECT * FROM webhook_source_health WHERE source = ? LIMIT 1",
+            (src_clean,),
+        ).fetchone()
+        if existing is None:
+            conn.execute(
+                """
+                INSERT INTO webhook_source_health (
+                    source, last_test_at, last_event_at, last_event_type, test_count, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    src_clean,
+                    now_iso if is_test else None,
+                    None if is_test else now_iso,
+                    event_type,
+                    1 if is_test else 0,
+                    now_iso,
+                ),
+            )
+        else:
+            if is_test:
+                conn.execute(
+                    """
+                    UPDATE webhook_source_health
+                       SET last_test_at = ?,
+                           last_event_type = ?,
+                           test_count = COALESCE(test_count, 0) + 1,
+                           updated_at = ?
+                     WHERE source = ?
+                    """,
+                    (now_iso, event_type, now_iso, src_clean),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE webhook_source_health
+                       SET last_event_at = ?,
+                           last_event_type = ?,
+                           updated_at = ?
+                     WHERE source = ?
+                    """,
+                    (now_iso, event_type, now_iso, src_clean),
+                )
+        row = conn.execute(
+            "SELECT * FROM webhook_source_health WHERE source = ? LIMIT 1",
+            (src_clean,),
+        ).fetchone()
+    assert row is not None
+    return dict(row)
+
+
+def get_webhook_source_health(db_path: Optional[Path] = None) -> dict[str, dict[str, Any]]:
+    target_db = db_path or get_db_path()
+    init_db(target_db)
+    with db_session(target_db) as conn:
+        rows = conn.execute(
+            "SELECT source, last_test_at, last_event_at, last_event_type, test_count, updated_at FROM webhook_source_health ORDER BY source ASC"
+        ).fetchall()
+    return {str(r["source"]): dict(r) for r in rows}
+
+
 def _maybe_refresh_jellyfin_direct_play(
     *,
     scope: str,
@@ -477,6 +671,12 @@ def handle_radarr_webhook(
     orig_lang_iso = normalize_language_code(orig_lang_raw) if orig_lang_raw else None
 
     if event_lower == "test":
+        health = record_webhook_source_health(
+            target_db,
+            source="radarr",
+            event_type="Test",
+            is_test=True,
+        )
         event_id = _record_webhook_event(
             db_path=target_db,
             source="radarr",
@@ -493,10 +693,33 @@ def handle_radarr_webhook(
             "event_type": "Test",
             "event_id": event_id,
             "action_taken": "test_ok",
+            "last_test_at": health["last_test_at"],
             "message": "Radarr webhook test received cleanly.",
         }
 
+    media_key = movie.get("id") or movie.get("tmdbId") or title or ""
+    raw_file_path_hint = str(movie_file.get("path") or "").strip()
+    if not raw_file_path_hint and movie.get("folderPath") and movie_file.get("relativePath"):
+        raw_file_path_hint = f"{str(movie['folderPath']).rstrip('/')}/{str(movie_file['relativePath']).lstrip('/')}"
+    download_id_hint = str(payload.get("downloadId") or "").strip()
+    dedupe_key = compute_webhook_dedupe_key(
+        source="radarr",
+        event_type=event_type,
+        media_id=media_key,
+        file_or_download_id=raw_file_path_hint or download_id_hint,
+    )
+
     if event_lower == "rename":
+        dup = check_and_record_webhook_dedupe(
+            target_db,
+            source="radarr",
+            event_type=event_type,
+            dedupe_key=dedupe_key,
+            window_seconds=cfg.webhook_dedupe_seconds,
+        )
+        if dup is not None:
+            return dup
+        record_webhook_source_health(target_db, source="radarr", event_type=event_type, is_test=False)
         event_id = _record_webhook_event(
             db_path=target_db,
             source="radarr",
@@ -512,6 +735,7 @@ def handle_radarr_webhook(
             "source": "radarr",
             "event_type": event_type,
             "event_id": event_id,
+            "dedupe_key": dedupe_key,
             "auto_remux_job_id": None,
             "loop_suppressed": True,
             "action_taken": "ignored_rename_loop_guard",
@@ -519,6 +743,16 @@ def handle_radarr_webhook(
         }
 
     if event_lower != "download":
+        dup = check_and_record_webhook_dedupe(
+            target_db,
+            source="radarr",
+            event_type=event_type,
+            dedupe_key=dedupe_key,
+            window_seconds=cfg.webhook_dedupe_seconds,
+        )
+        if dup is not None:
+            return dup
+        record_webhook_source_health(target_db, source="radarr", event_type=event_type, is_test=False)
         event_id = _record_webhook_event(
             db_path=target_db,
             source="radarr",
@@ -534,14 +768,12 @@ def handle_radarr_webhook(
             "source": "radarr",
             "event_type": event_type,
             "event_id": event_id,
+            "dedupe_key": dedupe_key,
             "action_taken": "ignored_event",
             "message": f"Radarr event '{event_type}' logged (no action required).",
         }
 
-    raw_file_path = str(movie_file.get("path") or "").strip()
-    if not raw_file_path and movie.get("folderPath") and movie_file.get("relativePath"):
-        raw_file_path = f"{str(movie['folderPath']).rstrip('/')}/{str(movie_file['relativePath']).lstrip('/')}"
-
+    raw_file_path = raw_file_path_hint
     if not raw_file_path:
         event_id = _record_webhook_event(
             db_path=target_db,
@@ -558,7 +790,7 @@ def handle_radarr_webhook(
         raise ValueError("Radarr Download/Rename payload must include movieFile.path")
 
     mapped_path = map_arr_path(raw_file_path, library_type="movie", settings=cfg)
-    download_id = str(payload.get("downloadId") or "").strip() or None
+    download_id = download_id_hint or None
 
     swapped_row = _check_post_swap_loop_guard(target_db, mapped_path)
     if swapped_row is not None:
@@ -604,6 +836,17 @@ def handle_radarr_webhook(
             "loop_suppressed": True,
             "action_taken": "ignored_post_swap_mtime",
         }
+
+    dup = check_and_record_webhook_dedupe(
+        target_db,
+        source="radarr",
+        event_type=event_type,
+        dedupe_key=dedupe_key,
+        window_seconds=cfg.webhook_dedupe_seconds,
+    )
+    if dup is not None:
+        return dup
+    record_webhook_source_health(target_db, source="radarr", event_type=event_type, is_test=False)
 
     trace_id: Optional[int] = None
     try:
@@ -691,6 +934,7 @@ def handle_radarr_webhook(
         "source": "radarr",
         "event_type": event_type,
         "event_id": event_id,
+        "dedupe_key": dedupe_key,
         "trace_id": trace_id,
         "video_file_id": int(video["id"]),
         "file_path": video["file_path"],
@@ -734,6 +978,12 @@ def handle_sonarr_webhook(
     orig_lang_iso = normalize_language_code(orig_lang_raw) if orig_lang_raw else None
 
     if event_lower == "test":
+        health = record_webhook_source_health(
+            target_db,
+            source="sonarr",
+            event_type="Test",
+            is_test=True,
+        )
         event_id = _record_webhook_event(
             db_path=target_db,
             source="sonarr",
@@ -750,10 +1000,38 @@ def handle_sonarr_webhook(
             "event_type": "Test",
             "event_id": event_id,
             "action_taken": "test_ok",
+            "last_test_at": health["last_test_at"],
             "message": "Sonarr webhook test received cleanly.",
         }
 
+    episode_ids = [
+        ep.get("id") or f"s{ep.get('seasonNumber')}e{ep.get('episodeNumber')}"
+        for ep in episodes
+        if isinstance(ep, dict)
+    ]
+    media_key: Any = episode_ids if episode_ids else (series.get("id") or series.get("tvdbId") or series_title or "")
+    file_hint = str(episode_file.get("path") or "").strip()
+    if not file_hint and series.get("path") and episode_file.get("relativePath"):
+        file_hint = f"{str(series['path']).rstrip('/')}/{str(episode_file['relativePath']).lstrip('/')}"
+    download_id_hint = str(payload.get("downloadId") or "").strip()
+    dedupe_key = compute_webhook_dedupe_key(
+        source="sonarr",
+        event_type=event_type,
+        media_id=media_key,
+        file_or_download_id=file_hint or download_id_hint,
+    )
+
     if event_lower == "rename":
+        dup = check_and_record_webhook_dedupe(
+            target_db,
+            source="sonarr",
+            event_type=event_type,
+            dedupe_key=dedupe_key,
+            window_seconds=cfg.webhook_dedupe_seconds,
+        )
+        if dup is not None:
+            return dup
+        record_webhook_source_health(target_db, source="sonarr", event_type=event_type, is_test=False)
         event_id = _record_webhook_event(
             db_path=target_db,
             source="sonarr",
@@ -769,6 +1047,7 @@ def handle_sonarr_webhook(
             "source": "sonarr",
             "event_type": event_type,
             "event_id": event_id,
+            "dedupe_key": dedupe_key,
             "auto_remux_job_id": None,
             "loop_suppressed": True,
             "action_taken": "ignored_rename_loop_guard",
@@ -776,6 +1055,16 @@ def handle_sonarr_webhook(
         }
 
     if event_lower != "download":
+        dup = check_and_record_webhook_dedupe(
+            target_db,
+            source="sonarr",
+            event_type=event_type,
+            dedupe_key=dedupe_key,
+            window_seconds=cfg.webhook_dedupe_seconds,
+        )
+        if dup is not None:
+            return dup
+        record_webhook_source_health(target_db, source="sonarr", event_type=event_type, is_test=False)
         event_id = _record_webhook_event(
             db_path=target_db,
             source="sonarr",
@@ -791,6 +1080,7 @@ def handle_sonarr_webhook(
             "source": "sonarr",
             "event_type": event_type,
             "event_id": event_id,
+            "dedupe_key": dedupe_key,
             "action_taken": "ignored_event",
             "message": f"Sonarr event '{event_type}' logged (no action required).",
         }
@@ -831,8 +1121,9 @@ def handle_sonarr_webhook(
 
     results: list[dict[str, Any]] = []
     last_event_id: Optional[int] = None
-    download_id = str(payload.get("downloadId") or "").strip() or None
+    download_id = download_id_hint or None
     direct_play_trace_updates: list[dict[str, Any]] = []
+    dedupe_checked = False
 
     should_refresh_tv = False
     for ef in file_entries:
@@ -884,6 +1175,19 @@ def handle_sonarr_webhook(
                 }
             )
             continue
+
+        if not dedupe_checked:
+            dedupe_checked = True
+            dup = check_and_record_webhook_dedupe(
+                target_db,
+                source="sonarr",
+                event_type=event_type,
+                dedupe_key=dedupe_key,
+                window_seconds=cfg.webhook_dedupe_seconds,
+            )
+            if dup is not None:
+                return dup
+            record_webhook_source_health(target_db, source="sonarr", event_type=event_type, is_test=False)
 
         display_title = f"{series_title}{ep_suffix}" if series_title else mapped_path.stem
         trace_id: Optional[int] = None
@@ -1016,9 +1320,282 @@ def handle_sonarr_webhook(
         "source": "sonarr",
         "event_type": event_type,
         "event_id": last_event_id,
+        "dedupe_key": dedupe_key,
         "processed_count": len(results),
         **primary,
         "items": results,
+    }
+
+
+def _parse_seerr_profile_ids(env_name: str, default: set[int]) -> set[int]:
+    raw = os.environ.get(env_name, "").strip()
+    if not raw:
+        return default
+    ids = {int(x.strip()) for x in raw.split(",") if x.strip().isdigit()}
+    return ids or default
+
+
+def _arr_http_json(
+    url: str,
+    api_key: str,
+    method: str = "GET",
+    body: Optional[dict[str, Any]] = None,
+) -> Any:
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method=method,
+        headers={
+            "X-Api-Key": api_key,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+        return json.loads(raw) if raw.strip() else {}
+
+
+def maybe_trigger_seerr_profile_search(
+    payload: dict[str, Any],
+    *,
+    settings: Optional[RuntimeSettings] = None,
+) -> dict[str, Any]:
+    """
+    Preserve automatic Sonarr/Radarr search trigger on approved Seerr requests whose
+    assigned quality profile is in MEDIA_MEDIC_SEERR_AUTO_{MOVIE,TV}_PROFILES.
+    """
+    cfg = settings or get_settings()
+    event = str(
+        payload.get("notification_type")
+        or payload.get("eventType")
+        or payload.get("event")
+        or ""
+    ).upper()
+    if event not in {"MEDIA_APPROVED", "MEDIA_AUTO_APPROVED"}:
+        return {"triggered": False, "reason": f"ignored_event:{event or 'unknown'}"}
+
+    media = payload.get("media") if isinstance(payload.get("media"), dict) else {}
+    mtype = str(media.get("media_type") or payload.get("media_type") or "").lower()
+    tmdb_id = media.get("tmdbId") or media.get("tmdb_id")
+    tvdb_id = media.get("tvdbId") or media.get("tvdb_id")
+    r_url = cfg.radarr_url.rstrip("/")
+    r_key = cfg.radarr_api_key.strip()
+    s_url = cfg.sonarr_url.rstrip("/")
+    s_key = cfg.sonarr_api_key.strip()
+    try:
+        if mtype == "movie" and tmdb_id and r_key:
+            auto_ids = _parse_seerr_profile_ids("MEDIA_MEDIC_SEERR_AUTO_MOVIE_PROFILES", {4, 6})
+            rows = _arr_http_json(f"{r_url}/api/v3/movie?tmdbId={tmdb_id}", r_key)
+            mv = rows[0] if isinstance(rows, list) and rows else None
+            if not mv:
+                return {"triggered": False, "reason": "movie_not_in_radarr"}
+            pid = int(mv.get("qualityProfileId") or 0)
+            if pid not in auto_ids:
+                return {"triggered": False, "reason": f"manual_profile:{pid}"}
+            if mv.get("hasFile"):
+                return {"triggered": False, "reason": "already_has_file"}
+            q = _arr_http_json(f"{r_url}/api/v3/queue?pageSize=100", r_key)
+            if any(int(r.get("movieId") or 0) == int(mv["id"]) for r in (q.get("records") or [])):
+                return {"triggered": False, "reason": "already_in_queue"}
+            cmd = _arr_http_json(
+                f"{r_url}/api/v3/command",
+                r_key,
+                "POST",
+                {"name": "MoviesSearch", "movieIds": [int(mv["id"])]},
+            )
+            return {
+                "triggered": True,
+                "target": "radarr",
+                "movie_id": mv["id"],
+                "profile_id": pid,
+                "command_id": cmd.get("id"),
+            }
+        if mtype in {"tv", "series"} and tvdb_id and s_key:
+            auto_ids = _parse_seerr_profile_ids("MEDIA_MEDIC_SEERR_AUTO_TV_PROFILES", {4, 6})
+            rows = _arr_http_json(f"{s_url}/api/v3/series?tvdbId={tvdb_id}", s_key)
+            sr = rows[0] if isinstance(rows, list) and rows else None
+            if not sr:
+                return {"triggered": False, "reason": "series_not_in_sonarr"}
+            pid = int(sr.get("qualityProfileId") or 0)
+            if pid not in auto_ids:
+                return {"triggered": False, "reason": f"manual_profile:{pid}"}
+            st = sr.get("statistics") or {}
+            if int(st.get("episodeFileCount") or 0) > 0 and int(st.get("percentOfEpisodes") or 0) >= 100:
+                return {"triggered": False, "reason": "series_complete"}
+            q = _arr_http_json(f"{s_url}/api/v3/queue?pageSize=100", s_key)
+            if any(int(r.get("seriesId") or 0) == int(sr["id"]) for r in (q.get("records") or [])):
+                return {"triggered": False, "reason": "already_in_queue"}
+            cmd = _arr_http_json(
+                f"{s_url}/api/v3/command",
+                s_key,
+                "POST",
+                {"name": "SeriesSearch", "seriesId": int(sr["id"])},
+            )
+            return {
+                "triggered": True,
+                "target": "sonarr",
+                "series_id": sr["id"],
+                "profile_id": pid,
+                "command_id": cmd.get("id"),
+            }
+    except Exception as exc:
+        return {"triggered": False, "reason": f"arr_lookup_error:{exc}"}
+    return {"triggered": False, "reason": "unsupported_or_missing_ids"}
+
+
+def handle_seerr_webhook(
+    payload: dict[str, Any],
+    *,
+    db_path: Optional[Path] = None,
+    settings: Optional[RuntimeSettings] = None,
+) -> dict[str, Any]:
+    """
+    Unified Seerr / Overseerr / Jellyseerr webhook handler:
+      - Normalizes `Test` pings cleanly into `webhook_source_health.last_test_at`
+        with zero `pipeline_traces` rows.
+      - Enforces deterministic idempotency deduplication within `WEBHOOK_DEDUPE_SECONDS`.
+      - Advances canonical pipeline traces via `record_seerr_stage` (list-shaped stages_json).
+      - Preserves automatic Radarr/Sonarr profile search triggering on approved requests.
+    """
+    cfg = settings or get_settings()
+    target_db = db_path or get_db_path()
+    init_db(target_db)
+
+    event = str(
+        payload.get("notification_type")
+        or payload.get("eventType")
+        or payload.get("event")
+        or payload.get("type")
+        or "test"
+    ).strip()
+    ev_lower = event.lower()
+    if "test" in ev_lower:
+        health = record_webhook_source_health(
+            target_db,
+            source="seerr",
+            event_type=event,
+            is_test=True,
+        )
+        return {
+            "ok": True,
+            "source": "seerr",
+            "event": event,
+            "event_type": event,
+            "action_taken": "test_ok",
+            "ignored": "test_notification",
+            "last_test_at": health["last_test_at"],
+        }
+
+    media = payload.get("media") if isinstance(payload.get("media"), dict) else {}
+    req_info = payload.get("request") if isinstance(payload.get("request"), dict) else {}
+    subject = str(
+        payload.get("subject")
+        or media.get("tmdbId")
+        or media.get("tvdbId")
+        or payload.get("message")
+        or "Seerr Event"
+    ).strip()
+    media_type = str(media.get("media_type") or payload.get("media_type") or "movie").lower()
+    if media_type not in ("movie", "tv"):
+        media_type = "tv" if "series" in ev_lower or "tv" in ev_lower else "movie"
+    arr_source = "sonarr" if media_type == "tv" else "radarr"
+    ext_id = (
+        media.get("tvdbId")
+        if media_type == "tv" and media.get("tvdbId")
+        else (media.get("tmdbId") or media.get("tmdb_id") or media.get("tvdb_id"))
+    )
+    req_id = req_info.get("request_id") or req_info.get("id") or ""
+
+    def _norm(s: str) -> str:
+        s = re.sub(r"[._-]+", " ", s.lower())
+        s = re.sub(r"\(\d{4}\)", "", s)
+        return re.sub(r"[^a-z0-9]+", " ", s).strip()
+
+    norm_subject = _norm(subject)
+    dedupe_key = compute_webhook_dedupe_key(
+        source="seerr",
+        event_type=event,
+        media_id=ext_id or norm_subject,
+        file_or_download_id=req_id or f"{media_type}:{norm_subject}",
+    )
+    dup = check_and_record_webhook_dedupe(
+        target_db,
+        source="seerr",
+        event_type=event,
+        dedupe_key=dedupe_key,
+        window_seconds=cfg.webhook_dedupe_seconds,
+    )
+    if dup is not None:
+        return dup
+
+    record_webhook_source_health(target_db, source="seerr", event_type=event, is_test=False)
+
+    stage = "seerr_requested"
+    pct = 5.0
+    stage_reason: Optional[str] = None
+    if "fail" in ev_lower or "declin" in ev_lower:
+        stage = "failed"
+        pct = 0.0
+        stage_reason = f"Seerr event: {event}"
+    elif "avail" in ev_lower:
+        stage = "ready"
+        pct = 100.0
+    elif "approv" in ev_lower:
+        stage = "seerr_approved"
+        pct = 10.0
+
+    trace_key = f"seerr:{media_type}:{ext_id or norm_subject or 'unknown'}"
+    trace = record_seerr_stage(
+        trace_key=trace_key,
+        title=subject,
+        media_type=media_type,
+        arr_source=arr_source,
+        stage=stage,
+        event_name=event,
+        progress_pct=pct,
+        stage_reason=stage_reason,
+        db_path=target_db,
+    )
+
+    try:
+        from .webhook_tracker import get_event_hub
+        get_event_hub().publish(
+            "seerr_event",
+            {
+                "trace_key": trace["trace_key"],
+                "trace_id": trace["id"],
+                "title": trace["title"],
+                "media_type": trace["media_type"],
+                "arr_source": arr_source,
+                "event": event,
+                "stage": trace["current_stage"],
+                "canonical_stage": trace["canonical_stage"],
+            },
+        )
+    except Exception:
+        pass
+
+    profile_search = maybe_trigger_seerr_profile_search(payload, settings=cfg)
+    return {
+        "ok": True,
+        "status": "ok",
+        "source": "seerr",
+        "trace_id": trace["id"],
+        "trace_key": trace["trace_key"],
+        "dedupe_key": dedupe_key,
+        "event": event,
+        "event_type": event,
+        "subject": subject,
+        "media_type": media_type,
+        "arr_source": arr_source,
+        "stage": trace["current_stage"],
+        "canonical_stage": trace["canonical_stage"],
+        "tmdb_id": media.get("tmdbId"),
+        "tvdb_id": media.get("tvdbId"),
+        "requested_by": req_info.get("requestedBy_username") or payload.get("requestedBy"),
+        "profile_search": profile_search,
     }
 
 

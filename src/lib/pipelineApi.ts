@@ -146,9 +146,122 @@ export interface ProwlarrWatchdogHistoryResponse {
   total_events: number;
 }
 
+export const CANONICAL_PIPELINE_STAGES = [
+  'requested',
+  'grabbed',
+  'downloading',
+  'downloaded',
+  'importing',
+  'imported',
+  'remuxing',
+  'indexed',
+  'complete',
+  'stalled',
+  'failed',
+] as const;
+
+export type CanonicalPipelineStage = (typeof CANONICAL_PIPELINE_STAGES)[number];
+
+const CANONICAL_STAGE_SET = new Set<string>(CANONICAL_PIPELINE_STAGES);
+
+const LEGACY_STAGE_FALLBACK_MAP: Record<string, CanonicalPipelineStage> = {
+  // Seerr / request lifecycle
+  request: 'requested',
+  media_pending: 'requested',
+  media_approved: 'requested',
+  media_auto_approved: 'requested',
+  media_requested: 'requested',
+  seerr_requested: 'requested',
+  seerr_approved: 'requested',
+  pending: 'requested',
+  // Grab / download lifecycle
+  grab: 'grabbed',
+  queued: 'grabbed',
+  download: 'downloading',
+  download_queued: 'downloading',
+  download_active: 'downloading',
+  downloading_media: 'downloading',
+  download_complete: 'downloaded',
+  download_completed: 'downloaded',
+  completed_download: 'downloaded',
+  // Import lifecycle
+  arr_refresh_triggered: 'importing',
+  arr_importing: 'importing',
+  import_pending: 'importing',
+  probing: 'imported',
+  probe: 'imported',
+  probed: 'imported',
+  inspected: 'imported',
+  // Remux lifecycle
+  remux_queued: 'remuxing',
+  remux_running: 'remuxing',
+  converting: 'remuxing',
+  transcoding: 'remuxing',
+  swapping: 'remuxing',
+  verifying: 'remuxing',
+  // Indexing & completion
+  jellyfin_refreshing: 'indexed',
+  jellyfin_refreshed: 'indexed',
+  library_refreshed: 'indexed',
+  media_available: 'complete',
+  ready: 'complete',
+  completed: 'complete',
+  done: 'complete',
+  skipped_loop: 'complete',
+  // Stalled / failed
+  stale: 'stalled',
+  timeout: 'stalled',
+  timed_out: 'stalled',
+  waiting: 'stalled',
+  error: 'failed',
+  errored: 'failed',
+  aborted: 'failed',
+  cancelled: 'failed',
+  canceled: 'failed',
+  media_declined: 'failed',
+  media_failed: 'failed',
+  download_failed: 'failed',
+};
+
+export function normalizePipelineStage(
+  raw?: unknown,
+  status?: unknown,
+): CanonicalPipelineStage {
+  const token = typeof raw === 'string' ? raw.trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
+  if (token) {
+    if (CANONICAL_STAGE_SET.has(token)) {
+      return token as CanonicalPipelineStage;
+    }
+    if (LEGACY_STAGE_FALLBACK_MAP[token]) {
+      return LEGACY_STAGE_FALLBACK_MAP[token];
+    }
+    if (token.includes('fail') || token.includes('err') || token.includes('declin')) return 'failed';
+    if (token.includes('stall') || token.includes('timeout')) return 'stalled';
+    if (token.includes('ready') || token.includes('complet') || token.includes('avail')) return 'complete';
+    if (token.includes('jellyfin') || token.includes('index')) return 'indexed';
+    if (token.includes('remux') || token.includes('swap') || token.includes('transcod')) return 'remuxing';
+    if (token.includes('probe') || token.includes('imported')) return 'imported';
+    if (token.includes('import') || token.includes('arr_refresh')) return 'importing';
+    if (token.includes('downloaded')) return 'downloaded';
+    if (token.includes('download')) return 'downloading';
+    if (token.includes('grab')) return 'grabbed';
+  }
+  const st = typeof status === 'string' ? status.trim().toLowerCase() : '';
+  if (st === 'failed' || st === 'error') return 'failed';
+  if (st === 'stalled') return 'stalled';
+  if (st === 'ready' || st === 'complete' || st === 'completed' || st === 'skipped_loop') {
+    return 'complete';
+  }
+  return 'requested';
+}
+
 export interface PipelineStageEntry {
   stage: string;
+  canonical_stage?: CanonicalPipelineStage;
   at: string;
+  started_at?: string;
+  completed_at?: string | null;
+  duration_sec?: number | null;
   detail?: string | null;
   progress_pct?: number | null;
 }
@@ -157,11 +270,19 @@ export interface PipelineTraceRecord {
   id: number;
   trace_key: string;
   title: string;
-  media_type: 'movie' | 'tv' | string;
+  media_type: 'movie' | 'tv' | 'music' | string;
   source_client: string | null;
+  downloader_client: string | null;
   external_download_id: string | null;
+  download_id: string | null;
+  download_path: string | null;
+  download_size_bytes: number | null;
   stage: string;
-  status: 'active' | 'ready' | 'failed' | 'skipped_loop' | string;
+  current_stage?: string;
+  canonical_stage: CanonicalPipelineStage;
+  stage_reason: string | null;
+  reconciled_at: string | null;
+  status: 'active' | 'ready' | 'stalled' | 'failed' | 'skipped_loop' | string;
   progress_pct: number;
   roku_status: string | null;
   file_path: string | null;
@@ -171,9 +292,132 @@ export interface PipelineTraceRecord {
   video_file_id: number | null;
   arr_event_id: number | null;
   error_message: string | null;
+  total_duration_sec?: number | null;
+  raw_hook_payload?: Record<string, unknown> | null;
   stage_history: PipelineStageEntry[];
   created_at: string;
   updated_at: string;
+}
+
+export function normalizePipelineTrace(rawInput: Record<string, unknown>): PipelineTraceRecord {
+  const rawStatus =
+    typeof rawInput.status === 'string' && rawInput.status.trim()
+      ? rawInput.status.trim().toLowerCase()
+      : undefined;
+  const rawStageVal = rawInput.stage ?? rawInput.current_stage ?? rawInput.canonical_stage;
+  const canonicalStage = normalizePipelineStage(
+    rawInput.canonical_stage ?? rawStageVal,
+    rawStatus,
+  );
+  const safeStage =
+    typeof rawStageVal === 'string' && rawStageVal.trim() ? rawStageVal.trim() : canonicalStage;
+
+  let safeStatus = rawStatus || 'active';
+  if (!['active', 'ready', 'stalled', 'failed', 'skipped_loop'].includes(safeStatus)) {
+    if (canonicalStage === 'complete') safeStatus = 'ready';
+    else if (canonicalStage === 'stalled') safeStatus = 'stalled';
+    else if (canonicalStage === 'failed') safeStatus = 'failed';
+    else safeStatus = 'active';
+  }
+
+  const rawHistory = Array.isArray(rawInput.stage_history)
+    ? rawInput.stage_history
+    : Array.isArray(rawInput.stages)
+      ? rawInput.stages
+      : [];
+  const stageHistory: PipelineStageEntry[] = rawHistory
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
+    .map((entry) => {
+      const entryRawStage = entry.stage ?? entry.canonical_stage;
+      const entryCanonical = normalizePipelineStage(entry.canonical_stage ?? entryRawStage);
+      const entryStage =
+        typeof entryRawStage === 'string' && entryRawStage.trim()
+          ? entryRawStage.trim()
+          : entryCanonical;
+      const at = String(entry.at ?? entry.started_at ?? entry.timestamp ?? '');
+      const completedAt =
+        entry.completed_at != null ? String(entry.completed_at) : null;
+      const durationSec =
+        typeof entry.duration_sec === 'number' && Number.isFinite(entry.duration_sec)
+          ? entry.duration_sec
+          : null;
+      return {
+        stage: entryStage,
+        canonical_stage: entryCanonical,
+        at,
+        started_at: at,
+        completed_at: completedAt,
+        duration_sec: durationSec,
+        detail: typeof entry.detail === 'string' ? entry.detail : null,
+        progress_pct: typeof entry.progress_pct === 'number' ? entry.progress_pct : null,
+      };
+    });
+
+  const createdAt = String(rawInput.created_at ?? rawInput.started_at ?? rawInput.updated_at ?? '');
+  const updatedAt = String(rawInput.updated_at ?? createdAt);
+  const sourceClient = rawInput.source_client != null ? String(rawInput.source_client) : null;
+  const downloaderClient =
+    rawInput.downloader_client != null ? String(rawInput.downloader_client) : sourceClient;
+  const externalDownloadId =
+    rawInput.external_download_id != null
+      ? String(rawInput.external_download_id)
+      : rawInput.download_id != null
+        ? String(rawInput.download_id)
+        : null;
+
+  return {
+    id: Number(rawInput.id ?? 0),
+    trace_key: String(rawInput.trace_key ?? `trace-${rawInput.id ?? 0}`),
+    title: String(rawInput.title ?? 'Untitled Release'),
+    media_type: String(rawInput.media_type ?? 'unknown'),
+    source_client: sourceClient,
+    downloader_client: downloaderClient,
+    external_download_id: externalDownloadId,
+    download_id: externalDownloadId,
+    download_path: rawInput.download_path != null ? String(rawInput.download_path) : null,
+    download_size_bytes:
+      rawInput.download_size_bytes != null && Number.isFinite(Number(rawInput.download_size_bytes))
+        ? Number(rawInput.download_size_bytes)
+        : null,
+    stage: safeStage,
+    current_stage: safeStage,
+    canonical_stage: canonicalStage,
+    stage_reason: rawInput.stage_reason != null ? String(rawInput.stage_reason) : null,
+    reconciled_at: rawInput.reconciled_at != null ? String(rawInput.reconciled_at) : null,
+    status: safeStatus,
+    progress_pct: Number.isFinite(Number(rawInput.progress_pct))
+      ? Number(rawInput.progress_pct)
+      : 0,
+    roku_status: rawInput.roku_status != null ? String(rawInput.roku_status) : null,
+    file_path: rawInput.file_path != null ? String(rawInput.file_path) : null,
+    jellyfin_refreshed: Boolean(rawInput.jellyfin_refreshed),
+    jellyfin_status_code:
+      rawInput.jellyfin_status_code != null ? Number(rawInput.jellyfin_status_code) : null,
+    remux_job_id: rawInput.remux_job_id != null ? Number(rawInput.remux_job_id) : null,
+    video_file_id: rawInput.video_file_id != null ? Number(rawInput.video_file_id) : null,
+    arr_event_id: rawInput.arr_event_id != null ? Number(rawInput.arr_event_id) : null,
+    error_message: rawInput.error_message != null ? String(rawInput.error_message) : null,
+    total_duration_sec:
+      rawInput.total_duration_sec != null && Number.isFinite(Number(rawInput.total_duration_sec))
+        ? Number(rawInput.total_duration_sec)
+        : null,
+    raw_hook_payload:
+      rawInput.raw_hook_payload && typeof rawInput.raw_hook_payload === 'object'
+        ? (rawInput.raw_hook_payload as Record<string, unknown>)
+        : null,
+    stage_history: stageHistory,
+    created_at: createdAt,
+    updated_at: updatedAt,
+  };
+}
+
+export interface PipelineMediaCounts {
+  all: number;
+  tv: number;
+  movie: number;
+  music: number;
+  unknown: number;
+  [key: string]: number;
 }
 
 export interface PipelineTracesResponse {
@@ -184,11 +428,13 @@ export interface PipelineTracesResponse {
   counts: {
     all: number;
     active: number;
+    stalled: number;
     ready: number;
     failed: number;
     skipped_loop: number;
     [key: string]: number;
   };
+  media_counts?: PipelineMediaCounts;
 }
 
 export interface PipelineTraceDetailResponse {
@@ -197,6 +443,59 @@ export interface PipelineTraceDetailResponse {
   arr_event?: Record<string, unknown> | null;
   video_file?: Record<string, unknown> | null;
   remux_job?: Record<string, unknown> | null;
+  raw_payloads?: Record<string, unknown> | null;
+}
+
+export interface TraceArrRefreshResponse {
+  ok: boolean;
+  trace_id: number;
+  targets: string[];
+  results: Record<string, unknown>;
+  trace?: PipelineTraceRecord;
+}
+
+export interface TraceJellyfinScanResponse {
+  ok: boolean;
+  trace_id: number;
+  scope: string;
+  result: Record<string, unknown>;
+  trace?: PipelineTraceRecord;
+}
+
+export interface TraceArchiveResponse {
+  ok: boolean;
+  trace_id: number;
+  title: string;
+  archive_filename: string;
+  archive_size_bytes: number;
+  created_at: string;
+  message: string;
+}
+
+export interface PipelineReconcileResponse {
+  ok: boolean;
+  checked: number;
+  auto_completed: number;
+  marked_stalled: number;
+  unchanged: number;
+  stale_minutes: number;
+  checked_at: string;
+  errors: string[];
+  items: Array<Record<string, unknown>>;
+}
+
+export interface WebhookSourceHealthRecord {
+  source: string;
+  last_test_at: string | null;
+  last_event_at: string | null;
+  last_event_type: string | null;
+  test_count: number;
+  updated_at: string | null;
+}
+
+export interface WebhookSourceHealthResponse {
+  ok: boolean;
+  sources: Record<string, WebhookSourceHealthRecord>;
 }
 
 export interface ActiveDownloadItem {
@@ -516,7 +815,7 @@ export function patchWatchdogConfig(
 
 // --- Pass 11: Pipeline Traces, Downloads & Hook Scripts ---
 
-export function fetchPipelineTraces(params?: {
+export async function fetchPipelineTraces(params?: {
   status?: string;
   media_type?: string;
   active_only?: boolean;
@@ -528,11 +827,88 @@ export function fetchPipelineTraces(params?: {
   if (params?.active_only) qs.set('active_only', 'true');
   if (params?.limit) qs.set('limit', String(params.limit));
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
-  return requestJson<PipelineTracesResponse>(`/api/pipeline/traces${suffix}`);
+  const res = await requestJson<Record<string, unknown>>(`/api/pipeline/traces${suffix}`);
+  const rawItems = Array.isArray(res.items) ? (res.items as Array<Record<string, unknown>>) : [];
+  const items = rawItems.map(normalizePipelineTrace);
+  const rawCounts = (res.counts && typeof res.counts === 'object'
+    ? res.counts
+    : {}) as Record<string, number>;
+  const rawMediaCounts = (res.media_counts && typeof res.media_counts === 'object'
+    ? res.media_counts
+    : {}) as Record<string, number>;
+  return {
+    items,
+    total: Number(res.total ?? items.length),
+    limit: Number(res.limit ?? items.length),
+    offset: Number(res.offset ?? 0),
+    counts: {
+      all: Number(rawCounts.all ?? items.length),
+      active: Number(rawCounts.active ?? 0),
+      stalled: Number(rawCounts.stalled ?? 0),
+      ready: Number(rawCounts.ready ?? 0),
+      failed: Number(rawCounts.failed ?? 0),
+      skipped_loop: Number(rawCounts.skipped_loop ?? 0),
+      ...rawCounts,
+    },
+    media_counts: {
+      all: Number(rawMediaCounts.all ?? items.length),
+      tv: Number(rawMediaCounts.tv ?? 0),
+      movie: Number(rawMediaCounts.movie ?? 0),
+      music: Number(rawMediaCounts.music ?? 0),
+      unknown: Number(rawMediaCounts.unknown ?? 0),
+      ...rawMediaCounts,
+    },
+  };
 }
 
-export function fetchPipelineTraceDetail(traceId: number): Promise<PipelineTraceDetailResponse> {
-  return requestJson<PipelineTraceDetailResponse>(`/api/pipeline/traces/${traceId}`);
+export async function fetchPipelineTraceDetail(traceId: number): Promise<PipelineTraceDetailResponse> {
+  const raw = await requestJson<Record<string, unknown>>(`/api/pipeline/traces/${traceId}`);
+  const rawTrace =
+    raw.trace && typeof raw.trace === 'object'
+      ? (raw.trace as Record<string, unknown>)
+      : raw;
+  return {
+    trace: normalizePipelineTrace(rawTrace),
+    download: (raw.download ?? raw.download_client ?? null) as Record<string, unknown> | null,
+    arr_event: (raw.arr_event ?? null) as Record<string, unknown> | null,
+    video_file: (raw.video_file ?? null) as Record<string, unknown> | null,
+    remux_job: (raw.remux_job ?? null) as Record<string, unknown> | null,
+    raw_payloads:
+      raw.raw_payloads && typeof raw.raw_payloads === 'object'
+        ? (raw.raw_payloads as Record<string, unknown>)
+        : null,
+  };
+}
+
+export function triggerTraceArrRefresh(traceId: number): Promise<TraceArrRefreshResponse> {
+  return requestJson<TraceArrRefreshResponse>(`/api/pipeline/traces/${traceId}/arr-refresh`, {
+    method: 'POST',
+  });
+}
+
+export function triggerTraceJellyfinScan(traceId: number): Promise<TraceJellyfinScanResponse> {
+  return requestJson<TraceJellyfinScanResponse>(`/api/pipeline/traces/${traceId}/jellyfin-scan`, {
+    method: 'POST',
+  });
+}
+
+export function archivePipelineTrace(traceId: number): Promise<TraceArchiveResponse> {
+  return requestJson<TraceArchiveResponse>(`/api/pipeline/traces/${traceId}/archive`, {
+    method: 'POST',
+  });
+}
+
+export function triggerPipelineReconcile(
+  staleMinutes?: number,
+): Promise<PipelineReconcileResponse> {
+  const qs = staleMinutes != null ? `?stale_minutes=${encodeURIComponent(String(staleMinutes))}` : '';
+  return requestJson<PipelineReconcileResponse>(`/api/pipeline/reconcile${qs}`, {
+    method: 'POST',
+  });
+}
+
+export function fetchWebhookHealth(): Promise<WebhookSourceHealthResponse> {
+  return requestJson<WebhookSourceHealthResponse>('/api/webhooks/health');
 }
 
 export function fetchPipelineDownloads(): Promise<PipelineDownloadsResponse> {

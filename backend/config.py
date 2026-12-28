@@ -62,12 +62,15 @@ def resolve_static_dir() -> Path:
 # Canonical Pass 1 module-level configuration constants
 APP_NAME: str = os.getenv("APP_NAME", "Media Medic")
 APP_SHORT: str = os.getenv("APP_SHORT", "MM")
-APP_VERSION: str = "1.0.0-pass12"
+APP_VERSION: str = "1.0.0-pass13"
 
 MUSIC_ROOT: Path = resolve_music_root()
+JELLYFIN_MUSIC_ROOT: Path = Path(os.getenv("JELLYFIN_MUSIC_ROOT", "/music/jellyfin"))
 MOVIES_ROOT: Path = Path(os.getenv("MOVIES_ROOT", "/media/movies"))
 TV_ROOT: Path = Path(os.getenv("TV_ROOT", "/media/tv"))
 STAGING_ROOT: Path = Path(os.getenv("STAGING_ROOT", "/staging"))
+REMUX_WORK_ROOT: Path = Path(os.getenv("REMUX_WORK_ROOT", "/remux-work"))
+REMUX_OUT_ROOT: Path = Path(os.getenv("REMUX_OUT_ROOT", "/remux-out"))
 DB_PATH: Path = resolve_db_path()
 
 JELLYFIN_URL: str = os.getenv("JELLYFIN_URL", "http://jellyfin:8096")
@@ -229,6 +232,7 @@ def _resolve_prowlarr_watchdog_enabled(prowlarr_url: str, prowlarr_api_key: str)
 
 
 QBIT_FLAVOR: str = _env_qbit_flavor("auto")
+MM_WEBHOOK_SECRET: str = os.getenv("MM_WEBHOOK_SECRET", "")
 ARR_WEBHOOK_SECRET: str = os.getenv("ARR_WEBHOOK_SECRET", "")
 ARR_PATH_MAPS: str = os.getenv("ARR_PATH_MAPS", DEFAULT_ARR_PATH_MAPS)
 FOREIGN_DEFAULT_AUDIO: str = _env_foreign_default_audio("original")
@@ -312,6 +316,24 @@ TELEGRAM_PING_ON_WATCHDOG: bool = _env_bool("TELEGRAM_PING_ON_WATCHDOG", True)
 TELEGRAM_PING_ON_READY: bool = _env_bool("TELEGRAM_PING_ON_READY", False)
 TELEGRAM_INCLUDE_HASHTAGS: bool = _env_bool("TELEGRAM_INCLUDE_HASHTAGS", True)
 
+# Pass 12 Canonical State Machine, Webhook Deduplication & Stale-Trace Reconciler defaults
+WEBHOOK_DEDUPE_SECONDS: int = _env_int("WEBHOOK_DEDUPE_SECONDS", 120, min_value=0)
+STALE_TRACE_MINUTES: int = _env_int("STALE_TRACE_MINUTES", 30, min_value=1)
+STALE_TRACE_RECONCILE_INTERVAL_SECONDS: int = _env_int(
+    "STALE_TRACE_RECONCILE_INTERVAL_SECONDS", 300, min_value=15
+)
+STALE_TRACE_RECONCILER_ENABLED: bool = _env_bool("STALE_TRACE_RECONCILER_ENABLED", True)
+
+# Pass 14 C: SSD Staging Orchestrator, Disk-Guard & Orphan Sweeper defaults
+C_MIN_FREE_GB: float = _env_clamped_float("C_MIN_FREE_GB", 25.0, min_value=0.0, max_value=100000.0)
+D_MIN_FREE_GB: float = _env_clamped_float("D_MIN_FREE_GB", 50.0, min_value=0.0, max_value=100000.0)
+C_PREFLIGHT_MULTIPLIER: float = _env_clamped_float(
+    "C_PREFLIGHT_MULTIPLIER", 1.2, min_value=1.0, max_value=10.0
+)
+STAGING_ORPHAN_HOURS: float = _env_clamped_float(
+    "STAGING_ORPHAN_HOURS", 24.0, min_value=0.0, max_value=8760.0
+)
+
 _SECRET_URL_RE = re.compile(
     r"(https?://[^/\s:@]+:)([^@\s]+)(@)",
     re.IGNORECASE,
@@ -361,6 +383,7 @@ def scrub_secrets(
         cfg.ntfy_topic,
         cfg.discord_webhook_url,
         cfg.status_webhook_url,
+        cfg.mm_webhook_secret,
         cfg.arr_webhook_secret,
         cfg.jellyfin_api_key,
         cfg.radarr_api_key,
@@ -373,6 +396,7 @@ def scrub_secrets(
         os.getenv("NTFY_TOKEN", ""),
         os.getenv("DISCORD_WEBHOOK_URL", ""),
         os.getenv("MM_STATUS_WEBHOOK_URL", ""),
+        os.getenv("MM_WEBHOOK_SECRET", ""),
         os.getenv("ARR_WEBHOOK_SECRET", ""),
     ]
     candidates.extend(str(s or "") for s in extra_secrets)
@@ -524,6 +548,31 @@ class RuntimeSettings:
     telegram_ping_on_watchdog: bool = True
     telegram_ping_on_ready: bool = False
     telegram_include_hashtags: bool = True
+    webhook_dedupe_seconds: int = 120
+    stale_trace_minutes: int = 30
+    stale_trace_reconcile_interval_seconds: int = 300
+    stale_trace_reconciler_enabled: bool = True
+    mm_webhook_secret: str = ""
+    remux_work_root: Path = Path("/remux-work")
+    remux_out_root: Path = Path("/remux-out")
+    jellyfin_music_root: Path = Path("/music/jellyfin")
+    c_min_free_gb: float = 25.0
+    d_min_free_gb: float = 50.0
+    c_preflight_multiplier: float = 1.2
+    staging_orphan_hours: float = 24.0
+
+    @property
+    def effective_webhook_secret(self) -> str:
+        """Resolve shared webhook secret with MM_WEBHOOK_SECRET taking priority over legacy ARR_WEBHOOK_SECRET."""
+        return (self.mm_webhook_secret or "").strip() or (self.arr_webhook_secret or "").strip()
+
+    @property
+    def webhook_secret_source(self) -> Optional[str]:
+        if (self.mm_webhook_secret or "").strip():
+            return "MM_WEBHOOK_SECRET"
+        if (self.arr_webhook_secret or "").strip():
+            return "ARR_WEBHOOK_SECRET"
+        return None
 
 
 Settings = RuntimeSettings
@@ -629,6 +678,24 @@ def get_settings() -> RuntimeSettings:
         telegram_ping_on_watchdog=_env_bool("TELEGRAM_PING_ON_WATCHDOG", True),
         telegram_ping_on_ready=_env_bool("TELEGRAM_PING_ON_READY", False),
         telegram_include_hashtags=_env_bool("TELEGRAM_INCLUDE_HASHTAGS", True),
+        webhook_dedupe_seconds=_env_int("WEBHOOK_DEDUPE_SECONDS", 120, min_value=0),
+        stale_trace_minutes=_env_int("STALE_TRACE_MINUTES", 30, min_value=1),
+        stale_trace_reconcile_interval_seconds=_env_int(
+            "STALE_TRACE_RECONCILE_INTERVAL_SECONDS", 300, min_value=15
+        ),
+        stale_trace_reconciler_enabled=_env_bool("STALE_TRACE_RECONCILER_ENABLED", True),
+        mm_webhook_secret=os.getenv("MM_WEBHOOK_SECRET", "").strip(),
+        remux_work_root=Path(os.getenv("REMUX_WORK_ROOT", "/remux-work")),
+        remux_out_root=Path(os.getenv("REMUX_OUT_ROOT", "/remux-out")),
+        jellyfin_music_root=Path(os.getenv("JELLYFIN_MUSIC_ROOT", "/music/jellyfin")),
+        c_min_free_gb=_env_clamped_float("C_MIN_FREE_GB", 25.0, min_value=0.0, max_value=100000.0),
+        d_min_free_gb=_env_clamped_float("D_MIN_FREE_GB", 50.0, min_value=0.0, max_value=100000.0),
+        c_preflight_multiplier=_env_clamped_float(
+            "C_PREFLIGHT_MULTIPLIER", 1.2, min_value=1.0, max_value=10.0
+        ),
+        staging_orphan_hours=_env_clamped_float(
+            "STAGING_ORPHAN_HOURS", 24.0, min_value=0.0, max_value=8760.0
+        ),
     )
 
 
@@ -723,6 +790,11 @@ def redact_settings_for_api(settings: Optional[RuntimeSettings] = None) -> dict[
         "sonarr_api_key_hint": mask_secret(cfg.sonarr_api_key),
         "arr_webhook_secret_configured": bool(cfg.arr_webhook_secret),
         "arr_webhook_secret_hint": mask_secret(cfg.arr_webhook_secret),
+        "mm_webhook_secret_configured": bool(cfg.mm_webhook_secret),
+        "mm_webhook_secret_hint": mask_secret(cfg.mm_webhook_secret),
+        "webhook_secret_configured": bool(cfg.effective_webhook_secret),
+        "webhook_secret_source": cfg.webhook_secret_source,
+        "webhook_secret_hint": mask_secret(cfg.effective_webhook_secret),
         "prowlarr_url": sanitize_url_for_display(cfg.prowlarr_url),
         "prowlarr_api_key_configured": bool(cfg.prowlarr_api_key),
         "prowlarr_api_key_hint": mask_secret(cfg.prowlarr_api_key),
@@ -773,4 +845,8 @@ def redact_settings_for_api(settings: Optional[RuntimeSettings] = None) -> dict[
         "notify_on_remux_complete": notif["notify_on_remux_complete"],
         "notify_on_failure": notif["notify_on_failure"],
         "notify_on_watchdog_suspend": notif["notify_on_watchdog_suspend"],
+        "webhook_dedupe_seconds": cfg.webhook_dedupe_seconds,
+        "stale_trace_minutes": cfg.stale_trace_minutes,
+        "stale_trace_reconcile_interval_seconds": cfg.stale_trace_reconcile_interval_seconds,
+        "stale_trace_reconciler_enabled": cfg.stale_trace_reconciler_enabled,
     }

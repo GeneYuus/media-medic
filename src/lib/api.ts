@@ -1254,6 +1254,7 @@ export interface ArrEventsResponse {
 export type VideoJobStatus =
   | 'queued'
   | 'running'
+  | 'paused_low_disk'
   | 'completed'
   | 'failed'
   | 'cancelled'
@@ -1445,11 +1446,117 @@ export interface VideoBackupPrefsResponse {
   backups_usage?: StagingBackupsUsage;
 }
 
+export interface StagingPathError {
+  path: string;
+  error: string;
+}
+
 export interface VideoBackupsPurgeResponse {
+  ok?: boolean;
+  deleted_files?: number;
+  deleted_dirs?: number;
+  freed_bytes?: number;
+  skipped_active?: string[];
+  errors?: StagingPathError[];
+  include_remux_work?: boolean;
+  preserved_dirs?: string[];
   purged_count: number;
   reclaimed_bytes: number;
   failed: number;
   backups_usage?: StagingBackupsUsage;
+}
+
+export interface StagingVolumeMount {
+  key: string;
+  path: string;
+  exists: boolean;
+  writable: boolean;
+  free_bytes: number | null;
+  used_bytes: number | null;
+  total_bytes: number | null;
+  free_gb: number | null;
+  used_gb: number | null;
+  total_gb: number | null;
+  used_pct: number | null;
+  min_free_gb: number;
+  below_floor: boolean;
+}
+
+export interface StagingVolumeSummary {
+  label: string;
+  available: boolean;
+  status: 'healthy' | 'low_disk' | 'unavailable';
+  free_bytes: number | null;
+  used_bytes: number | null;
+  total_bytes: number | null;
+  free_gb: number | null;
+  used_gb: number | null;
+  total_gb: number | null;
+  used_pct: number | null;
+  min_free_gb: number;
+  below_floor: boolean;
+  mounts: Record<string, StagingVolumeMount>;
+}
+
+export interface StagingDirectoryStatus {
+  key: string;
+  label: string;
+  path: string;
+  volume: string;
+  protected: boolean;
+  exists: boolean;
+  writable: boolean;
+  size_bytes: number;
+  size_gb: number;
+  file_count: number;
+  dir_count: number;
+  oldest_file_mtime: string | null;
+  oldest_file_age_hours: number | null;
+  disk_free_gb: number | null;
+  disk_used_gb: number | null;
+  disk_total_gb: number | null;
+  disk_used_pct: number | null;
+}
+
+export interface StagingStatusResponse {
+  checked_at: string;
+  always_use_staging: boolean;
+  volumes: {
+    c: StagingVolumeSummary;
+    d: StagingVolumeSummary;
+  };
+  thresholds: {
+    c_min_free_gb: number;
+    d_min_free_gb: number;
+    c_preflight_multiplier: number;
+    staging_orphan_hours: number;
+  };
+  circuit_breaker_tripped: boolean;
+  paused_low_disk_jobs: number;
+  active_jobs: number;
+  directories: StagingDirectoryStatus[];
+}
+
+export interface StagingCleanupCandidate {
+  path: string;
+  size_bytes: number;
+  age_hours: number;
+}
+
+export interface StagingCleanupResponse {
+  ok: boolean;
+  dry_run: boolean;
+  cutoff_hours: number;
+  include_remux_work: boolean;
+  candidate_files: number;
+  reclaimable_bytes: number;
+  deleted_files: number;
+  deleted_dirs: number;
+  freed_bytes: number;
+  skipped_active: string[];
+  errors: StagingPathError[];
+  candidates: StagingCleanupCandidate[];
+  preserved_dirs: string[];
 }
 
 export function fetchVideoBackupPrefs(): Promise<VideoBackupPrefsResponse> {
@@ -1473,9 +1580,34 @@ export function fetchStagingBackupsUsage(): Promise<StagingBackupsUsage> {
   return fetchJson<StagingBackupsUsage>('/api/video/backups/usage', {cache: 'no-store'});
 }
 
-export function purgeAllVideoBackups(): Promise<VideoBackupsPurgeResponse> {
-  return fetchJson<VideoBackupsPurgeResponse>('/api/video/backups/purge', {
+export function purgeAllVideoBackups(options?: {
+  includeRemuxWork?: boolean;
+}): Promise<VideoBackupsPurgeResponse> {
+  const qs = options?.includeRemuxWork ? '?include_remux_work=true' : '';
+  return fetchJson<VideoBackupsPurgeResponse>(`/api/video/backups/purge${qs}`, {
     method: 'DELETE',
+  });
+}
+
+export function fetchStagingStatus(): Promise<StagingStatusResponse> {
+  return fetchJson<StagingStatusResponse>('/api/staging/status', {cache: 'no-store'});
+}
+
+export function runStagingCleanup(options?: {
+  dryRun?: boolean;
+  orphanHours?: number;
+  includeRemuxWork?: boolean;
+}): Promise<StagingCleanupResponse> {
+  const params = new URLSearchParams();
+  params.set('dry_run', options?.dryRun === false ? 'false' : 'true');
+  if (options?.orphanHours !== undefined) {
+    params.set('orphan_hours', String(options.orphanHours));
+  }
+  if (options?.includeRemuxWork !== undefined) {
+    params.set('include_remux_work', options.includeRemuxWork ? 'true' : 'false');
+  }
+  return fetchJson<StagingCleanupResponse>(`/api/staging/cleanup?${params.toString()}`, {
+    method: 'POST',
   });
 }
 

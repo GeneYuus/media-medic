@@ -435,10 +435,71 @@ def read_archive_log(
     }
 
 
+def archive_single_pipeline_trace(
+    trace_id: int,
+    *,
+    actor: str = "ui",
+    note: Optional[str] = None,
+    db_path: Optional[Path] = None,
+    settings: Optional[RuntimeSettings] = None,
+) -> Optional[dict[str, Any]]:
+    """
+    Archive a single pipeline trace to a redacted, fsync'd JSON archive log BEFORE
+    removing it from SQLite in a BEGIN IMMEDIATE transaction.
+    Returns None if the trace does not exist.
+    """
+    cfg = settings or get_settings()
+    target_db = Path(db_path) if db_path is not None else get_db_path()
+    init_db(target_db)
+    archive_dir = resolve_archive_dir(target_db)
+
+    with db_session(target_db) as conn:
+        row = conn.execute(
+            "SELECT * FROM pipeline_traces WHERE id = ? LIMIT 1",
+            (int(trace_id),),
+        ).fetchone()
+        if row is None:
+            return None
+        record = dict(row)
+
+    archive_meta = _write_archive_atomically(
+        archive_dir,
+        scope="pipeline_traces",
+        records=[record],
+        skipped_count=0,
+        actor=actor,
+        note=note or f"Dismissed & archived trace #{trace_id} ({record.get('title') or 'Untitled'})",
+        cfg=cfg,
+    )
+
+    with db_write_session(target_db) as conn:
+        cur = conn.execute(
+            "DELETE FROM pipeline_traces WHERE id = ?",
+            (int(trace_id),),
+        )
+        cleared_count = int(cur.rowcount or 0)
+
+    return {
+        "ok": True,
+        "scope": "pipeline_traces",
+        "trace_id": int(trace_id),
+        "title": str(record.get("title") or "Untitled Release"),
+        "cleared_count": cleared_count,
+        "skipped_count": 0,
+        "archive_filename": archive_meta["filename"],
+        "archive_size_bytes": archive_meta["size_bytes"],
+        "created_at": archive_meta["created_at"],
+        "message": (
+            f"Archived trace #{trace_id} to {archive_meta['filename']} and removed from live view"
+        ),
+    }
+
+
 __all__ = [
     "MaintenanceScope",
     "VALID_SCOPES",
     "archive_and_clear_list",
+    "archive_single_pipeline_trace",
     "list_archive_logs",
     "read_archive_log",
     "resolve_archive_dir",

@@ -1190,7 +1190,7 @@ class DownloadCompleteWebhookRequest(BaseModel):
     external_id: Optional[str] = Field(
         default=None,
         max_length=256,
-        validation_alias=AliasChoices("external_id", "nzo_id", "hash", "id"),
+        validation_alias=AliasChoices("download_id", "external_id", "nzo_id", "hash", "id"),
     )
     title: Optional[str] = Field(
         default=None,
@@ -1198,7 +1198,17 @@ class DownloadCompleteWebhookRequest(BaseModel):
         validation_alias=AliasChoices("title", "name", "filename", "job_name"),
     )
     category: Optional[str] = Field(default=None, max_length=128)
+    path: Optional[str] = Field(
+        default=None,
+        max_length=2048,
+        validation_alias=AliasChoices("path", "download_path", "output_path", "final_dir"),
+    )
     status: str = Field(default="completed", max_length=64)
+    size_bytes: Optional[int] = Field(
+        default=None,
+        ge=0,
+        validation_alias=AliasChoices("size_bytes", "bytes", "size"),
+    )
     target_arr: Optional[Literal["sonarr", "radarr", "both"]] = None
     settle_delay_seconds: Optional[float] = Field(default=None, ge=0.0, le=30.0)
 

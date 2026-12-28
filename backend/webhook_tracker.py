@@ -48,6 +48,11 @@ from .config import (
     parse_protected_indexer_names,
     scrub_secrets,
 )
+from .pipeline_tracer import (
+    _format_trace_row,
+    normalize_stage,
+    register_pipeline_trace_listener,
+)
 from .notifications import get_notification_hub
 
 router = APIRouter(prefix="/api/webhooks", tags=["webhooks-live"])
@@ -122,10 +127,15 @@ ALLOWED_PERSIST_ENV_KEYS: set[str] = (
         "PROWLARR_WATCHDOG_TIMEOUT_SECONDS",
         "PROWLARR_WATCHDOG_PROTECTED_NAMES",
         "TELEGRAM_EDIT_INTERVAL_SEC",
+        "C_MIN_FREE_GB",
+        "D_MIN_FREE_GB",
+        "C_PREFLIGHT_MULTIPLIER",
+        "STAGING_ORPHAN_HOURS",
     }
 )
 _notifier_lock = threading.Lock()
 _notifier_wired = False
+_trace_bridge_wired = False
 
 _SENSITIVE_PAYLOAD_KEYS: frozenset[str] = frozenset(
     {
@@ -480,19 +490,37 @@ def _fmt_watchdog_run(r: dict[str, Any]) -> dict[str, Any]:
 
 
 def _fmt_trace(r: dict[str, Any]) -> dict[str, Any]:
+    if r.get("id") is not None and r.get("trace_key") is not None:
+        return _format_trace_row(r)  # type: ignore[arg-type]
+    raw_status = str(r.get("status") or "").strip().lower() or None
+    canonical_stage = normalize_stage(
+        r.get("canonical_stage") or r.get("current_stage") or r.get("stage"),
+        status=raw_status,
+    )
+    safe_stage = str(r.get("current_stage") or r.get("stage") or canonical_stage).strip() or canonical_stage
     return {
         "id": r.get("id"),
         "trace_key": r.get("trace_key"),
-        "title": r.get("title"),
-        "media_type": r.get("media_type"),
-        "current_stage": r.get("current_stage"),
-        "status": r.get("status"),
+        "title": r.get("title") or "Untitled Release",
+        "media_type": r.get("media_type") or "unknown",
+        "source_client": r.get("source_client"),
+        "file_path": r.get("file_path"),
+        "current_stage": safe_stage,
+        "stage": safe_stage,
+        "canonical_stage": canonical_stage,
+        "stage_reason": r.get("stage_reason"),
+        "reconciled_at": r.get("reconciled_at"),
+        "status": raw_status or "active",
         "progress_pct": round(float(r.get("progress_pct") or 0.0), 1),
         "roku_status": r.get("roku_status"),
         "jellyfin_refreshed": bool(r.get("jellyfin_refreshed")),
+        "jellyfin_status_code": r.get("jellyfin_status_code"),
+        "created_at": r.get("started_at") or r.get("created_at"),
         "updated_at": r.get("updated_at"),
         "completed_at": r.get("completed_at"),
         "error_message": r.get("error_message"),
+        "stages": [],
+        "stage_history": [],
     }
 
 
@@ -673,6 +701,43 @@ def _parse_last_event_id(
     return None
 
 
+def _trace_sig(tr: dict[str, Any]) -> tuple[Any, ...]:
+    return (
+        tr.get("status"),
+        tr.get("current_stage"),
+        tr.get("canonical_stage"),
+        tr.get("progress_pct"),
+        tr.get("updated_at"),
+        tr.get("jellyfin_refreshed"),
+        tr.get("downloader_client"),
+    )
+
+
+def _direct_trace_sse_listener(trace: dict[str, Any]) -> None:
+    """Fallback trace->EventHub bridge when NotificationHub listeners are not attached."""
+    try:
+        notif = get_notification_hub()
+        if getattr(notif, "_listeners_attached", False) and getattr(notif, "_sse_publisher", None) is not None:
+            return
+        cfg = get_settings()
+        safe_trace = {
+            k: (scrub_secrets(v, cfg) if isinstance(v, str) else v)
+            for k, v in trace.items()
+            if k != "stages_json"
+        }
+        get_event_hub().publish("trace", safe_trace)
+    except Exception:
+        pass
+
+
+def ensure_trace_sse_bridge() -> None:
+    global _trace_bridge_wired
+    with _notifier_lock:
+        if not _trace_bridge_wired:
+            register_pipeline_trace_listener(_direct_trace_sse_listener)
+            _trace_bridge_wired = True
+
+
 async def webhook_live_event_generator(
     db_path: Optional[Path] = None,
     poll_interval: float = 1.0,
@@ -682,12 +747,14 @@ async def webhook_live_event_generator(
     keepalive_interval: float = SSE_KEEPALIVE_SECONDS,
 ) -> AsyncIterator[str]:
     """
-    Unified resumable SSE generator for `/api/pipeline/live` and `/api/webhooks/live`.
+    Unified resumable SSE generator for `/api/pipeline/stream`, `/api/pipeline/live`,
+    and `/api/webhooks/live` (including Termius `curl.exe -N` sessions).
     - Honors `Last-Event-ID` via the 200-event `EventHub` replay buffer.
-    - Streams live push events (`trace`, `watchdog`, `notification`, `webhook`, `job`)
-      plus DB-polled updates with monotonic integer `id:` markers.
+    - Streams live push events (`trace`, `trace_archived`, `watchdog`, `notification`,
+      `webhook`, `job`) plus DB-polled updates with monotonic integer `id:` markers.
     - Emits `: keepalive <iso>` comments every 15s during idle periods.
     """
+    ensure_trace_sse_bridge()
     active_hub = hub or get_event_hub()
 
     if once:
@@ -707,15 +774,6 @@ async def webhook_live_event_generator(
     last_sent_id = int(last_event_id) if last_event_id is not None else active_hub.latest_event_id
 
     try:
-        if last_event_id is not None:
-            for ev_id, ev_name, ev_payload in active_hub.replay_since(last_event_id):
-                if ev_id > last_sent_id:
-                    last_sent_id = ev_id
-                    yield _sse_frame(ev_name, ev_payload, event_id=ev_id)
-        else:
-            snap = get_live_webhook_snapshot(db_path=db_path, limit=15)
-            yield _sse_frame("snapshot", snap, event_id=last_sent_id if last_sent_id > 0 else None)
-
         snap_seed = get_live_webhook_snapshot(db_path=db_path, limit=15)
         seen_ev = max((int(e["id"]) for e in snap_seed["recent_events"] if e.get("id")), default=0)
         seen_jobs = {
@@ -728,6 +786,22 @@ async def webhook_live_event_generator(
             for w in snap_seed.get("recent_watchdog_runs", [])
             if w.get("id")
         }
+        seen_traces = {
+            int(t["id"]): _trace_sig(t)
+            for t in snap_seed.get("recent_traces", [])
+            if t.get("id")
+        }
+
+        if last_event_id is not None:
+            for ev_id, ev_name, ev_payload in active_hub.replay_since(last_event_id):
+                if ev_name == "trace" and isinstance(ev_payload, dict) and ev_payload.get("id"):
+                    seen_traces[int(ev_payload["id"])] = _trace_sig(ev_payload)
+                if ev_id > last_sent_id:
+                    last_sent_id = ev_id
+                    yield _sse_frame(ev_name, ev_payload, event_id=ev_id)
+        else:
+            yield _sse_frame("snapshot", snap_seed, event_id=last_sent_id if last_sent_id > 0 else None)
+
         last_ka = time.monotonic()
         wait_step = max(0.25, float(poll_interval))
 
@@ -735,12 +809,16 @@ async def webhook_live_event_generator(
             emitted = False
             try:
                 ev_id, ev_name, ev_payload = await asyncio.wait_for(sub_queue.get(), timeout=wait_step)
+                if ev_name == "trace" and isinstance(ev_payload, dict) and ev_payload.get("id"):
+                    seen_traces[int(ev_payload["id"])] = _trace_sig(ev_payload)
                 if ev_id > last_sent_id:
                     last_sent_id = ev_id
                     yield _sse_frame(ev_name, ev_payload, event_id=ev_id)
                     emitted = True
                 while not sub_queue.empty():
                     ev_id2, ev_name2, ev_payload2 = sub_queue.get_nowait()
+                    if ev_name2 == "trace" and isinstance(ev_payload2, dict) and ev_payload2.get("id"):
+                        seen_traces[int(ev_payload2["id"])] = _trace_sig(ev_payload2)
                     if ev_id2 > last_sent_id:
                         last_sent_id = ev_id2
                         yield _sse_frame(ev_name2, ev_payload2, event_id=ev_id2)
@@ -780,6 +858,18 @@ async def webhook_live_event_generator(
                             last_sent_id = pub_id
                             yield _sse_frame("watchdog", w_run, event_id=pub_id)
                             emitted = True
+                for tr in reversed(cur.get("recent_traces", [])):
+                    tid = int(tr.get("id") or 0)
+                    if not tid:
+                        continue
+                    t_sig = _trace_sig(tr)
+                    if seen_traces.get(tid) != t_sig:
+                        seen_traces[tid] = t_sig
+                        pub_id = active_hub.publish("trace", tr)
+                        if pub_id > last_sent_id:
+                            last_sent_id = pub_id
+                            yield _sse_frame("trace", tr, event_id=pub_id)
+                            emitted = True
 
             now = time.monotonic()
             if emitted:
@@ -801,6 +891,7 @@ def start_outbound_notifier(db_path_fn: Callable[[], Path]) -> None:
         hub = get_notification_hub()
         hub.set_sse_publisher(get_event_hub().publish)
         _notifier_wired = True
+    ensure_trace_sse_bridge()
 
 
 @router.get("/status")

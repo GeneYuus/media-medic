@@ -13,7 +13,9 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 
 from .arr_client import (
+    get_webhook_source_health,
     handle_radarr_webhook,
+    handle_seerr_webhook,
     handle_sonarr_webhook,
     list_arr_events,
     sync_arr_libraries,
@@ -106,6 +108,8 @@ from .music_auditor import (
     run_music_audit,
 )
 from .music_sovereignty import list_music_folders, scan_music_sovereignty
+from .pipeline_doctor import run_pipeline_doctor, sync_arr_webhooks
+from .staging_fs import cleanup_staging_orphans, get_staging_status
 from .system_info import build_system_info
 from .proposals import (
     batch_approve_proposals,
@@ -190,10 +194,13 @@ async def lifespan(_app: FastAPI):
     await watchdog.start(db_path=get_db_path())
     bridge = get_download_bridge()
     await bridge.start(db_path=get_db_path())
+    reconciler = get_stale_trace_reconciler()
+    await reconciler.start(db_path=get_db_path())
     try:
         _start_outbound_notifier(get_db_path)
         yield
     finally:
+        await reconciler.stop()
         await bridge.stop()
         await watchdog.stop()
         await worker.stop()
@@ -208,12 +215,14 @@ app = FastAPI(
 app.include_router(intake_router)
 from .maintenance import (
     archive_and_clear_list,
+    archive_single_pipeline_trace,
     list_archive_logs,
     read_archive_log,
 )
 from .download_bridge import (
     generate_portable_hook_script,
     get_download_bridge,
+    resolve_target_arrs,
 )
 from .notifications import (
     get_notification_hub,
@@ -221,7 +230,9 @@ from .notifications import (
 )
 from .pipeline_tracer import (
     get_pipeline_trace_detail,
+    get_stale_trace_reconciler,
     list_pipeline_traces,
+    record_trace_operator_action,
 )
 from .prowlarr_watchdog import (
     get_prowlarr_watchdog_history,
@@ -1124,7 +1135,7 @@ async def api_webhook_radarr(
     payload: dict = Body(...),
 ) -> dict:
     try:
-        verify_webhook_secret(request.headers)
+        verify_webhook_secret(request.headers, query_params=request.query_params)
         return handle_radarr_webhook(payload, db_path=get_db_path())
     except PermissionError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
@@ -1133,6 +1144,17 @@ async def api_webhook_radarr(
 
 
 @app.post("/api/webhooks/sonarr")
+async def api_webhook_sonarr(
+    request: Request,
+    payload: dict = Body(...),
+) -> dict:
+    try:
+        verify_webhook_secret(request.headers, query_params=request.query_params)
+        return handle_sonarr_webhook(payload, db_path=get_db_path())
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/webhooks/seerr")
@@ -1141,434 +1163,20 @@ async def api_webhook_seerr(
     payload: dict = Body(...),
 ) -> dict:
     try:
-        verify_webhook_secret(request.headers)
-    except PermissionError as exc:
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
-
-    event = str(
-        payload.get("notification_type")
-        or payload.get("event")
-        or payload.get("type")
-        or "test"
-    )
-    ev_lower = event.lower()
-    if "test" in ev_lower:
-        return {"ok": True, "source": "seerr", "event": event, "ignored": "test_notification"}
-
-    media = payload.get("media") if isinstance(payload.get("media"), dict) else {}
-    req_info = payload.get("request") if isinstance(payload.get("request"), dict) else {}
-    subject = str(
-        payload.get("subject")
-        or media.get("tmdbId")
-        or media.get("tvdbId")
-        or payload.get("message")
-        or "Seerr Event"
-    ).strip()
-    media_type = str(media.get("media_type") or payload.get("media_type") or "movie").lower()
-    if media_type not in ("movie", "tv"):
-        media_type = "tv" if "series" in ev_lower or "tv" in ev_lower else "movie"
-    arr_source = "sonarr" if media_type == "tv" else "radarr"
-    ext_id = media.get("tvdbId") if media_type == "tv" and media.get("tvdbId") else media.get("tmdbId")
-
-    stage = "seerr_requested"
-    status = "active"
-    pct = 5.0
-    if "fail" in ev_lower or "declin" in ev_lower:
-        stage = "failed"
-        status = "failed"
-        pct = 0.0
-    elif "avail" in ev_lower:
-        stage = "ready"
-        status = "ready"
-        pct = 100.0
-    elif "approv" in ev_lower:
-        stage = "seerr_approved"
-        pct = 10.0
-
-    import json, re, sqlite3
-    from datetime import datetime, timezone
-    from .webhook_tracker import get_event_hub
-
-    def _norm(s: str) -> str:
-        s = re.sub(r"[._-]+", " ", s.lower())
-        s = re.sub(r"\(\d{4}\)", "", s)
-        return re.sub(r"[^a-z0-9]+", " ", s).strip()
-
-    now = datetime.now(timezone.utc).isoformat()
-    norm_subject = _norm(subject)
-    trace_key = f"seerr:{media_type}:{ext_id or norm_subject or 'unknown'}"
-
-    conn = sqlite3.connect(str(get_db_path()))
-    try:
-        rows = conn.execute(
-            "SELECT id, trace_key, title, media_type, arr_source, stages_json, progress_pct, status FROM pipeline_traces ORDER BY id DESC LIMIT 80"
-        ).fetchall()
-        matched = None
-        for r in rows:
-            r_type = str(r[3] or "movie").lower()
-            same_type = (r_type == media_type)
-            if r[1] == trace_key or (same_type and norm_subject and norm_subject in _norm(str(r[2] or ""))):
-                matched = r
-                break
-
-        if matched:
-            tid, existing_key, _, _, existing_arr, stages_raw, cur_pct, cur_status = matched
-            try:
-                parsed_stages = json.loads(stages_raw or "{}")
-            except Exception:
-                parsed_stages = {}
-            if isinstance(parsed_stages, dict):
-                stages = parsed_stages
-            elif isinstance(parsed_stages, list):
-                stages = {"history": parsed_stages}
-            else:
-                stages = {}
-            stages["seerr"] = {"event": event, "stage": stage, "arr_source": arr_source, "at": now}
-            new_pct = max(float(cur_pct or 0.0), pct)
-            new_status = "failed" if status == "failed" else (cur_status or status)
-            conn.execute(
-                "UPDATE pipeline_traces SET media_type = ?, arr_source = COALESCE(arr_source, ?), current_stage = ?, status = ?, progress_pct = ?, stages_json = ?, updated_at = ? WHERE id = ?",
-                (media_type, arr_source, stage, new_status, new_pct, json.dumps(stages), now, tid),
-            )
-            trace_key = existing_key
-        else:
-            stages = {"seerr": {"event": event, "stage": stage, "arr_source": arr_source, "at": now}}
-            conn.execute(
-                """
-                INSERT INTO pipeline_traces
-                (trace_key, title, media_type, source_client, arr_source, current_stage, status, progress_pct, started_at, updated_at, stages_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (trace_key, subject, media_type, "seerr", arr_source, stage, status, pct, now, now, json.dumps(stages)),
-            )
-        trace_row = conn.execute(
-            "SELECT * FROM pipeline_traces WHERE trace_key = ? ORDER BY id DESC LIMIT 1",
-            (trace_key,),
-        ).fetchone()
-        trace_dict = (
-            {col[0]: trace_row[i] for i, col in enumerate(conn.execute("PRAGMA table_info(pipeline_traces)").fetchall())}
-            if trace_row is not None
-            else None
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-    if trace_dict:
-        try:
-            from .notifications import get_notification_hub
-            get_notification_hub().handle_pipeline_trace_update(trace_dict)
-        except Exception:
-            pass
-
-    get_event_hub().publish("seerr_event", {
-        "trace_key": trace_key,
-        "title": subject,
-        "media_type": media_type,
-        "arr_source": arr_source,
-        "event": event,
-        "stage": stage,
-    })
-
-    return {
-        "ok": True,
-        "source": "seerr",
-        "trace_key": trace_key,
-        "event": event,
-        "subject": subject,
-        "media_type": media_type,
-        "arr_source": arr_source,
-        "tmdb_id": media.get("tmdbId"),
-        "tvdb_id": media.get("tvdbId"),
-        "requested_by": req_info.get("requestedBy_username") or payload.get("requestedBy"),
-    }
-
-
-async def api_webhook_seerr(
-    request: Request,
-    payload: dict = Body(...),
-) -> dict:
-    try:
-        verify_webhook_secret(request.headers)
-    except PermissionError as exc:
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
-
-    event = str(
-        payload.get("notification_type")
-        or payload.get("event")
-        or payload.get("type")
-        or "test"
-    )
-    ev_lower = event.lower()
-    if "test" in ev_lower:
-        return {"ok": True, "source": "seerr", "event": event, "ignored": "test_notification"}
-
-    media = payload.get("media") if isinstance(payload.get("media"), dict) else {}
-    req_info = payload.get("request") if isinstance(payload.get("request"), dict) else {}
-    subject = str(
-        payload.get("subject")
-        or media.get("tmdbId")
-        or payload.get("message")
-        or "Seerr Event"
-    ).strip()
-    media_type = str(media.get("media_type") or payload.get("media_type") or "movie").lower()
-    tmdb_id = media.get("tmdbId")
-
-    stage = "seerr_requested"
-    status = "active"
-    pct = 5.0
-    if "fail" in ev_lower or "declin" in ev_lower:
-        stage = "failed"
-        status = "failed"
-        pct = 0.0
-    elif "avail" in ev_lower:
-        stage = "ready"
-        status = "ready"
-        pct = 100.0
-    elif "approv" in ev_lower:
-        stage = "seerr_approved"
-        pct = 10.0
-
-    import json, re, sqlite3
-    from datetime import datetime, timezone
-    from .webhook_tracker import get_event_hub
-
-    def _norm(s: str) -> str:
-        s = re.sub(r"[\._\-]+", " ", s.lower())
-        s = re.sub(r"\(\d{4}\)", "", s)
-        return re.sub(r"[^a-z0-9]+", " ", s).strip()
-
-    now = datetime.now(timezone.utc).isoformat()
-    norm_subject = _norm(subject)
-    trace_key = f"seerr:{media_type}:{tmdb_id or norm_subject or 'unknown'}"
-
-    conn = sqlite3.connect(str(get_db_path()))
-    try:
-        rows = conn.execute(
-            "SELECT id, trace_key, title, stages_json, progress_pct, status FROM pipeline_traces ORDER BY id DESC LIMIT 50"
-        ).fetchall()
-        matched = None
-        for r in rows:
-            if r[1] == trace_key or (norm_subject and norm_subject in _norm(str(r[2] or ""))):
-                matched = r
-                break
-
-        if matched:
-            tid, existing_key, _, stages_raw, cur_pct, cur_status = matched
-            try:
-                stages = json.loads(stages_raw or "{}")
-            except Exception:
-                stages = {}
-            stages["seerr"] = {"event": event, "stage": stage, "at": now}
-            new_pct = max(float(cur_pct or 0.0), pct)
-            new_status = "failed" if status == "failed" else (cur_status or status)
-            conn.execute(
-                "UPDATE pipeline_traces SET current_stage = ?, status = ?, progress_pct = ?, stages_json = ?, updated_at = ? WHERE id = ?",
-                (stage, new_status, new_pct, json.dumps(stages), now, tid),
-            )
-            trace_key = existing_key
-        else:
-            stages = {"seerr": {"event": event, "stage": stage, "at": now}}
-            conn.execute(
-                """
-                INSERT INTO pipeline_traces
-                (trace_key, title, media_type, source_client, current_stage, status, progress_pct, started_at, updated_at, stages_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (trace_key, subject, media_type, "seerr", stage, status, pct, now, now, json.dumps(stages)),
-            )
-        conn.commit()
-    finally:
-        conn.close()
-
-    get_event_hub().publish("seerr_event", {
-        "trace_key": trace_key,
-        "title": subject,
-        "media_type": media_type,
-        "event": event,
-        "stage": stage,
-    })
-
-    return {
-        "ok": True,
-        "source": "seerr",
-        "trace_key": trace_key,
-        "event": event,
-        "subject": subject,
-        "media_type": media_type,
-        "tmdb_id": tmdb_id,
-        "requested_by": req_info.get("requestedBy_username") or payload.get("requestedBy"),
-    }
-
-
-
-import os as _os
-import urllib.request as _urlrequest
-
-def _parse_seerr_profile_ids(env_name: str, default: set[int]) -> set[int]:
-    raw = _os.environ.get(env_name, "").strip()
-    if not raw:
-        return default
-    ids = {int(x.strip()) for x in raw.split(",") if x.strip().isdigit()}
-    return ids or default
-
-def _arr_http_json(url: str, api_key: str, method: str = "GET", body: dict | None = None):
-    data = json.dumps(body).encode("utf-8") if body is not None else None
-    req = _urlrequest.Request(
-        url, data=data, method=method,
-        headers={"X-Api-Key": api_key, "Content-Type": "application/json", "Accept": "application/json"},
-    )
-    with _urlrequest.urlopen(req, timeout=10) as resp:
-        raw = resp.read().decode("utf-8", errors="replace")
-        return json.loads(raw) if raw.strip() else {}
-
-def _maybe_trigger_seerr_profile_search(payload: dict) -> dict:
-    event = str(payload.get("notification_type") or payload.get("eventType") or payload.get("event") or "").upper()
-    if event not in {"MEDIA_APPROVED", "MEDIA_AUTO_APPROVED"}:
-        return {"triggered": False, "reason": f"ignored_event:{event or 'unknown'}"}
-    media = payload.get("media") if isinstance(payload.get("media"), dict) else {}
-    mtype = str(media.get("media_type") or payload.get("media_type") or "").lower()
-    tmdb_id = media.get("tmdbId") or media.get("tmdb_id")
-    tvdb_id = media.get("tvdbId") or media.get("tvdb_id")
-    r_url = _os.environ.get("RADARR_URL", "http://radarr:7878").rstrip("/")
-    r_key = _os.environ.get("RADARR_API_KEY", "").strip()
-    s_url = _os.environ.get("SONARR_URL", "http://sonarr:8989").rstrip("/")
-    s_key = _os.environ.get("SONARR_API_KEY", "").strip()
-    try:
-        if mtype == "movie" and tmdb_id and r_key:
-            auto_ids = _parse_seerr_profile_ids("MEDIA_MEDIC_SEERR_AUTO_MOVIE_PROFILES", {4, 6})
-            rows = _arr_http_json(f"{r_url}/api/v3/movie?tmdbId={tmdb_id}", r_key)
-            mv = rows[0] if isinstance(rows, list) and rows else None
-            if not mv:
-                return {"triggered": False, "reason": "movie_not_in_radarr"}
-            pid = int(mv.get("qualityProfileId") or 0)
-            if pid not in auto_ids:
-                return {"triggered": False, "reason": f"manual_profile:{pid}"}
-            if mv.get("hasFile"):
-                return {"triggered": False, "reason": "already_has_file"}
-            q = _arr_http_json(f"{r_url}/api/v3/queue?pageSize=100", r_key)
-            if any(int(r.get("movieId") or 0) == int(mv["id"]) for r in (q.get("records") or [])):
-                return {"triggered": False, "reason": "already_in_queue"}
-            cmd = _arr_http_json(f"{r_url}/api/v3/command", r_key, "POST", {"name": "MoviesSearch", "movieIds": [int(mv["id"])]})
-            return {"triggered": True, "target": "radarr", "movie_id": mv["id"], "profile_id": pid, "command_id": cmd.get("id")}
-        if mtype in {"tv", "series"} and tvdb_id and s_key:
-            auto_ids = _parse_seerr_profile_ids("MEDIA_MEDIC_SEERR_AUTO_TV_PROFILES", {4, 6})
-            rows = _arr_http_json(f"{s_url}/api/v3/series?tvdbId={tvdb_id}", s_key)
-            sr = rows[0] if isinstance(rows, list) and rows else None
-            if not sr:
-                return {"triggered": False, "reason": "series_not_in_sonarr"}
-            pid = int(sr.get("qualityProfileId") or 0)
-            if pid not in auto_ids:
-                return {"triggered": False, "reason": f"manual_profile:{pid}"}
-            st = sr.get("statistics") or {}
-            if int(st.get("episodeFileCount") or 0) > 0 and int(st.get("percentOfEpisodes") or 0) >= 100:
-                return {"triggered": False, "reason": "series_complete"}
-            q = _arr_http_json(f"{s_url}/api/v3/queue?pageSize=100", s_key)
-            if any(int(r.get("seriesId") or 0) == int(sr["id"]) for r in (q.get("records") or [])):
-                return {"triggered": False, "reason": "already_in_queue"}
-            cmd = _arr_http_json(f"{s_url}/api/v3/command", s_key, "POST", {"name": "SeriesSearch", "seriesId": int(sr["id"])})
-            return {"triggered": True, "target": "sonarr", "series_id": sr["id"], "profile_id": pid, "command_id": cmd.get("id")}
-    except Exception as exc:
-        return {"triggered": False, "reason": f"arr_lookup_error:{exc}"}
-    return {"triggered": False, "reason": "unsupported_or_missing_ids"}
-
-async def api_webhook_seerr(
-    request: Request,
-    payload: dict = Body(...),
-) -> dict:
-    try:
-        verify_webhook_secret(request.headers)
-    except PermissionError as exc:
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
-
-    event = str(
-        payload.get("notification_type")
-        or payload.get("event")
-        or payload.get("type")
-        or "test"
-    )
-    media = payload.get("media") if isinstance(payload.get("media"), dict) else {}
-    req_info = payload.get("request") if isinstance(payload.get("request"), dict) else {}
-    subject = str(
-        payload.get("subject")
-        or media.get("tmdbId")
-        or payload.get("message")
-        or "Seerr Event"
-    )
-    media_type = str(media.get("media_type") or payload.get("media_type") or "movie")
-    tmdb_id = media.get("tmdbId")
-
-    try:
-        import sqlite3
-        from datetime import datetime, timezone
-        from .webhook_tracker import get_event_hub
-
-        db_path = get_db_path()
-        now = datetime.now(timezone.utc).isoformat()
-        trace_key = f"seerr:{media_type}:{tmdb_id or subject.lower().strip()}"
-        stage = "requested"
-        ev_lower = event.lower()
-        if "fail" in ev_lower or "declin" in ev_lower:
-            stage = "failed"
-        elif "avail" in ev_lower:
-            stage = "ready"
-        elif "approv" in ev_lower:
-            stage = "queued"
-
-        conn = sqlite3.connect(str(db_path))
-        try:
-            cols = {r[1] for r in conn.execute("PRAGMA table_info(pipeline_traces)").fetchall()}
-            if cols:
-                existing = conn.execute(
-                    "SELECT id FROM pipeline_traces WHERE trace_key = ?",
-                    (trace_key,),
-                ).fetchone()
-                if existing:
-                    conn.execute(
-                        "UPDATE pipeline_traces SET stage = ?, updated_at = ? WHERE id = ?",
-                        (stage, now, existing[0]),
-                    )
-                else:
-                    conn.execute(
-                        "INSERT INTO pipeline_traces (trace_key, title, media_type, source_client, stage, status, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        (trace_key, subject, media_type, "seerr", stage, "active" if stage != "failed" else "failed", now),
-                    )
-                conn.commit()
-        finally:
-            conn.close()
-
-        get_event_hub().publish("seerr_event", {
-            "trace_key": trace_key,
-            "title": subject,
-            "media_type": media_type,
-            "event": event,
-            "stage": stage,
-        })
-    except Exception:
-        pass
-
-    profile_search = _maybe_trigger_seerr_profile_search(payload)
-    return { "profile_search": profile_search,
-        "ok": True,
-        "source": "seerr",
-        "event": event,
-        "subject": subject,
-        "media_type": media_type,
-        "tmdb_id": tmdb_id,
-        "requested_by": req_info.get("requestedBy_username") or payload.get("requestedBy"),
-    }
-
-async def api_webhook_sonarr(
-    request: Request,
-    payload: dict = Body(...),
-) -> dict:
-    try:
-        verify_webhook_secret(request.headers)
-        return handle_sonarr_webhook(payload, db_path=get_db_path())
+        verify_webhook_secret(request.headers, query_params=request.query_params)
+        return handle_seerr_webhook(payload, db_path=get_db_path())
     except PermissionError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/webhooks/health")
+def api_webhooks_health() -> dict:
+    return {
+        "ok": True,
+        "sources": get_webhook_source_health(db_path=get_db_path()),
+    }
 
 
 @app.post("/api/arr/sync", response_model=ArrSyncResponse)
@@ -1795,8 +1403,39 @@ def api_get_video_backups_usage() -> dict:
 
 
 @app.delete("/api/video/backups/purge")
-def api_purge_video_backups() -> dict:
-    return purge_all_video_backups(db_path=get_db_path())
+def api_purge_video_backups(
+    include_remux_work: bool = Query(default=False),
+) -> dict:
+    return purge_all_video_backups(
+        db_path=get_db_path(),
+        include_remux_work=include_remux_work,
+    )
+
+
+@app.get("/api/staging/status")
+def api_staging_status() -> dict:
+    return get_staging_status(
+        db_path=get_db_path(),
+        settings=get_settings(),
+    )
+
+
+@app.post("/api/staging/cleanup")
+def api_staging_cleanup(
+    dry_run: bool = Query(default=True),
+    orphan_hours: Optional[float] = Query(default=None, ge=0.0, le=8760.0),
+    include_remux_work: bool = Query(default=True),
+) -> dict:
+    report = cleanup_staging_orphans(
+        dry_run=dry_run,
+        orphan_hours=orphan_hours,
+        include_remux_work=include_remux_work,
+        db_path=get_db_path(),
+        settings=get_settings(),
+    )
+    if not dry_run:
+        get_video_worker().notify()
+    return report
 
 @app.delete("/api/video/jobs/{job_id}/backup", response_model=VideoJobBackupDeleteResponse)
 def api_delete_video_job_backup(job_id: int) -> VideoJobBackupDeleteResponse:
@@ -1974,6 +1613,138 @@ def api_pipeline_trace_detail(trace_id: int) -> dict:
     return detail
 
 
+@app.post("/api/pipeline/traces/{trace_id}/arr-refresh")
+async def api_pipeline_trace_arr_refresh(trace_id: int) -> dict:
+    db_path = get_db_path()
+    detail = get_pipeline_trace_detail(trace_id, db_path=db_path)
+    if detail is None:
+        raise HTTPException(status_code=404, detail=f"Pipeline trace id={trace_id} not found")
+
+    media_type = str(detail.get("media_type") or "").strip().lower()
+    if media_type == "tv":
+        targets: tuple[str, ...] = ("sonarr",)
+    elif media_type == "movie":
+        targets = ("radarr",)
+    elif media_type == "music":
+        targets = ()
+    else:
+        cat_targets = resolve_target_arrs(detail.get("download_category"))
+        targets = cat_targets if cat_targets else ("sonarr", "radarr")
+
+    dispatch_results = await get_download_bridge().trigger_arr_refresh_now(
+        targets,
+        settings=get_settings(),
+    )
+    overall_ok = (not targets) or any(
+        bool(item.get("ok")) for item in dispatch_results.values() if isinstance(item, dict)
+    )
+    target_label = ", ".join(targets) if targets else "none (music)"
+    note = (
+        f"Operator triggered RefreshMonitoredDownloads ({target_label})"
+        if targets
+        else "Operator requested Arr refresh (skipped for music trace)"
+    )
+    updated = record_trace_operator_action(
+        trace_id,
+        action="arr_refresh",
+        note=note,
+        db_path=db_path,
+    )
+    return {
+        "ok": overall_ok,
+        "trace_id": trace_id,
+        "targets": list(targets),
+        "results": dispatch_results,
+        "trace": updated or detail,
+    }
+
+
+@app.post("/api/pipeline/traces/{trace_id}/jellyfin-scan")
+async def api_pipeline_trace_jellyfin_scan(trace_id: int) -> dict:
+    db_path = get_db_path()
+    detail = get_pipeline_trace_detail(trace_id, db_path=db_path)
+    if detail is None:
+        raise HTTPException(status_code=404, detail=f"Pipeline trace id={trace_id} not found")
+
+    media_type = str(detail.get("media_type") or "").strip().lower()
+    scope_map: dict[str, JellyfinScope] = {
+        "tv": "tv",
+        "movie": "movies",
+        "music": "music",
+    }
+    scope: JellyfinScope = scope_map.get(media_type, "all")
+    try:
+        res = await async_trigger_jellyfin_refresh(
+            scope=scope,
+            db_path=db_path,
+            check_active_scan=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except JellyfinSyncError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    updated = record_trace_operator_action(
+        trace_id,
+        action="jellyfin_scan",
+        note=f"Operator triggered Jellyfin {scope} scan ({res.message})",
+        jellyfin_refreshed=bool(res.refreshed),
+        jellyfin_status_code=res.status_code,
+        db_path=db_path,
+    )
+    return {
+        "ok": True,
+        "trace_id": trace_id,
+        "scope": scope,
+        "result": res.model_dump(),
+        "trace": updated or detail,
+    }
+
+
+@app.post("/api/pipeline/traces/{trace_id}/archive")
+def api_pipeline_trace_archive(trace_id: int) -> dict:
+    try:
+        archived = archive_single_pipeline_trace(
+            trace_id,
+            actor="ui",
+            db_path=get_db_path(),
+            settings=get_settings(),
+        )
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Archive log write failed: {exc}") from exc
+
+    if archived is None:
+        raise HTTPException(status_code=404, detail=f"Pipeline trace id={trace_id} not found")
+
+    get_event_hub().publish(
+        "trace_archived",
+        {
+            "trace_id": trace_id,
+            "title": archived.get("title"),
+            "archive_filename": archived.get("archive_filename"),
+        },
+    )
+    return archived
+
+
+@app.post("/api/pipeline/reconcile")
+async def api_pipeline_reconcile(
+    stale_minutes: Optional[int] = Query(default=None, ge=1, le=10080),
+) -> dict:
+    return await get_stale_trace_reconciler().run_once(
+        db_path=get_db_path(),
+        settings=get_settings(),
+        stale_minutes=stale_minutes,
+    )
+
+
+@app.get("/api/pipeline/reconciler/status")
+def api_pipeline_reconciler_status() -> dict:
+    return get_stale_trace_reconciler().status()
+
+
 @app.get("/api/pipeline/downloads")
 async def api_pipeline_downloads() -> dict:
     return await get_download_bridge().get_live_downloads_snapshot(
@@ -1983,24 +1754,33 @@ async def api_pipeline_downloads() -> dict:
 
 
 @app.post("/api/pipeline/download-complete")
+@app.post("/api/hooks/download-complete")
 async def api_pipeline_download_complete(
     request: Request,
     req: DownloadCompleteWebhookRequest = Body(default_factory=DownloadCompleteWebhookRequest),
 ) -> dict:
     cfg = get_settings()
     try:
-        verify_webhook_secret(request.headers, settings=cfg)
+        verify_webhook_secret(
+            request.headers,
+            query_params=request.query_params,
+            settings=cfg,
+        )
     except PermissionError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
 
     return await get_download_bridge().handle_download_complete_webhook(
         client_type=req.client,
         external_id=req.external_id,
+        download_id=req.external_id,
         title=req.title,
         category=req.category,
+        path=req.path,
         status=req.status,
+        size_bytes=req.size_bytes,
         target_arr=req.target_arr,
         settle_delay_seconds=req.settle_delay_seconds,
+        raw_payload=req.model_dump(exclude_none=False),
         db_path=get_db_path(),
         settings=cfg,
     )
@@ -2028,11 +1808,37 @@ def api_pipeline_hook_script(
 
 
 # ---------------------------------------------------------------------------
+# MM Pass 13 Routes — Self-Healing Pipeline Doctor & Zero-Drift Wiring Engine
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/doctor")
+def api_pipeline_doctor() -> dict:
+    return run_pipeline_doctor(settings=get_settings(), db_path=get_db_path())
+
+
+@app.post("/api/doctor/sync-arr-webhooks")
+def api_doctor_sync_arr_webhooks(
+    dry_run: bool = Query(default=False),
+    payload: Optional[dict] = Body(default=None),
+) -> dict:
+    effective_dry_run = bool(dry_run)
+    if isinstance(payload, dict) and payload.get("dry_run") is not None:
+        effective_dry_run = effective_dry_run or bool(payload.get("dry_run"))
+    return sync_arr_webhooks(
+        dry_run=effective_dry_run,
+        settings=get_settings(),
+        db_path=get_db_path(),
+    )
+
+
+# ---------------------------------------------------------------------------
 # MM Pass 12 Routes — Multi-Channel Notifications & Unified Resumable SSE Hub
 # ---------------------------------------------------------------------------
 
 
 @app.get("/api/pipeline/live")
+@app.get("/api/pipeline/stream")
 async def api_pipeline_live(
     request: Request,
     poll_interval: float = Query(1.0, ge=0.25, le=10.0),

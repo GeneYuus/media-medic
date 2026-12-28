@@ -229,6 +229,8 @@ def build_system_info(
         "movies": _inspect_root(cfg.movies_root),
         "tv": _inspect_root(cfg.tv_root),
         "staging": _inspect_root(cfg.staging_root),
+        "remux_work": _inspect_root(cfg.remux_work_root),
+        "remux_out": _inspect_root(cfg.remux_out_root),
     }
 
     free_space_gb = {
@@ -272,6 +274,10 @@ def build_system_info(
             "min_free_space_multiplier": cfg.min_free_space_multiplier,
             "always_use_staging": cfg.always_use_staging,
             "staging_space_multiplier": cfg.staging_space_multiplier,
+            "c_min_free_gb": cfg.c_min_free_gb,
+            "d_min_free_gb": cfg.d_min_free_gb,
+            "c_preflight_multiplier": cfg.c_preflight_multiplier,
+            "staging_orphan_hours": cfg.staging_orphan_hours,
             "video_max_concurrency": cfg.video_max_concurrency,
             "video_transcode_hw_accel": cfg.video_transcode_hw_accel,
         },
