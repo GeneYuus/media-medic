@@ -1444,6 +1444,16 @@ def build_event_from_pipeline_trace(trace: dict[str, Any]) -> Optional[Notificat
     jf_code = trace.get("jellyfin_status_code")
 
     stages_list = trace.get("stages") if isinstance(trace.get("stages"), list) else []
+    if not stages_list and trace.get("stages_json"):
+        try:
+            import json as _json
+            _parsed = _json.loads(trace["stages_json"]) if isinstance(trace["stages_json"], str) else trace["stages_json"]
+            if isinstance(_parsed, list):
+                stages_list = [x for x in _parsed if isinstance(x, dict)]
+            elif isinstance(_parsed, dict):
+                stages_list = [{"stage": k, **(v if isinstance(v, dict) else {})} for k, v in _parsed.items()]
+        except Exception:
+            stages_list = []
     latest_detail = ""
     if stages_list and isinstance(stages_list[-1], dict):
         latest_detail = str(stages_list[-1].get("detail") or "").strip()
@@ -1508,6 +1518,9 @@ def build_event_from_pipeline_trace(trace: dict[str, Any]) -> Optional[Notificat
             "video_file_id": trace.get("video_file_id"),
             "jellyfin_refreshed": jf_refreshed,
             "jellyfin_status_code": jf_code,
+            "arr_source": trace.get("arr_source"),
+            "source_client": trace.get("source_client"),
+            "pipeline_stages": stages_list,
         },
         created_at=str(trace.get("updated_at") or _utc_now_iso()),
     )
