@@ -1913,6 +1913,14 @@ def scan_video_libraries(
                 if v.get("probe_error"):
                     errors_count += 1
 
+    present_roots = [root for (_, root), ok in zip(targets, (roots_present.get(k) for k, _ in targets)) if ok]
+    if present_roots:
+        try:
+            from .sync import prune_missing_video_files_safe
+            prune_missing_video_files_safe(db_path=target_db)
+        except Exception:
+            pass
+
     return {
         "status": "completed",
         "scanned_at": _utc_now_iso(),
@@ -2374,5 +2382,4 @@ def reprobe_video_files(
         "items": items,
         "errors": errors,
     }
-
 

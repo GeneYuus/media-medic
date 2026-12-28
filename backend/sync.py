@@ -1081,6 +1081,7 @@ def trigger_jellyfin_video_refresh(
                     )
                     if resp.status_code in {200, 204}:
                         _record_jellyfin_refresh(triggered_at, db_path=db_path)
+                        prune_missing_video_files_safe(db_path=db_path)
                         return {
                             "ok": True,
                             "skipped": False,
@@ -1093,6 +1094,7 @@ def trigger_jellyfin_video_refresh(
 
                 full_resp = http.post(f"{base_url}/Library/Refresh", headers=headers)
                 if full_resp.status_code in {200, 204}:
+                    prune_missing_video_files_safe(db_path=db_path)
                     _record_jellyfin_refresh(triggered_at, db_path=db_path)
                     return {
                         "ok": True,
