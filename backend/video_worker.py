@@ -1208,7 +1208,21 @@ class VideoJobWorker:
                     (now_iso, now_iso, int(row["id"])),
                 )
 
-    async def start(self, db_path: Optional[Path] = None) -> None:
+    def resolve_bluray_source(src_path: Path) -> Path:
+    """Resolve BDMV folders or .m2ts streams to a single remuxable file; reject unmounted .iso."""
+    if src_path.is_file() and src_path.suffix.lower() == ".iso":
+        raise ValueError(f"Unmounted Blu-ray ISO is not directly remuxable by FFmpeg: {src_path}")
+    if src_path.is_dir():
+        stream_dir = src_path / "BDMV" / "STREAM"
+        search_root = stream_dir if stream_dir.is_dir() else src_path
+        candidates = [f for f in search_root.rglob("*.m2ts") if f.is_file()]
+        if not candidates:
+            raise FileNotFoundError(f"No .m2ts streams found under Blu-ray folder: {src_path}")
+        return max(candidates, key=lambda f: f.stat().st_size)
+    return src_path
+
+
+async def start(self, db_path: Optional[Path] = None) -> None:
         if self._task is not None and not self._task.done():
             return
         target_db = db_path or get_db_path()
@@ -1475,6 +1489,7 @@ class VideoJobWorker:
             foreign_default_audio = job_row["foreign_default_audio"] or cfg.foreign_default_audio
 
             source_path = Path(str(job_row["source_path"] or video_row["file_path"] or video_row["path"]))
+            source_path = resolve_bluray_source(source_path)
             library_type = str(video_row["library_type"] or "movie")
             library_root = cfg.movies_root if library_type == "movie" else cfg.tv_root
             allowed_media_roots = [cfg.movies_root, cfg.tv_root]
