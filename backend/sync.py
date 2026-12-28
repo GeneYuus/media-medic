@@ -99,6 +99,104 @@ def _build_jellyfin_headers(api_key: str) -> dict[str, str]:
     }
 
 
+
+
+_JF_ITEM_CACHE: dict[str, tuple[float, dict | None]] = {}
+_JF_CACHE_TTL_SEC = 300.0
+
+
+def lookup_jellyfin_video_item(
+    *,
+    file_path: str | pathlib.Path,
+    title: str | None = None,
+    year: int | None = None,
+    tmdb_id: int | None = None,
+    tvdb_id: int | None = None,
+    jellyfin_url: str | None = None,
+    api_key: str | None = None,
+    timeout_sec: float = 3.0,
+) -> dict | None:
+    """Best-effort Jellyfin /Items lookup for foreign-origin metadata fallback."""
+    import json
+    import os
+    import time
+    import urllib.parse
+    import urllib.request
+
+    raw_url = (jellyfin_url or os.environ.get("JELLYFIN_URL") or "").strip()
+    token = (api_key or os.environ.get("JELLYFIN_API_KEY") or "").strip()
+    if not raw_url or not token:
+        return None
+
+    try:
+        base_url = _validate_jellyfin_url(raw_url)
+    except Exception:
+        return None
+
+    path_obj = pathlib.Path(file_path)
+    cache_key = f"{path_obj.as_posix().lower()}|{tmdb_id}|{tvdb_id}|{(title or '').lower()}|{year}"
+    now = time.monotonic()
+    cached = _JF_ITEM_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < _JF_CACHE_TTL_SEC:
+        return cached[1]
+
+    query_term = (title or path_obj.stem or "").strip()
+    if not query_term:
+        _JF_ITEM_CACHE[cache_key] = (now, None)
+        return None
+
+    params = {
+        "Recursive": "true",
+        "IncludeItemTypes": "Movie,Episode",
+        "SearchTerm": query_term[:120],
+        "Fields": "ProductionLocations,OriginalTitle,ProviderIds,Path",
+        "Limit": "15",
+    }
+    url = f"{base_url}/Items?{urllib.parse.urlencode(params)}"
+    req = urllib.request.Request(url, headers=_build_jellyfin_headers(token))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception:
+        _JF_ITEM_CACHE[cache_key] = (now, None)
+        return None
+
+    items = payload.get("Items") if isinstance(payload, dict) else None
+    if not isinstance(items, list) or not items:
+        _JF_ITEM_CACHE[cache_key] = (now, None)
+        return None
+
+    target_name = path_obj.name.lower()
+    matched = None
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        item_path = str(item.get("Path") or "").lower()
+        if item_path and (item_path.endswith("/" + target_name) or item_path.endswith("\\" + target_name)):
+            matched = item
+            break
+        providers = item.get("ProviderIds") or {}
+        if tmdb_id and str(providers.get("Tmdb") or "") == str(tmdb_id):
+            matched = item
+            break
+        if tvdb_id and str(providers.get("Tvdb") or "") == str(tvdb_id):
+            matched = item
+            break
+
+    if matched is None:
+        norm_title = query_term.lower()
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("Name") or "").lower()
+            if name == norm_title and (not year or item.get("ProductionYear") == year):
+                matched = item
+                break
+
+    _JF_ITEM_CACHE[cache_key] = (now, matched)
+    return matched
+
+
 def _ensure_sync_state_row(conn: sqlite3.Connection) -> None:
     conn.execute(
         """

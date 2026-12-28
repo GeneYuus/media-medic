@@ -1193,11 +1193,15 @@ def evaluate_video_and_build_plan(
     # ------------------------------------------------------------------
     # 4. Final Roku Status Classification
     # ------------------------------------------------------------------
+    has_blocking_remux_finding = any(
+        str(f.get("severity") or "").upper() in {"HIGH", "MEDIUM"}
+        for f in findings
+    )
     if origin.review_required:
         roku_status = "REVIEW_REQUIRED"
     elif video_transcode_needed:
         roku_status = "VIDEO_TRANSCODE_NEEDED"
-    elif needs_remux:
+    elif needs_remux and has_blocking_remux_finding:
         roku_status = "REMUX_AUDIO_ONLY"
     else:
         roku_status = "DIRECT_PLAY_READY"
@@ -1572,11 +1576,27 @@ def inspect_and_upsert_video_file(
                     merged_arr["tvdb_id"] = nfo_meta.tvdb_id
 
         audio_streams = [s for s in parsed_streams if s.get("codec_type") == "audio"]
+        jellyfin_item = None
+        if not user_override_lang and not merged_arr["arr_original_language"]:
+            try:
+                from .sync import lookup_jellyfin_video_item
+                jellyfin_item = lookup_jellyfin_video_item(
+                    file_path=abs_path,
+                    title=final_title,
+                    year=final_year,
+                    tmdb_id=merged_arr["tmdb_id"],
+                    tvdb_id=merged_arr["tvdb_id"],
+                    jellyfin_url=cfg.jellyfin_url,
+                )
+            except Exception:
+                jellyfin_item = None
+
         origin = classify_video_origin(
             file_path=abs_path,
             audio_streams=audio_streams,
             arr_original_language=merged_arr["arr_original_language"],
             arr_source=merged_arr["arr_source"],
+            jellyfin_item=jellyfin_item,
             nfo_metadata=nfo_meta,
             user_override_lang=user_override_lang,
         )
