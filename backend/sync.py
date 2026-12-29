@@ -148,43 +148,108 @@ def lookup_jellyfin_video_item(
         except Exception:
             return []
 
-    raw_term = (title or path_obj.stem or "").strip()
-    clean_term = re.sub(r"\s*(?:\(\d{4}\)|\[[^\]]+\]|-?\s*S\d{1,2}E\d{1,2}.*)$", "", raw_term, flags=re.I).strip() or raw_term
-    if not clean_term:
+    def _clean_term(raw: str) -> tuple[str, int | None]:
+        s = re.sub(r"[._]+", " ", (raw or "")).strip()
+        if not s:
+            return "", None
+        s = re.sub(r"\s*-?\s*S\d{1,2}E\d{1,2}.*$", "", s, flags=re.I).strip()
+        found_year: int | None = None
+        ym = re.search(r"^(?P<head>.+?)(?:\s*[\(\[]|\s+)(?P<yr>(?:19\d{2}|20[0-3]\d))(?:[\)\]]|\b)", s)
+        if ym and ym.group("head").strip():
+            s = ym.group("head").strip()
+            found_year = int(ym.group("yr"))
+        s = re.sub(
+            r"\s*(?:\[[^\]]+\]|\((?:2160p|1080p|720p|480p|bluray|web|hdr|dv)[^)]*\)|\b(?:2160p|1080p|720p|480p|rm4k|4k|uhd|bluray|blu-ray|bdremux|bdrip|remux|web-?dl|webrip|hdtv|dvdrip|x264|x265|hevc|avc|h\s*264|h\s*265|10bit|hdr10?|dv|dts(?:-hd)?|truehd|aac|ac3|eac3|criterion|director'?s\s+cut)\b.*)$",
+            "",
+            s,
+            flags=re.I,
+        ).strip(" -_")
+        return re.sub(r"\s{2,}", " ", s).strip(), found_year
+
+    candidates: list[tuple[str, int | None]] = []
+    seen_terms: set[str] = set()
+
+    def _add_candidate(raw: str | None) -> None:
+        if not raw:
+            return
+        cleaned, yr = _clean_term(raw)
+        key = cleaned.lower()
+        if cleaned and key not in seen_terms:
+            seen_terms.add(key)
+            candidates.append((cleaned, yr))
+
+    _add_candidate(title)
+    _add_candidate(path_obj.stem)
+    parent_name = path_obj.parent.name
+    if parent_name and parent_name.lower() not in {"movies", "tv", "media", "data"} and not parent_name.lower().startswith("season"):
+        _add_candidate(parent_name)
+    elif parent_name.lower().startswith("season") and path_obj.parent.parent.name:
+        _add_candidate(path_obj.parent.parent.name)
+
+    if not candidates:
         _JF_ITEM_CACHE[cache_key] = (now, None)
         return None
 
     fields = "ProductionLocations,OriginalTitle,ProviderIds,Path,SeriesId,SeriesName,ProductionYear"
-    items = _jf_get({"Recursive": "true", "IncludeItemTypes": "Movie,Episode,Series", "SearchTerm": clean_term[:120], "Fields": fields, "Limit": "20"})
-    if not items and path_obj.parent.name.lower().startswith("season") and path_obj.parent.parent.name:
-        items = _jf_get({"Recursive": "true", "IncludeItemTypes": "Series", "SearchTerm": path_obj.parent.parent.name[:120], "Fields": fields, "Limit": "10"})
-
     target_name = path_obj.name.lower()
     matched = None
-    for item in items:
-        ip = str(item.get("Path") or "").lower()
-        if ip and (ip.endswith("/" + target_name) or ip.endswith("\\" + target_name)):
-            matched = item
-            break
-        prov = item.get("ProviderIds") or {}
-        if tmdb_id and str(prov.get("Tmdb") or "") == str(tmdb_id):
-            matched = item
-            break
-        if tvdb_id and str(prov.get("Tvdb") or "") == str(tvdb_id):
-            matched = item
-            break
-    if matched is None:
-        nt = clean_term.lower()
+    eff_year = year
+
+    for term, parsed_yr in candidates:
+        if eff_year is None and parsed_yr is not None:
+            eff_year = parsed_yr
+        items = _jf_get({
+            "Recursive": "true",
+            "IncludeItemTypes": "Movie,Episode,Series",
+            "SearchTerm": term[:120],
+            "Fields": fields,
+            "Limit": "20",
+        })
+        if not items:
+            continue
         for item in items:
-            if str(item.get("Name") or "").lower() == nt and (not year or item.get("ProductionYear") == year):
+            ip = str(item.get("Path") or "").lower()
+            if ip and (ip.endswith("/" + target_name) or ip.endswith("\\" + target_name)):
                 matched = item
                 break
+            prov = item.get("ProviderIds") or {}
+            if tmdb_id and str(prov.get("Tmdb") or "") == str(tmdb_id):
+                matched = item
+                break
+            if tvdb_id and str(prov.get("Tvdb") or "") == str(tvdb_id):
+                matched = item
+                break
+        if matched is not None:
+            break
+        nt = term.lower()
+        for item in items:
+            nm = str(item.get("Name") or "").lower()
+            onm = str(item.get("OriginalTitle") or "").lower()
+            if (nm == nt or onm == nt) and (not eff_year or item.get("ProductionYear") == eff_year):
+                matched = item
+                break
+        if matched is not None:
+            break
 
     # Episodes inherit ProductionLocations/OriginalTitle from their parent Series in Jellyfin
     if isinstance(matched, dict) and not matched.get("ProductionLocations") and not matched.get("OriginalTitle"):
         sid = matched.get("SeriesId")
         sname = matched.get("SeriesName")
-        parents = _jf_get({"Ids": str(sid), "Fields": fields}) if sid else (_jf_get({"Recursive": "true", "IncludeItemTypes": "Series", "SearchTerm": str(sname)[:120], "Fields": fields, "Limit": "5"}) if sname else [])
+        parents = (
+            _jf_get({"Ids": str(sid), "Fields": fields})
+            if sid
+            else (
+                _jf_get({
+                    "Recursive": "true",
+                    "IncludeItemTypes": "Series",
+                    "SearchTerm": str(sname)[:120],
+                    "Fields": fields,
+                    "Limit": "5",
+                })
+                if sname
+                else []
+            )
+        )
         if parents:
             p0 = parents[0]
             matched = dict(matched)
