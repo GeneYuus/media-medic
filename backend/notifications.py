@@ -499,6 +499,224 @@ def _upsert_telegram_trace_message(
 # ---------------------------------------------------------------------------
 
 
+# --- BAZARR_SUBTITLE_HELPER ---
+import json as _baz_json
+import os as _baz_os
+import pathlib as _baz_pathlib
+import re as _baz_re
+import urllib.parse as _baz_parse
+import urllib.request as _baz_urllib
+
+_LANG_MAP = {
+    "en": "en", "eng": "en", "english": "en",
+    "es": "es", "spa": "es", "spanish": "es", "latin american": "es",
+    "fr": "fr", "fre": "fr", "fra": "fr", "french": "fr", "parisian": "fr",
+    "de": "de", "ger": "de", "deu": "de", "german": "de",
+    "pt": "pt", "por": "pt", "portuguese": "pt", "brazilian": "pt",
+    "tr": "tr", "tur": "tr", "turkish": "tr",
+    "ja": "ja", "jpn": "ja", "japanese": "ja",
+    "zh": "zh", "zho": "zh", "chi": "zh", "chinese": "zh",
+    "it": "it", "ita": "it", "italian": "it",
+    "ru": "ru", "rus": "ru", "russian": "ru",
+    "ko": "ko", "kor": "ko", "korean": "ko",
+    "ar": "ar", "ara": "ar", "arabic": "ar",
+}
+_SUB_EXTS = {".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx"}
+_FLAGS = {"forced", "sdh", "cc", "hi", "foreign"}
+
+def _norm_title_key(s: str) -> str:
+    s = _baz_re.sub(r"\{[^}]*\}|\[[^\]]*\]|\([^)]*\)", " ", s or "")
+    s = _baz_re.sub(r"[._-]+", " ", s.lower())
+    s = _baz_re.sub(r"[^a-z0-9 ]+", " ", s)
+    return " ".join(s.split())
+
+def _normalize_lang_token(tok: str) -> str:
+    low = (tok or "").strip().lower()
+    if not low:
+        return ""
+    if low in _LANG_MAP:
+        return _LANG_MAP[low]
+    for k, v in _LANG_MAP.items():
+        if _baz_re.search(rf"(?<![a-z]){_baz_re.escape(k)}(?![a-z])", low):
+            return v
+    return ""
+
+def _candidate_media_paths(file_path: str) -> list[_baz_pathlib.Path]:
+    if not file_path:
+        return []
+    raw = file_path.strip()
+    variants = [raw]
+    for a, b in (("/data/", "/media/"), ("/media/", "/data/")):
+        if a in raw.lower():
+            variants.append(_baz_re.sub(_baz_re.escape(a), b, raw, flags=_baz_re.I))
+    out = []
+    for v in variants:
+        vp = _baz_pathlib.Path(v)
+        if vp.exists():
+            out.append(vp)
+    return out
+
+def detect_sidecar_subtitles(file_path: str = "", *, season: int = 0, episode: int = 0) -> list[str]:
+    paths = _candidate_media_paths(file_path)
+    if not paths:
+        return []
+    vid = paths[0]
+    parent = vid.parent
+    stem_key = _norm_title_key(vid.stem)
+    ep_tag = f"s{int(season):02d}e{int(episode):02d}" if (season and episode) else ""
+
+    search_dirs = [parent]
+    for sub_name in ("Subs", "subs", "Subtitles", "subtitles"):
+        sd = parent / sub_name
+        if sd.is_dir():
+            search_dirs.append(sd)
+
+    found = set()
+    for d in search_dirs:
+        try:
+            entries = list(d.iterdir())
+        except Exception:
+            continue
+        for f in entries:
+            if not f.is_file() or f.suffix.lower() not in _SUB_EXTS:
+                continue
+            f_norm = _norm_title_key(f.stem)
+            if d == parent:
+                matched = (stem_key and (stem_key in f_norm or f_norm.startswith(stem_key[:12]))) or (
+                    ep_tag and ep_tag in f_norm.replace(" ", "")
+                )
+            else:
+                matched = True
+            if not matched:
+                continue
+            parts = [p for p in _baz_re.split(r"[._\s-]+", f.stem.lower()) if p]
+            flags = [p for p in parts if p in _FLAGS]
+            noise = {"sub", "subs", "subtitle", "subtitles", "the", "a", "an", "unk"}
+            noise_tokens = {
+                "sub", "subs", "subtitle", "subtitles", "the", "a", "an", "unk",
+                "1080p", "2160p", "720p", "480p", "4k", "hdr", "dv", "sdr",
+                "bluray", "bdremux", "remux", "webrip", "web", "dvdrip", "vhsrip",
+                "x264", "x265", "h264", "h265", "hevc", "avc", "aac", "ac3", "dts", "flac",
+                "yts", "bz", "criterion", "proper", "repack", "extended", "director", "cut",
+            }
+            langs = []
+            stem_tokens = [t.strip("[](){}").lower() for t in _baz_re.split(r"[._\s-]+", f.stem) if t.strip("[](){}")]
+            for tok in stem_tokens:
+                if tok in noise_tokens or tok.isdigit():
+                    continue
+                code = _normalize_lang_token(tok)
+                if code and code not in _FLAGS and code not in noise_tokens:
+                    langs.append(code)
+            if not langs and d != parent and d.name.lower() not in noise_tokens:
+                code = _normalize_lang_token(d.name)
+                if code and code not in _FLAGS and code not in noise_tokens:
+                    langs.append(code)
+            if not langs:
+                langs = ["unk"]
+            for lg in langs:
+                tag = f"{lg}({'+'.join(sorted(set(flags)))})" if flags else lg
+                found.add(tag)
+    return sorted(found)
+
+def parse_episode_numbers(name: str) -> tuple[int, int]:
+    s = name or ""
+    m = _baz_re.search(r"[Ss](\d{1,2})[ ._-]?[Ee](\d{1,3})", s)
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    m = _baz_re.search(r"(?<!\d)(\d{1,2})x(\d{1,3})(?!\d)", s)
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    return 0, 0
+
+def fetch_bazarr_subtitle_line(
+    *,
+    media_type: str = "",
+    title: str = "",
+    file_path: str = "",
+    radarr_id: int = 0,
+    sonarr_series_id: int = 0,
+    sonarr_episode_id: int = 0,
+    season: int = 0,
+    episode: int = 0,
+    timeout: float = 3.0,
+) -> str:
+    if not season or not episode:
+        ps, pe = parse_episode_numbers(file_path or title)
+        season = season or ps
+        episode = episode or pe
+
+    base_url = _baz_os.getenv("BAZARR_URL", "http://bazarr:6767").rstrip("/")
+    api_key = _baz_os.getenv("BAZARR_API_KEY", "").strip()
+    headers = {"X-Api-Key": api_key} if api_key else {}
+
+    def _rows(path: str):
+        req = _baz_urllib.Request(f"{base_url}{path}", headers=headers)
+        with _baz_urllib.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace").strip()
+        if not raw or raw[0] not in "{[":
+            raise ValueError("non_json_response")
+        data = _baz_json.loads(raw)
+        return data.get("data") or [] if isinstance(data, dict) else (data or [])
+
+    sidecars = detect_sidecar_subtitles(file_path, season=season, episode=episode)
+    sidecar_note = f"sidecar:{','.join(sidecars)}" if sidecars else ""
+
+    try:
+        kind = (media_type or "").strip().lower()
+        if not kind:
+            kind = "episode" if (sonarr_series_id or season or episode) else "movie"
+
+        if kind in ("movie", "movies"):
+            rows = _rows("/api/movies?length=500")
+            item = next((r for r in rows if radarr_id and r.get("radarrId") == int(radarr_id)), None)
+            if item is None and file_path:
+                fp_key = _norm_title_key(file_path)
+                item = next((r for r in rows if r.get("path") and _norm_title_key(str(r.get("path"))) == fp_key), None)
+            if item is None and title:
+                t_key = _norm_title_key(title)
+                item = next((r for r in rows if t_key and t_key in _norm_title_key(str(r.get("title", "")))), None)
+            if not item:
+                return sidecar_note or "not indexed"
+            subs = item.get("subtitles") or []
+        elif kind in ("episode", "episodes", "series", "tv", "show"):
+            if not sonarr_series_id:
+                return sidecar_note or ""
+            rows = _rows(f"/api/episodes?seriesid[]={int(sonarr_series_id)}")
+            item = None
+            if sonarr_episode_id:
+                item = next((r for r in rows if r.get("sonarrEpisodeId") == int(sonarr_episode_id)), None)
+            if item is None:
+                item = next(
+                    (
+                        r for r in rows
+                        if (not season or int(r.get("season") or 0) == int(season))
+                        and (not episode or int(r.get("episode") or 0) == int(episode))
+                    ),
+                    None,
+                )
+            if not item:
+                return sidecar_note or "episode not indexed"
+            subs = item.get("subtitles") or []
+        else:
+            return sidecar_note or ""
+
+        langs = sorted({
+            _normalize_lang_token(str(s.get("code2") or s.get("language") or ""))
+            for s in subs
+            if (s.get("code2") or s.get("language"))
+        })
+        langs = [x for x in langs if x]
+        if langs:
+            return f"{','.join(langs)} (tracked)"
+        if sidecars:
+            return sidecar_note
+        return "missing"
+    except Exception as exc:
+        if sidecars:
+            return sidecar_note
+        return f"unavailable ({type(exc).__name__})"
+# --- END BAZARR_SUBTITLE_HELPER ---
+
 def is_event_subscribed(event: NotificationEvent, cfg: RuntimeSettings) -> bool:
     etype = (event.event_type or "").strip().lower()
     if etype == "test":
@@ -735,6 +953,35 @@ class TelegramAdapter(BaseNotificationAdapter):
             jf_code = meta.get("jellyfin_status_code")
             jf_note = f"Refreshed (HTTP {jf_code})" if jf_code else "Refreshed"
             lines.append(f"Jellyfin: <code>{html.escape(jf_note)}</code>")
+
+        # --- BAZARR_FORMAT_HTML_LINE ---
+        sub_status = str(meta.get("bazarr_subtitles") or "").strip()
+        if not sub_status and (
+            etype in {"remux_complete", "direct_play_ready"}
+            or stage in {"ready", "completed", "swapped_ready"}
+        ):
+            media_type = str(meta.get("media_type") or meta.get("kind") or "").strip()
+            radarr_id = int(meta.get("radarr_id") or meta.get("radarrId") or 0)
+            sonarr_id = int(meta.get("sonarr_series_id") or meta.get("sonarrSeriesId") or meta.get("series_id") or 0)
+            season = int(meta.get("season") or meta.get("season_number") or 0)
+            episode = int(meta.get("episode") or meta.get("episode_number") or 0)
+            if media_type or radarr_id or sonarr_id:
+                file_path = str(meta.get("file_path") or meta.get("path") or meta.get("dest_path") or "").strip()
+                sonarr_ep_id = int(meta.get("sonarr_episode_id") or meta.get("sonarrEpisodeId") or 0)
+                sub_status = fetch_bazarr_subtitle_line(
+                    media_type=media_type or ("movie" if radarr_id else "episode"),
+                    title=event.title or "",
+                    file_path=file_path,
+                    radarr_id=radarr_id,
+                    sonarr_series_id=sonarr_id,
+                    sonarr_episode_id=sonarr_ep_id,
+                    season=season,
+                    episode=episode,
+                )
+                if sub_status and isinstance(event.metadata, dict):
+                    event.metadata["bazarr_subtitles"] = sub_status
+        if sub_status:
+            lines.append(f"Subs: <code>{html.escape(sub_status)}</code>")
 
         if safe_detail:
             lines.append(f"{safe_detail[:280]}")
