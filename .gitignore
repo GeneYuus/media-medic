@@ -9,3 +9,4 @@ coverage/
 *.bak
 *.bak_*
 backend/__pycache__/
+.pytest_cache/
