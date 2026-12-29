@@ -691,7 +691,7 @@ MusicRollbackBatchStatus = Literal[
     "completed_with_errors",
     "interrupted",
     "failed",
-    "rolled_back",
+    "rolled_back", "superseded",
 ]
 MusicRollbackItemStatus = Literal[
     "in_progress",

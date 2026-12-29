@@ -1733,6 +1733,8 @@ class VideoJobWorker:
                 except Exception:
                     pass
 
+                _swap_trace_emit = {"ts": 0.0, "phase": ""}
+
                 def _on_swap_progress(
                     phase: str,
                     phase_copied: int,
@@ -1741,12 +1743,14 @@ class VideoJobWorker:
                     overall_total: int,
                     mbps: float,
                 ) -> None:
+                    import time as _swap_time
                     pct = round(min(99.9, (overall_copied / max(1, overall_total)) * 100.0), 1)
+                    phase_pct = round(min(100.0, (phase_copied / max(1, phase_total)) * 100.0), 0)
                     if phase_total >= 1024 ** 3:
                         sz = f"{phase_copied / (1024 ** 3):.1f}/{phase_total / (1024 ** 3):.1f} GB"
                     else:
                         sz = f"{phase_copied / (1024 ** 2):.0f}/{phase_total / (1024 ** 2):.0f} MB"
-                    spd = f"{phase} {sz} · {mbps:.0f} MB/s" if mbps > 0.1 else f"{phase} {sz}"
+                    spd = f"{phase} {phase_pct:.0f}% ({sz}) · {mbps:.0f} MB/s" if mbps > 0.1 else f"{phase} {phase_pct:.0f}% ({sz})"
                     rem_bytes = max(0, overall_total - overall_copied)
                     eta = round(rem_bytes / (mbps * 1024.0 * 1024.0), 1) if mbps > 0.1 else None
                     _update_job_fields(
@@ -1757,6 +1761,26 @@ class VideoJobWorker:
                         speed=spd,
                         eta_seconds=eta,
                     )
+                    now_m = _swap_time.monotonic()
+                    if (
+                        phase != _swap_trace_emit["phase"]
+                        or (now_m - _swap_trace_emit["ts"]) >= 2.5
+                        or pct >= 99.5
+                    ):
+                        _swap_trace_emit["ts"] = now_m
+                        _swap_trace_emit["phase"] = phase
+                        try:
+                            record_remux_stage(
+                                remux_job_id=job_id,
+                                video_file_id=video_id,
+                                stage="swapping",
+                                progress_pct=pct,
+                                jellyfin_refreshed=False,
+                                detail=spd,
+                                db_path=target_db,
+                            )
+                        except Exception:
+                            pass
 
                 # Stage 3: Dedicated single-lane sequential disk swap with live chunked progress
                 async with self._swap_lock:

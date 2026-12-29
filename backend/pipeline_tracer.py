@@ -2223,6 +2223,22 @@ async def reconcile_stale_traces(
     reconciled_items: list[dict[str, Any]] = []
 
     for trace in stale_traces:
+        try:
+            import sqlite3 as _sq
+            _rjid = trace.get("remux_job_id")
+            _vfid = trace.get("video_file_id")
+            if _rjid is not None or _vfid is not None:
+                with _sq.connect(str(target_db)) as _vjc:
+                    _active = _vjc.execute(
+                        "SELECT id FROM video_jobs WHERE status IN ('queued', 'running') "
+                        "AND ((? IS NOT NULL AND id = ?) OR (? IS NOT NULL AND video_file_id = ?)) LIMIT 1",
+                        (_rjid, _rjid, _vfid, _vfid),
+                    ).fetchone()
+                if _active is not None:
+                    unchanged += 1
+                    continue
+        except Exception:
+            pass
         mtype = trace["media_type"]
         canonical = trace["canonical_stage"]
 

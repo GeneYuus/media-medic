@@ -935,9 +935,20 @@ class TelegramAdapter(BaseNotificationAdapter):
         show_bar = etype in {"remux_progress", "remux_complete", "direct_play_ready", "test"} or (
             stage in {"remux_queued", "remuxing", "swapping", "jellyfin_refreshing", "ready", "staging_remux", "swapped_ready"}
         )
+        _step_map = {
+            "seerr_requested": "1/6", "seerr_approved": "1/6", "requested": "1/6", "grabbed": "1/6",
+            "downloading": "2/6", "downloaded": "2/6",
+            "arr_refresh_triggered": "3/6", "importing": "3/6", "imported": "3/6", "probing": "3/6",
+            "remux_queued": "4/6", "queued": "4/6", "remuxing": "4/6", "staging_remux": "4/6",
+            "swapping": "5/6",
+            "jellyfin_refreshing": "6/6", "indexed": "6/6",
+            "ready": "6/6", "complete": "6/6", "completed": "6/6", "swapped_ready": "6/6",
+        }
+        _step = _step_map.get(stage)
+        stage_badge = f"{_step} · {safe_stage}" if _step else safe_stage
         if show_bar:
             pct = 100.0 if stage in {"ready", "completed", "swapped_ready"} else float(event.progress_pct or 0.0)
-            lines.append(f"<code>[{_progress_bar(pct)}] {pct:5.1f}%</code>  ({safe_stage})")
+            lines.append(f"<code>[{_progress_bar(pct)}] {pct:5.1f}%</code>  ({stage_badge})")
         else:
             lines.append(f"Stage: <code>{safe_stage}</code>")
 
@@ -1044,7 +1055,13 @@ class TelegramAdapter(BaseNotificationAdapter):
                     extra={"deduplicated": True, "edited": False},
                 )
 
-            if not is_terminal and not force:
+            _stage_cache = getattr(type(self), "_last_stage_by_trace", None)
+            if _stage_cache is None:
+                _stage_cache = {}
+                setattr(type(self), "_last_stage_by_trace", _stage_cache)
+            _prev_stage = _stage_cache.get(event.trace_id)
+            _stage_changed = _prev_stage is not None and _prev_stage != event.stage
+            if not is_terminal and not force and not _stage_changed:
                 last_dt = _parse_iso(existing["last_edited_at"])
                 if last_dt is not None:
                     elapsed = (_utc_now() - last_dt).total_seconds()
@@ -1074,6 +1091,11 @@ class TelegramAdapter(BaseNotificationAdapter):
                 "disable_notification": not is_ping,
             }
 
+        _sc = getattr(type(self), "_last_stage_by_trace", None)
+        if _sc is None:
+            _sc = {}
+            setattr(type(self), "_last_stage_by_trace", _sc)
+        _sc[event.trace_id] = event.stage
         url = f"https://api.telegram.org/bot{token}/{method}"
         try:
             resp = await self._post_with_retry(
