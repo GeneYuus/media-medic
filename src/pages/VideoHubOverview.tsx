@@ -405,6 +405,10 @@ export function VideoHubOverview({
     const skippedCount = selectedVideos.length - remuxIds.length;
 
     if (remuxIds.length === 0) {
+      if (selectedTranscodeable.length > 0) {
+        await handleBulkQueueTranscode();
+        return;
+      }
       pushNotice(
         `Skipped ${skippedCount} item(s) — confirm origin or choose Needs Remux items first`,
         'info',
@@ -693,7 +697,20 @@ export function VideoHubOverview({
                   </button>
                 )}
 
-                <button
+                {filter === 'VIDEO_TRANSCODE_NEEDED' ? (
+<button
+                  type="button"
+                  disabled={selectedTranscodeable.length === 0 || bulkBusy}
+                  onClick={() => void handleBulkQueueTranscode()}
+                  className="arena-btn-primary h-[30px] px-3 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                >
+                  <Play className="h-3 w-3" aria-hidden="true" />
+                  <span className="arena-tabular">
+                    Queue Transcode ({selectedTranscodeable.length})
+                  </span>
+                </button>
+) : (
+<button
                   type="button"
                   disabled={selectedRemuxable.length === 0 || bulkBusy}
                   onClick={() => void handleBulkQueueRemux()}
@@ -704,6 +721,7 @@ export function VideoHubOverview({
                     Queue Selected ({selectedRemuxable.length})
                   </span>
                 </button>
+)}
                 {selectedReviewRequired.length > 0 ? (
                   <button
                     type="button"
@@ -717,7 +735,7 @@ export function VideoHubOverview({
                     </span>
                   </button>
                 ) : null}
-                {selectedTranscodeable.length > 0 ? (
+                {filter !== 'VIDEO_TRANSCODE_NEEDED' && selectedTranscodeable.length > 0 ? (
                   <button
                     type="button"
                     disabled={bulkBusy}
@@ -983,7 +1001,19 @@ export function VideoHubOverview({
         onSelectAll={() => selection.selectIds(headerTargetIds)}
         onClear={selection.clear}
       >
-        <button
+        {filter === 'VIDEO_TRANSCODE_NEEDED' || (selectedTranscodeable.length > 0 && selectedRemuxable.length === 0) ? (
+<button
+          type="button"
+          disabled={selectedTranscodeable.length === 0 || bulkBusy}
+          onClick={() => void handleBulkQueueTranscode()}
+          className="arena-btn-primary h-[30px] px-3 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+        >
+          <Play className="h-3 w-3" aria-hidden="true" />
+          <span className="arena-tabular">Queue Transcode ({selectedTranscodeable.length})</span>
+        </button>
+) : (
+<>
+<button
           type="button"
           disabled={bulkBusy}
           onClick={() => void handleBulkQueueRemux()}
@@ -992,6 +1022,19 @@ export function VideoHubOverview({
           <Play className="h-3 w-3" aria-hidden="true" />
           <span className="arena-tabular">Queue Selected ({selectedRemuxable.length})</span>
         </button>
+{selectedTranscodeable.length > 0 ? (
+<button
+          type="button"
+          disabled={bulkBusy}
+          onClick={() => void handleBulkQueueTranscode()}
+          className="arena-btn-secondary h-[30px] px-3 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+        >
+          <Play className="h-3 w-3" aria-hidden="true" />
+          <span className="arena-tabular">Queue Transcode ({selectedTranscodeable.length})</span>
+        </button>
+) : null}
+</>
+)}
 
         {originPickerOpen ? (
           <div className="inline-flex items-center gap-1.5">

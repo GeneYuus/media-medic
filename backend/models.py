@@ -397,7 +397,7 @@ class SyncStatusResponse(BaseModel):
     jellyfin_error: Optional[str] = None
     control4_mount_present: bool = False
     control4_mount_writable: bool = False
-    control4_smb_path: str = r"\\192.168.10.178\Music"
+    control4_smb_path: str = r"\\media-server\Music"
     control4_dirty: bool = False
     control4_dirty_count: int = 0
     control4_last_dirty_at: Optional[str] = None
@@ -423,7 +423,7 @@ class Control4AckResponse(BaseModel):
     control4_dirty_count: int = 0
     control4_last_dirty_at: Optional[str] = None
     control4_last_ack_at: Optional[str] = None
-    control4_smb_path: str = r"\\192.168.10.178\Music"
+    control4_smb_path: str = r"\\media-server\Music"
     message: str
 
 

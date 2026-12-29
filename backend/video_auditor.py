@@ -971,6 +971,16 @@ def evaluate_video_and_build_plan(
             for s in non_commentary_audio
             if normalize_language_code(s.get("language")) not in {orig_lang, "eng"}
         ]
+        if not orig_tracks:
+            und_tracks = [
+                s for s in non_commentary_audio if normalize_language_code(s.get("language")) == "und"
+            ]
+            if und_tracks:
+                orig_tracks = und_tracks
+                other_tracks = [s for s in other_tracks if s not in und_tracks]
+            elif not eng_tracks and non_commentary_audio:
+                orig_tracks = list(non_commentary_audio)
+                other_tracks = []
 
         orig_plan, orig_kept, orig_findings, orig_remux = _plan_language_audio_pair(
             orig_lang,
@@ -1032,6 +1042,16 @@ def evaluate_video_and_build_plan(
         foreign_dubs = [
             s for s in non_commentary_audio if normalize_language_code(s.get("language")) != "eng"
         ]
+        if not eng_tracks:
+            und_tracks = [
+                s for s in non_commentary_audio if normalize_language_code(s.get("language")) == "und"
+            ]
+            if und_tracks:
+                eng_tracks = und_tracks
+                foreign_dubs = [s for s in foreign_dubs if s not in und_tracks]
+            elif non_commentary_audio:
+                eng_tracks = list(non_commentary_audio)
+                foreign_dubs = []
 
         eng_plan, eng_kept, eng_findings, eng_remux = _plan_language_audio_pair(
             "eng",

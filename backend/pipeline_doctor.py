@@ -1299,7 +1299,7 @@ def _check_optional_companion_service(
 
 
 def _is_legacy_d_downloads_path(raw_path: Optional[str]) -> bool:
-    """Detect legacy D: HDD /data/Downloads or D:\\Jellymedia\\Downloads path drift."""
+    """Detect legacy D: HDD /data/Downloads or legacy HDD /data/Downloads path drift."""
     text = (raw_path or "").strip()
     if not text:
         return False
@@ -1325,7 +1325,7 @@ def _check_staging_topology(
       2. `/staging`, `/remux-work`, `/remux-out` exist, are writable, and C: free GB >= `C_MIN_FREE_GB`
       3. Warn if orphaned `/staging` + `/remux-work` space exceeds 1 GiB (with one-click Wipe action)
       4. Warn if recent SABnzbd/RdtClient hook payloads report `/data/Downloads` instead of `/staging/*`
-      5. Warn if Sonarr/Radarr remote path mappings still reference `D:\\Jellymedia\\Downloads` or `/data/Downloads`
+      5. Warn if Sonarr/Radarr remote path mappings still reference `legacy HDD /data/Downloads` or `/data/Downloads`
     """
     checks: list[dict[str, Any]] = []
     usage_fn = disk_usage_fn or shutil.disk_usage
@@ -1555,7 +1555,7 @@ def _check_staging_topology(
         )
     )
 
-    # 5. Sonarr / Radarr remote path mappings referencing stale D:\Jellymedia\Downloads or /data/Downloads
+    # 5. Sonarr / Radarr remote path mappings referencing stale legacy HDD /data/Downloads or /data/Downloads
     stale_mappings: list[dict[str, Any]] = []
     for arr_name, mappings in (
         ("sonarr", sonarr_remote_mappings),
@@ -1584,9 +1584,9 @@ def _check_staging_topology(
             status="warn" if stale_map_found else "pass",
             summary=(
                 f"Found {len(stale_mappings)} stale Arr Remote Path Mapping(s) pointing to "
-                "D:\\Jellymedia\\Downloads or /data/Downloads."
+                "legacy HDD /data/Downloads or /data/Downloads."
                 if stale_map_found
-                else "No stale D:\\Jellymedia\\Downloads remote path mappings detected in Sonarr/Radarr."
+                else "No stale legacy HDD /data/Downloads remote path mappings detected in Sonarr/Radarr."
             ),
             remediation=(
                 "Update Sonarr/Radarr Settings -> Download Clients -> Remote Path Mappings to "

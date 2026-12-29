@@ -57,7 +57,7 @@ interface MusicRollbackBatchRecord {
 }
 
 const DEFAULT_JELLYFIN_MUSIC_LIB_ID = '7e64e319657a9516ec78490da03edccb';
-const CONTROL4_SMB_PATH = '\\\\192.168.10.178\\Music';
+const CONTROL4_SMB_PATH = '\\\\media-server\\Music';
 
 const EXPECTED_MAGIC_BY_EXT: Record<string, Set<string>> = {
   '.flac': new Set(['flac']),

@@ -36,7 +36,7 @@ from .writer import is_mount_writable
 
 JellyfinScope = Literal["music", "movies", "tv", "video", "all"]
 
-CONTROL4_SMB_PATH = r"\\192.168.10.178\Music"
+CONTROL4_SMB_PATH = os.environ.get("CONTROL4_SMB_PATH", r"\\media-server\Music")
 
 JELLYFIN_AUTH_ERROR_MSG = (
     "Jellyfin rejected the API key (HTTP 401) â€” verify JELLYFIN_API_KEY in .env."
@@ -107,7 +107,7 @@ _JF_CACHE_TTL_SEC = 300.0
 
 def lookup_jellyfin_video_item(
     *,
-    file_path: str | pathlib.Path,
+    file_path: str | Path,
     title: str | None = None,
     year: int | None = None,
     tmdb_id: int | None = None,
@@ -117,85 +117,84 @@ def lookup_jellyfin_video_item(
     timeout_sec: float = 3.0,
 ) -> dict | None:
     """Best-effort Jellyfin /Items lookup for foreign-origin metadata fallback."""
-    import json
-    import os
+    import re
     import time
-    import urllib.parse
-    import urllib.request
 
-    raw_url = (jellyfin_url or os.environ.get("JELLYFIN_URL") or "").strip()
-    token = (api_key or os.environ.get("JELLYFIN_API_KEY") or "").strip()
+    cfg = get_settings()
+    raw_url = (jellyfin_url or os.environ.get("JELLYFIN_URL") or cfg.jellyfin_url or "").strip()
+    token = (api_key or os.environ.get("JELLYFIN_API_KEY") or cfg.jellyfin_api_key or "").strip()
     if not raw_url or not token:
         return None
-
     try:
         base_url = _validate_jellyfin_url(raw_url)
     except Exception:
         return None
 
-    path_obj = pathlib.Path(file_path)
+    path_obj = Path(file_path)
     cache_key = f"{path_obj.as_posix().lower()}|{tmdb_id}|{tvdb_id}|{(title or '').lower()}|{year}"
     now = time.monotonic()
     cached = _JF_ITEM_CACHE.get(cache_key)
     if cached and (now - cached[0]) < _JF_CACHE_TTL_SEC:
         return cached[1]
 
-    query_term = (title or path_obj.stem or "").strip()
-    if not query_term:
+    def _jf_get(params: dict[str, str]) -> list[dict]:
+        url = f"{base_url}/Items?{urlencode(params)}"
+        req = Request(url, headers=_build_jellyfin_headers(token))
+        try:
+            with urlopen(req, timeout=timeout_sec) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            items = data.get("Items") if isinstance(data, dict) else None
+            return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
+        except Exception:
+            return []
+
+    raw_term = (title or path_obj.stem or "").strip()
+    clean_term = re.sub(r"\s*(?:\(\d{4}\)|\[[^\]]+\]|-?\s*S\d{1,2}E\d{1,2}.*)$", "", raw_term, flags=re.I).strip() or raw_term
+    if not clean_term:
         _JF_ITEM_CACHE[cache_key] = (now, None)
         return None
 
-    params = {
-        "Recursive": "true",
-        "IncludeItemTypes": "Movie,Episode",
-        "SearchTerm": query_term[:120],
-        "Fields": "ProductionLocations,OriginalTitle,ProviderIds,Path",
-        "Limit": "15",
-    }
-    url = f"{base_url}/Items?{urllib.parse.urlencode(params)}"
-    req = urllib.request.Request(url, headers=_build_jellyfin_headers(token))
-    try:
-        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
-    except Exception:
-        _JF_ITEM_CACHE[cache_key] = (now, None)
-        return None
-
-    items = payload.get("Items") if isinstance(payload, dict) else None
-    if not isinstance(items, list) or not items:
-        _JF_ITEM_CACHE[cache_key] = (now, None)
-        return None
+    fields = "ProductionLocations,OriginalTitle,ProviderIds,Path,SeriesId,SeriesName,ProductionYear"
+    items = _jf_get({"Recursive": "true", "IncludeItemTypes": "Movie,Episode,Series", "SearchTerm": clean_term[:120], "Fields": fields, "Limit": "20"})
+    if not items and path_obj.parent.name.lower().startswith("season") and path_obj.parent.parent.name:
+        items = _jf_get({"Recursive": "true", "IncludeItemTypes": "Series", "SearchTerm": path_obj.parent.parent.name[:120], "Fields": fields, "Limit": "10"})
 
     target_name = path_obj.name.lower()
     matched = None
     for item in items:
-        if not isinstance(item, dict):
-            continue
-        item_path = str(item.get("Path") or "").lower()
-        if item_path and (item_path.endswith("/" + target_name) or item_path.endswith("\\" + target_name)):
+        ip = str(item.get("Path") or "").lower()
+        if ip and (ip.endswith("/" + target_name) or ip.endswith("\\" + target_name)):
             matched = item
             break
-        providers = item.get("ProviderIds") or {}
-        if tmdb_id and str(providers.get("Tmdb") or "") == str(tmdb_id):
+        prov = item.get("ProviderIds") or {}
+        if tmdb_id and str(prov.get("Tmdb") or "") == str(tmdb_id):
             matched = item
             break
-        if tvdb_id and str(providers.get("Tvdb") or "") == str(tvdb_id):
+        if tvdb_id and str(prov.get("Tvdb") or "") == str(tvdb_id):
             matched = item
             break
-
     if matched is None:
-        norm_title = query_term.lower()
+        nt = clean_term.lower()
         for item in items:
-            if not isinstance(item, dict):
-                continue
-            name = str(item.get("Name") or "").lower()
-            if name == norm_title and (not year or item.get("ProductionYear") == year):
+            if str(item.get("Name") or "").lower() == nt and (not year or item.get("ProductionYear") == year):
                 matched = item
                 break
 
+    # Episodes inherit ProductionLocations/OriginalTitle from their parent Series in Jellyfin
+    if isinstance(matched, dict) and not matched.get("ProductionLocations") and not matched.get("OriginalTitle"):
+        sid = matched.get("SeriesId")
+        sname = matched.get("SeriesName")
+        parents = _jf_get({"Ids": str(sid), "Fields": fields}) if sid else (_jf_get({"Recursive": "true", "IncludeItemTypes": "Series", "SearchTerm": str(sname)[:120], "Fields": fields, "Limit": "5"}) if sname else [])
+        if parents:
+            p0 = parents[0]
+            matched = dict(matched)
+            if p0.get("ProductionLocations"):
+                matched["ProductionLocations"] = p0["ProductionLocations"]
+            if p0.get("OriginalTitle"):
+                matched["OriginalTitle"] = p0["OriginalTitle"]
+
     _JF_ITEM_CACHE[cache_key] = (now, matched)
     return matched
-
 
 def _ensure_sync_state_row(conn: sqlite3.Connection) -> None:
     conn.execute(
@@ -279,7 +278,7 @@ def mark_control4_scanned(
 ) -> dict[str, Any]:
     """
     Clear the Control4 SMB dirty-state reminder after the user runs
-    Composer Pro -> Media -> Scan on \\192.168.10.178\\Music.
+    Composer Pro -> Media -> Scan on {CONTROL4_SMB_PATH}.
     """
     now = _utc_now()
 
@@ -669,7 +668,7 @@ def trigger_jellyfin_refresh(
 
     if not raw_url or not key:
         raise ValueError(
-            "Jellyfin sync is not configured. Set JELLYFIN_URL and JELLYFIN_API_KEY in D:\\Jellyserve\\.env."
+            "Jellyfin sync is not configured. Set JELLYFIN_URL and JELLYFIN_API_KEY in your stack .env."
         )
 
     base_url = _validate_jellyfin_url(raw_url)

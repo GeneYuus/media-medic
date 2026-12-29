@@ -63,7 +63,7 @@ Extend `GET /api/doctor` (from Pass 13) with a dedicated **`staging_topology`** 
 2. Verify `/staging`, `/remux-work`, and `/remux-out` are writable and report free GB vs `C_MIN_FREE_GB`.
 3. Detect stale/abandoned GB sitting in `/remux-work` or `/staging` root (flag `warn` if > 1 GB orphaned, with a one-click **Wipe Staging & Orphaned RemuxWork** action in the UI).
 4. Inspect recent downloader hook payloads (from SABnzbd & RdtClient) and flag `warn` if any completed download path starts with `/data/Downloads` or `/data/downloads` instead of `/staging/` — catching any future drift back to `D:` immediately.
-5. Check Sonarr & Radarr remote path mappings via API (when keys are present) and warn if a stale mapping points to `D:\Jellymedia\Downloads` while RdtClient is reporting `/staging/rdtclient`.
+5. Check Sonarr & Radarr remote path mappings via API (when keys are present) and warn if a stale mapping points to `<MEDIA_DRIVE>:\Media\Downloads` while RdtClient is reporting `/staging/rdtclient`.
 
 ---
 

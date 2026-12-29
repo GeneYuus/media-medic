@@ -3,14 +3,14 @@
     Pass 5 final QA, production frontend build, Docker rebuild, and health verification script for music-curator.
 .DESCRIPTION
     Runs a clean production frontend build (npm run build), rebuilds and recreates the
-    music-curator service from D:\Jellyserve\docker-compose.yml without touching sibling
+    music-curator service from .\docker-compose.yml without touching sibling
     containers, and asserts Status=running, Restarts=0, Health=healthy, and HTTP 200 OK
     from /api/health. Compatible with Windows PowerShell 5.1+.
 #>
 [CmdletBinding()]
 param(
-    [string]$ProjectRoot = "D:\Jellyserve\music-curator\src",
-    [string]$ComposeFile = "D:\Jellyserve\docker-compose.yml",
+    [string]$ProjectRoot = ".\music-curator\src",
+    [string]$ComposeFile = ".\docker-compose.yml",
     [string]$ContainerName = "music-curator",
     [string]$HealthUrl = "http://127.0.0.1:3090/api/health",
     [int]$HealthTimeoutSeconds = 60,

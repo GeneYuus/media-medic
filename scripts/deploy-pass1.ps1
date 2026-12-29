@@ -2,13 +2,13 @@
 .SYNOPSIS
     Idempotent Pass 1 deployment script for music-curator on Windows (PowerShell 5.1 compatible).
 .DESCRIPTION
-    Backs up D:\Jellyserve\docker-compose.yml, injects the strictly read-only music-curator
+    Backs up .\docker-compose.yml, injects the strictly read-only music-curator
     service and music_curator_data named volume (writing UTF-8 without BOM), validates with
     docker compose config --quiet, builds, and starts only music-curator.
 #>
 [CmdletBinding()]
 param(
-    [string]$ComposeFile = "D:\Jellyserve\docker-compose.yml",
+    [string]$ComposeFile = ".\docker-compose.yml",
     [string]$JellyfinHostPath = "D:/Jellymedia/Music",
     [string]$Control4HostPath = "D:/Control4/Music-FLAC",
     [switch]$SkipStart

@@ -444,7 +444,7 @@ def test_jellyfin_sync_music_target_and_full_fallback(monkeypatch: pytest.Monkey
 
     with httpx.Client(transport=httpx.MockTransport(music_handler)) as mock_client:
         res = trigger_jellyfin_refresh(
-            jellyfin_url="http://192.168.10.178:8096",
+            jellyfin_url="http://jellyfin.local:8096",
             api_key="secret-jf-token",
             client=mock_client,
         )
@@ -467,7 +467,7 @@ def test_jellyfin_sync_music_target_and_full_fallback(monkeypatch: pytest.Monkey
 
     with httpx.Client(transport=httpx.MockTransport(fallback_handler)) as mock_client:
         res = trigger_jellyfin_refresh(
-            jellyfin_url="http://192.168.10.178:8096",
+            jellyfin_url="http://jellyfin.local:8096",
             api_key="secret-jf-token",
             client=mock_client,
         )

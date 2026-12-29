@@ -2,15 +2,15 @@
 .SYNOPSIS
     Idempotent Pass 3 read-write transition script for music-curator on Windows (PowerShell 5.1 compatible).
 .DESCRIPTION
-    Backs up D:\Jellyserve\docker-compose.yml, flips music-curator mounts from :ro to :rw
+    Backs up .\docker-compose.yml, flips music-curator mounts from :ro to :rw
     (preserving forward slashes), injects optional JELLYFIN_URL / JELLYFIN_API_KEY env references
-    sourced from D:\Jellyserve\.env (without embedding secrets in docker-compose.yml), validates
+    sourced from .\.env (without embedding secrets in docker-compose.yml), validates
     with docker compose config --quiet, rebuilds, recreates music-curator, and verifies health.
 #>
 [CmdletBinding()]
 param(
-    [string]$ComposeFile = "D:\Jellyserve\docker-compose.yml",
-    [string]$EnvFile = "D:\Jellyserve\.env",
+    [string]$ComposeFile = ".\docker-compose.yml",
+    [string]$EnvFile = ".\.env",
     [switch]$SkipRecreate
 )
 
@@ -34,7 +34,7 @@ $backupFile = "$ComposeFile.bak-pass3-$timestamp"
 Copy-Item -LiteralPath $ComposeFile -Destination $backupFile -Force
 Write-Host "Backed up compose file to $backupFile"
 
-# Inspect optional Jellyfin env vars in D:\Jellyserve\.env (never prints or copies secrets)
+# Inspect optional Jellyfin env vars in .\.env (never prints or copies secrets)
 $hasJellyfinUrl = $false
 $hasJellyfinKey = $false
 if (Test-Path -LiteralPath $EnvFile) {
