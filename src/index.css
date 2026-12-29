@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @plugin "@tailwindcss/typography";
 @custom-variant dark (&:where(.dark, .dark *));
+@import "./styles/arena.css";
 @import "./styles/motion.css";
 @import "./styles/fluent.css";
 
@@ -11,197 +12,54 @@
   font-style: normal;
   font-display: swap;
 }
-
+:root {
+  --font-areal: "Areal", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-fluent-sans: var(--font-areal);
+  --font-fluent-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
 @theme inline {
-  --font-areal: "Areal", var(--font-fluent-sans);
+  --font-areal: "Areal", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-sans: var(--font-areal);
-  --font-mono: var(--font-fluent-mono);
-
-  --color-background: var(--mc-bg);
-  --color-surface: var(--mc-surface);
-  --color-surface-elevated: var(--mc-surface-elevated);
-  --color-border: var(--mc-border);
-  --color-border-side: var(--border-side);
-  --color-border-strong: var(--mc-border-strong);
-  --color-foreground: var(--mc-fg);
-  --color-foreground-secondary: var(--mc-fg-secondary);
-  --color-muted-foreground: var(--mc-fg-muted);
-  --color-accent: var(--mc-accent);
-  --color-accent-foreground: var(--mc-accent-fg);
-  --color-focus: var(--mc-focus);
-  --color-danger: var(--mc-danger);
-  --color-danger-foreground: var(--mc-danger-fg);
-  --color-danger-surface: var(--mc-danger-surface);
-  --color-danger-border: var(--mc-danger-border);
-  --color-warning: var(--mc-warning);
-  --color-warning-surface: var(--mc-warning-surface);
-  --color-warning-border: var(--mc-warning-border);
-  --color-success: var(--mc-success);
-  --color-success-surface: var(--mc-success-surface);
-  --color-success-border: var(--mc-success-border);
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --color-background: var(--arena-bg);
+  --color-surface: var(--arena-surface);
+  --color-surface-elevated: var(--arena-surface-subtle);
+  --color-border: var(--arena-border);
+  --color-border-side: var(--arena-border);
+  --color-border-strong: var(--arena-border-strong);
+  --color-foreground: var(--arena-fg);
+  --color-foreground-secondary: var(--arena-fg-secondary);
+  --color-muted-foreground: var(--arena-fg-muted);
+  --color-accent: var(--arena-fg);
+  --color-accent-foreground: var(--arena-bg);
+  --color-focus: var(--arena-focus);
+  --color-danger: var(--arena-red-3);
+  --color-danger-foreground: var(--arena-gray-0);
+  --color-danger-surface: var(--arena-red-1);
+  --color-danger-border: var(--arena-red-2);
+  --color-warning: var(--arena-alert);
+  --color-warning-surface: var(--arena-surface);
+  --color-warning-border: var(--arena-border-strong);
+  --color-success: var(--arena-green-3);
+  --color-success-surface: var(--arena-green-1);
+  --color-success-border: var(--arena-green-2);
 }
-
 @layer base {
-  html {
-    background-color: var(--fluent-canvas);
-    color: var(--fluent-fg);
-    font-family: var(--font-areal);
-    text-rendering: optimizeLegibility;
-  }
-
-  html[data-theme="dark"] body,
-  html[data-theme="dusk"] body {
-    letter-spacing: 0.008em;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-  }
-
-  body {
-    margin: 0;
-    min-height: 100vh;
-    background-color: var(--fluent-canvas);
-    color: var(--fluent-fg);
-    line-height: 1.5;
-  }
-
-  h1,
-  h2,
-  h3 {
-    text-wrap: balance;
-  }
-
-  table,
-  th,
-  td,
-  time,
-  code,
-  kbd {
-    font-variant-numeric: tabular-nums;
-  }
-
-  :focus-visible {
-    outline: 2px solid var(--fluent-accent);
-    outline-offset: 2px;
-  }
+  html, body { margin: 0; min-height: 100vh; background-color: var(--arena-bg); color: var(--arena-fg); font-family: var(--font-areal); line-height: 1.5; text-rendering: optimizeLegibility; }
+  table, th, td, time, code, kbd { font-variant-numeric: tabular-nums; }
+  :focus-visible { outline: 1px solid var(--arena-focus); outline-offset: 2px; }
 }
-
 @layer components {
-  .archival-rail {
-    width: 100%;
-    max-width: 1440px;
-    margin-inline: auto;
-    padding-inline: clamp(16px, 2.5vw, 28px);
-  }
-
-  .archival-card {
-    background-color: var(--fluent-layer-1);
-    background-image: var(--fluent-glass-sheen);
-    backdrop-filter: blur(18px) saturate(145%);
-    -webkit-backdrop-filter: blur(18px) saturate(145%);
-    border: 1px solid var(--fluent-border);
-    border-radius: var(--radius-card);
-    box-shadow: var(--fluent-glass-shadow);
-  }
-
-  .archival-tabular {
-    font-variant-numeric: tabular-nums;
-  }
+  .archival-rail { width: 100%; max-width: 1440px; margin-inline: auto; padding-inline: var(--arena-page-px, clamp(16px, 2.5vw, 36px)); }
+  .archival-card { background-color: var(--arena-surface); border: 1px solid var(--arena-border); border-radius: var(--arena-radius-1, 3px); box-shadow: none; }
+  .archival-tabular { font-variant-numeric: tabular-nums; }
 }
-
-/* MM_FLUENT_LIQUID_GLASS_V4_STATIC */
-@theme {
-  --ease-fluent-decel: cubic-bezier(0.1, 0.9, 0.2, 1);
-  --ease-fluent-accel: cubic-bezier(1, 0, 1, 1);
-  --ease-fluent-std: cubic-bezier(0.33, 0, 0.67, 1);
-}
-
-@layer base {
-  @media (prefers-reduced-motion: no-preference) {
-    html { scroll-behavior: smooth; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    html { scroll-behavior: auto; }
-    *, *::before, *::after {
-      animation-duration: 0.01ms !important;
-      animation-iteration-count: 1 !important;
-      transition-duration: 0.01ms !important;
-    }
-  }
-}
-
-@keyframes fluent-toast-in {
-  from { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.98); }
-  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
-}
-
-@keyframes fluent-toast-out {
-  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
-  to { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.98); }
-}
-
-@keyframes fluent-indeterminate-sweep {
-  0% {
-    transform: translate3d(-105%, 0, 0) scaleX(0.65);
-    animation-timing-function: cubic-bezier(0.35, 0, 0.25, 1);
-  }
-  45% {
-    transform: translate3d(75%, 0, 0) scaleX(1.25);
-    animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1);
-  }
-  100% {
-    transform: translate3d(255%, 0, 0) scaleX(0.65);
-  }
-}
-
-@layer components {
-  /* Static Liquid Glass: solid 95% frosted surface, crisp top rim, zero cursor tracking */
-  .fluent-liquid-glass {
-    position: relative;
-    isolation: isolate;
-    background-color: color-mix(in srgb, var(--mc-surface-elevated) 95%, transparent);
-    background-image: linear-gradient(180deg, var(--fluent-specular-top) 0%, transparent 36%);
-    backdrop-filter: blur(16px) saturate(160%);
-    -webkit-backdrop-filter: blur(16px) saturate(160%);
-    border: 1px solid var(--fluent-border-strong);
-    box-shadow:
-      inset 0 1px 0 var(--fluent-specular-top),
-      0 16px 40px rgba(0, 0, 0, 0.34);
-  }
-
-  @media (prefers-reduced-transparency: reduce) {
-    .fluent-liquid-glass {
-      background-color: var(--mc-surface-elevated);
-      background-image: none;
-      backdrop-filter: none;
-      -webkit-backdrop-filter: none;
-    }
-  }
-}
-
+@keyframes mm-indeterminate-sweep { 0% { transform: translate3d(-100%, 0, 0) scaleX(0.65); } 100% { transform: translate3d(250%, 0, 0) scaleX(0.65); } }
 @layer utilities {
-  .fluent-toast-enter {
-    animation: fluent-toast-in 220ms var(--ease-fluent-decel) backwards;
-  }
-  .fluent-toast-exit {
-    animation: fluent-toast-out 160ms var(--ease-fluent-accel) forwards;
-    pointer-events: none;
-  }
-  .fluent-indeterminate-bar {
-    animation: fluent-indeterminate-sweep 1.65s linear infinite;
-  }
-  .fluent-transition {
-    transition-property: transform, opacity, background-color, border-color, color;
-    transition-duration: 160ms;
-    transition-timing-function: var(--ease-fluent-std);
-  }
-  .fluent-accordion {
-    display: grid;
-    grid-template-rows: 0fr;
-    opacity: 0;
-    transition: grid-template-rows 220ms var(--ease-fluent-decel), opacity 180ms var(--ease-fluent-std);
-  }
-  .fluent-accordion[data-open='true'] {
-    grid-template-rows: 1fr;
-    opacity: 1;
-  }
+  .fluent-toast-enter { animation: none; }
+  .fluent-toast-exit { opacity: 0; transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1); pointer-events: none; }
+  .fluent-indeterminate-bar { animation: mm-indeterminate-sweep 1.6s linear infinite; }
+  .fluent-transition { transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1), background-color 140ms ease, border-color 140ms ease, color 140ms ease; }
+  .fluent-accordion { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease; }
+  .fluent-accordion[data-open='true'] { grid-template-rows: 1fr; opacity: 1; }
 }

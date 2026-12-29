@@ -1,688 +1,86 @@
-/* ==========================================================================
-   MM — Media Medic · Microsoft Fluent 2 Spatial 3D Liquid Frosted Glass
-   Static bevel lighting — strictly ZERO cursor-tracking or hover shine FX.
-   ========================================================================== */
-
-:root,
-:root[data-theme="dark"] {
-  --font-fluent-sans: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-fluent-mono: "Cascadia Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-
-  /* Fluent Corner Radii */
-  --radius-card: 10px;
-  --radius-control: 7px;
-  --radius-flyout: 12px;
-  --radius-pill: 999px;
-
-  /* Mica Dark Spatial Canvas (Default) */
-  --fluent-canvas: #202020;
-  --fluent-canvas-ambient:
-    radial-gradient(960px circle at 0% 0%, rgba(96, 205, 255, 0.095), transparent 58%),
-    radial-gradient(760px circle at 100% 0%, rgba(108, 203, 95, 0.045), transparent 55%),
-    radial-gradient(840px circle at 50% 100%, rgba(96, 205, 255, 0.04), transparent 60%);
-  --fluent-layer-1: rgba(255, 255, 255, 0.05);
-  --fluent-layer-1-solid: #2b2b2b;
-  --fluent-layer-1-hover: rgba(255, 255, 255, 0.085);
-  --fluent-layer-2: rgba(36, 38, 42, 0.84);
-  --fluent-layer-2-solid: #2c2c2c;
-  --fluent-sidebar-bg: rgba(28, 30, 34, 0.78);
-  --fluent-input-bg: rgba(255, 255, 255, 0.055);
-  --fluent-input-border: rgba(255, 255, 255, 0.13);
-  --fluent-border: rgba(255, 255, 255, 0.09);
-  --fluent-border-strong: rgba(255, 255, 255, 0.2);
-
-  /* Static 3D Spatial Glass Bevels */
-  --fluent-specular-top: rgba(255, 255, 255, 0.15);
-  --fluent-bevel-bottom: rgba(0, 0, 0, 0.42);
-  --fluent-glass-sheen: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.075) 0%,
-    rgba(255, 255, 255, 0.015) 38%,
-    rgba(0, 0, 0, 0.04) 100%
-  );
-  --fluent-glass-shadow:
-    inset 0 1px 0 var(--fluent-specular-top),
-    inset 0 -1px 0 var(--fluent-bevel-bottom),
-    0 8px 24px rgba(0, 0, 0, 0.28);
-  --fluent-acrylic-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.18),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.46),
-    0 18px 42px rgba(0, 0, 0, 0.44);
-  --fluent-acrylic-bar: rgba(28, 30, 34, 0.8);
-
-  /* Typography */
-  --fluent-fg: #f7f7f7;
-  --fluent-fg-secondary: #d4d4d4;
-  --fluent-fg-muted: #a6a6a6;
-
-  /* Fluent Accent & Semantic Tokens (WCAG AA >= 4.5:1 verified on #202020/#2B2B2B) */
-  --fluent-accent: #60cdff;
-  --fluent-accent-hover: #7fd6ff;
-  --fluent-accent-fg: #0b1620;
-  --fluent-accent-surface: rgba(96, 205, 255, 0.13);
-  --fluent-accent-border: rgba(96, 205, 255, 0.36);
-
-  --fluent-success: #6ccb5f;
-  --fluent-success-surface: rgba(108, 203, 95, 0.12);
-  --fluent-success-border: rgba(108, 203, 95, 0.34);
-
-  --fluent-warning: #fce100;
-  --fluent-warning-surface: rgba(245, 158, 11, 0.14);
-  --fluent-warning-border: rgba(245, 158, 11, 0.36);
-
-  --fluent-info: #60cdff;
-  --fluent-info-surface: rgba(96, 205, 255, 0.13);
-  --fluent-info-border: rgba(96, 205, 255, 0.35);
-
-  --fluent-danger: #ff99a4;
-  --fluent-danger-surface: rgba(239, 68, 68, 0.15);
-  --fluent-danger-border: rgba(255, 153, 164, 0.36);
-
-  /* Bridge legacy --mc-* tokens so existing Music views inherit Fluent 2 seamlessly */
-  --mc-bg: var(--fluent-canvas);
-  --mc-surface: var(--fluent-layer-1-solid);
-  --mc-surface-elevated: #323232;
-  --mc-border: var(--fluent-border);
-  --mc-border-strong: var(--fluent-border-strong);
-  --border-side: var(--fluent-border);
-  --border-top-spec: var(--fluent-specular-top);
-  --mc-fg: var(--fluent-fg);
-  --mc-fg-secondary: var(--fluent-fg-secondary);
-  --mc-fg-muted: var(--fluent-fg-muted);
-  --mc-accent: var(--fluent-accent);
-  --mc-accent-fg: var(--fluent-accent-fg);
-  --mc-focus: var(--fluent-accent);
-  --mc-danger: var(--fluent-danger);
-  --mc-danger-fg: #1b0a0c;
-  --mc-danger-surface: var(--fluent-danger-surface);
-  --mc-danger-border: var(--fluent-danger-border);
-  --mc-warning: var(--fluent-warning);
-  --mc-warning-surface: var(--fluent-warning-surface);
-  --mc-warning-border: var(--fluent-warning-border);
-  --mc-success: var(--fluent-success);
-  --mc-success-surface: var(--fluent-success-surface);
-  --mc-success-border: var(--fluent-success-border);
-  --mc-specular-tint: rgba(255, 255, 255, 0.045);
-  --mc-surface-frosted: var(--fluent-acrylic-bar);
+/* Monochrome Are.na bridge replacing Fluent chrome until Pass 18 deletes fluent-* classes */
+:root, [data-theme="light"], [data-theme="dark"], [data-theme="dawn"], [data-theme="dusk"] {
+  --radius-card: var(--arena-radius-1, 3px);
+  --border-side: var(--arena-border);
+  --border-top-spec: var(--arena-border);
+  --fluent-canvas: var(--arena-bg);
+  --fluent-canvas-ambient: var(--arena-bg);
+  --fluent-layer-1: var(--arena-surface);
+  --fluent-layer-1-solid: var(--arena-surface);
+  --fluent-layer-1-hover: var(--arena-surface-hover);
+  --fluent-layer-2: var(--arena-surface-subtle);
+  --fluent-layer-2-solid: var(--arena-surface-subtle);
+  --fluent-sidebar-bg: var(--arena-bg);
+  --fluent-acrylic-bar: var(--arena-bg);
+  --fluent-acrylic-shadow: none;
+  --fluent-glass-shadow: none;
+  --fluent-glass-sheen: none;
+  --fluent-specular-top: transparent;
+  --fluent-bevel-bottom: var(--arena-border);
+  --fluent-border: var(--arena-border);
+  --fluent-border-strong: var(--arena-border-strong);
+  --fluent-fg: var(--arena-fg);
+  --fluent-fg-secondary: var(--arena-fg-secondary);
+  --fluent-fg-muted: var(--arena-fg-muted);
+  --fluent-accent: var(--arena-fg);
+  --fluent-accent-hover: var(--arena-fg-secondary);
+  --fluent-accent-fg: var(--arena-bg);
+  --fluent-accent-surface: var(--arena-surface-subtle);
+  --fluent-accent-border: var(--arena-border-strong);
+  --fluent-input-bg: var(--arena-bg);
+  --fluent-input-border: var(--arena-border);
+  --fluent-danger: var(--arena-red-3);
+  --fluent-danger-surface: var(--arena-red-1);
+  --fluent-danger-border: var(--arena-red-2);
+  --fluent-success: var(--arena-green-3);
+  --fluent-success-surface: var(--arena-green-1);
+  --fluent-success-border: var(--arena-green-2);
+  --fluent-warning: var(--arena-alert);
+  --fluent-warning-surface: var(--arena-surface);
+  --fluent-warning-border: var(--arena-border-strong);
+  --fluent-info: var(--arena-blue-2);
+  --fluent-info-surface: var(--arena-blue-1);
+  --fluent-info-border: var(--arena-blue-2);
+  --mc-bg: var(--arena-bg);
+  --mc-surface: var(--arena-surface);
+  --mc-surface-elevated: var(--arena-surface-subtle);
+  --mc-surface-frosted: var(--arena-bg-heavy);
+  --mc-border: var(--arena-border);
+  --mc-border-strong: var(--arena-border-strong);
+  --mc-fg: var(--arena-fg);
+  --mc-fg-secondary: var(--arena-fg-secondary);
+  --mc-fg-muted: var(--arena-fg-muted);
+  --mc-accent: var(--arena-fg);
+  --mc-accent-fg: var(--arena-bg);
+  --mc-focus: var(--arena-focus);
+  --mc-specular-tint: transparent;
+  --mc-danger: var(--arena-red-3);
+  --mc-danger-fg: var(--arena-gray-0);
+  --mc-danger-surface: var(--arena-red-1);
+  --mc-danger-border: var(--arena-red-2);
+  --mc-success: var(--arena-green-3);
+  --mc-success-surface: var(--arena-green-1);
+  --mc-success-border: var(--arena-green-2);
+  --mc-warning: var(--arena-alert);
+  --mc-warning-surface: var(--arena-surface);
+  --mc-warning-border: var(--arena-border-strong);
 }
-
-:root[data-theme="light"] {
-  /* Mica Light Spatial Canvas */
-  --fluent-canvas: #f3f3f3;
-  --fluent-canvas-ambient:
-    radial-gradient(960px circle at 0% 0%, rgba(0, 103, 192, 0.075), transparent 56%),
-    radial-gradient(760px circle at 100% 0%, rgba(16, 124, 16, 0.04), transparent 52%);
-  --fluent-layer-1: rgba(255, 255, 255, 0.72);
-  --fluent-layer-1-solid: #ffffff;
-  --fluent-layer-1-hover: rgba(255, 255, 255, 0.92);
-  --fluent-layer-2: rgba(255, 255, 255, 0.86);
-  --fluent-layer-2-solid: #ffffff;
-  --fluent-sidebar-bg: rgba(248, 249, 251, 0.78);
-  --fluent-input-bg: rgba(255, 255, 255, 0.82);
-  --fluent-input-border: rgba(0, 0, 0, 0.14);
-  --fluent-border: rgba(0, 0, 0, 0.09);
-  --fluent-border-strong: rgba(0, 0, 0, 0.22);
-
-  /* Static 3D Spatial Glass Bevels (Light) */
-  --fluent-specular-top: rgba(255, 255, 255, 0.96);
-  --fluent-bevel-bottom: rgba(15, 23, 42, 0.08);
-  --fluent-glass-sheen: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.65) 0%,
-    rgba(255, 255, 255, 0.12) 45%,
-    rgba(15, 23, 42, 0.02) 100%
-  );
-  --fluent-glass-shadow:
-    inset 0 1px 0 var(--fluent-specular-top),
-    inset 0 -1px 0 var(--fluent-bevel-bottom),
-    0 6px 20px rgba(15, 23, 42, 0.06);
-  --fluent-acrylic-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.98),
-    inset 0 -1px 0 rgba(15, 23, 42, 0.1),
-    0 16px 36px rgba(15, 23, 42, 0.14);
-  --fluent-acrylic-bar: rgba(247, 248, 250, 0.82);
-
-  /* Typography */
-  --fluent-fg: #1a1a1a;
-  --fluent-fg-secondary: #3b3b3b;
-  --fluent-fg-muted: #5c5c5c;
-
-  /* Fluent Accent & Semantic Tokens (WCAG AA >= 4.5:1 verified on #F3F3F3/#FFFFFF) */
-  --fluent-accent: #0067c0;
-  --fluent-accent-hover: #005a9e;
-  --fluent-accent-fg: #ffffff;
-  --fluent-accent-surface: rgba(0, 103, 192, 0.09);
-  --fluent-accent-border: rgba(0, 103, 192, 0.28);
-
-  --fluent-success: #0f7b0f;
-  --fluent-success-surface: rgba(15, 123, 15, 0.09);
-  --fluent-success-border: rgba(15, 123, 15, 0.26);
-
-  --fluent-warning: #9d5d00;
-  --fluent-warning-surface: rgba(217, 119, 6, 0.1);
-  --fluent-warning-border: rgba(157, 93, 0, 0.28);
-
-  --fluent-info: #0067c0;
-  --fluent-info-surface: rgba(0, 103, 192, 0.09);
-  --fluent-info-border: rgba(0, 103, 192, 0.28);
-
-  --fluent-danger: #c42b1c;
-  --fluent-danger-surface: rgba(196, 43, 28, 0.09);
-  --fluent-danger-border: rgba(196, 43, 28, 0.28);
-
-  /* Legacy bridge */
-  --mc-bg: var(--fluent-canvas);
-  --mc-surface: var(--fluent-layer-1-solid);
-  --mc-surface-elevated: #ececec;
-  --mc-border: var(--fluent-border);
-  --mc-border-strong: var(--fluent-border-strong);
-  --border-side: var(--fluent-border);
-  --border-top-spec: var(--fluent-specular-top);
-  --mc-fg: var(--fluent-fg);
-  --mc-fg-secondary: var(--fluent-fg-secondary);
-  --mc-fg-muted: var(--fluent-fg-muted);
-  --mc-accent: var(--fluent-accent);
-  --mc-accent-fg: var(--fluent-accent-fg);
-  --mc-focus: var(--fluent-accent);
-  --mc-danger: var(--fluent-danger);
-  --mc-danger-fg: #ffffff;
-  --mc-danger-surface: var(--fluent-danger-surface);
-  --mc-danger-border: var(--fluent-danger-border);
-  --mc-warning: var(--fluent-warning);
-  --mc-warning-surface: var(--fluent-warning-surface);
-  --mc-warning-border: var(--fluent-warning-border);
-  --mc-success: var(--fluent-success);
-  --mc-success-surface: var(--fluent-success-surface);
-  --mc-success-border: var(--fluent-success-border);
-  --mc-specular-tint: rgba(0, 0, 0, 0.03);
-  --mc-surface-frosted: var(--fluent-acrylic-bar);
-}
-
-:root[data-theme="dawn"] {
-  /* Are.na Dawn — Warm Stone Morning Archival Canvas (WCAG AA >= 4.5:1) */
-  --fluent-canvas: #f4efe6;
-  --fluent-canvas-ambient:
-    radial-gradient(920px circle at 0% 0%, rgba(164, 108, 48, 0.08), transparent 56%),
-    radial-gradient(740px circle at 100% 0%, rgba(76, 118, 86, 0.045), transparent 54%);
-  --fluent-layer-1: rgba(252, 249, 243, 0.8);
-  --fluent-layer-1-solid: #fcf9f3;
-  --fluent-layer-1-hover: rgba(255, 253, 249, 0.96);
-  --fluent-layer-2: rgba(251, 247, 240, 0.92);
-  --fluent-layer-2-solid: #fbf7f0;
-  --fluent-sidebar-bg: rgba(244, 238, 228, 0.86);
-  --fluent-input-bg: rgba(255, 253, 248, 0.88);
-  --fluent-input-border: rgba(45, 36, 26, 0.16);
-  --fluent-border: rgba(45, 36, 26, 0.11);
-  --fluent-border-strong: rgba(45, 36, 26, 0.24);
-
-  --fluent-specular-top: rgba(255, 253, 248, 0.94);
-  --fluent-bevel-bottom: rgba(45, 36, 26, 0.08);
-  --fluent-glass-sheen: linear-gradient(
-    180deg,
-    rgba(255, 253, 248, 0.65) 0%,
-    rgba(255, 253, 248, 0.12) 45%,
-    rgba(45, 36, 26, 0.02) 100%
-  );
-  --fluent-glass-shadow:
-    inset 0 1px 0 var(--fluent-specular-top),
-    inset 0 -1px 0 var(--fluent-bevel-bottom),
-    0 6px 20px rgba(45, 36, 26, 0.06);
-  --fluent-acrylic-shadow:
-    inset 0 1px 0 rgba(255, 253, 248, 0.96),
-    inset 0 -1px 0 rgba(45, 36, 26, 0.1),
-    0 16px 36px rgba(45, 36, 26, 0.14);
-  --fluent-acrylic-bar: rgba(247, 242, 233, 0.86);
-
-  --fluent-fg: #1f1b16;
-  --fluent-fg-secondary: #3f382f;
-  --fluent-fg-muted: #61584d;
-
-  --fluent-accent: #8c4a12;
-  --fluent-accent-hover: #733c0d;
-  --fluent-accent-fg: #ffffff;
-  --fluent-accent-surface: rgba(140, 74, 18, 0.1);
-  --fluent-accent-border: rgba(140, 74, 18, 0.28);
-
-  --fluent-success: #166534;
-  --fluent-success-surface: rgba(22, 101, 52, 0.09);
-  --fluent-success-border: rgba(22, 101, 52, 0.26);
-
-  --fluent-warning: #8f4f00;
-  --fluent-warning-surface: rgba(180, 95, 6, 0.11);
-  --fluent-warning-border: rgba(143, 79, 0, 0.28);
-
-  --fluent-info: #1d5d8a;
-  --fluent-info-surface: rgba(29, 93, 138, 0.09);
-  --fluent-info-border: rgba(29, 93, 138, 0.28);
-
-  --fluent-danger: #b42318;
-  --fluent-danger-surface: rgba(180, 35, 24, 0.09);
-  --fluent-danger-border: rgba(180, 35, 24, 0.28);
-
-  --mc-bg: var(--fluent-canvas);
-  --mc-surface: var(--fluent-layer-1-solid);
-  --mc-surface-elevated: #ece5d8;
-  --mc-border: var(--fluent-border);
-  --mc-border-strong: var(--fluent-border-strong);
-  --border-side: var(--fluent-border);
-  --border-top-spec: var(--fluent-specular-top);
-  --mc-fg: var(--fluent-fg);
-  --mc-fg-secondary: var(--fluent-fg-secondary);
-  --mc-fg-muted: var(--fluent-fg-muted);
-  --mc-accent: var(--fluent-accent);
-  --mc-accent-fg: var(--fluent-accent-fg);
-  --mc-focus: var(--fluent-accent);
-  --mc-danger: var(--fluent-danger);
-  --mc-danger-fg: #ffffff;
-  --mc-danger-surface: var(--fluent-danger-surface);
-  --mc-danger-border: var(--fluent-danger-border);
-  --mc-warning: var(--fluent-warning);
-  --mc-warning-surface: var(--fluent-warning-surface);
-  --mc-warning-border: var(--fluent-warning-border);
-  --mc-success: var(--fluent-success);
-  --mc-success-surface: var(--fluent-success-surface);
-  --mc-success-border: var(--fluent-success-border);
-  --mc-specular-tint: rgba(45, 36, 26, 0.035);
-  --mc-surface-frosted: var(--fluent-acrylic-bar);
-}
-
-:root[data-theme="dusk"] {
-  /* Are.na Dusk — Deep Twilight Slate Archival Canvas (WCAG AA >= 4.5:1) */
-  --fluent-canvas: #171822;
-  --fluent-canvas-ambient:
-    radial-gradient(960px circle at 0% 0%, rgba(147, 165, 255, 0.1), transparent 58%),
-    radial-gradient(760px circle at 100% 0%, rgba(124, 212, 168, 0.05), transparent 55%),
-    radial-gradient(840px circle at 50% 100%, rgba(167, 139, 250, 0.055), transparent 60%);
-  --fluent-layer-1: rgba(232, 236, 255, 0.055);
-  --fluent-layer-1-solid: #202230;
-  --fluent-layer-1-hover: rgba(232, 236, 255, 0.095);
-  --fluent-layer-2: rgba(29, 31, 44, 0.88);
-  --fluent-layer-2-solid: #242738;
-  --fluent-sidebar-bg: rgba(21, 22, 33, 0.84);
-  --fluent-input-bg: rgba(232, 236, 255, 0.06);
-  --fluent-input-border: rgba(226, 232, 255, 0.16);
-  --fluent-border: rgba(226, 232, 255, 0.11);
-  --fluent-border-strong: rgba(226, 232, 255, 0.22);
-
-  --fluent-specular-top: rgba(232, 236, 255, 0.16);
-  --fluent-bevel-bottom: rgba(4, 5, 10, 0.5);
-  --fluent-glass-sheen: linear-gradient(
-    180deg,
-    rgba(232, 236, 255, 0.075) 0%,
-    rgba(232, 236, 255, 0.015) 38%,
-    rgba(4, 5, 10, 0.05) 100%
-  );
-  --fluent-glass-shadow:
-    inset 0 1px 0 var(--fluent-specular-top),
-    inset 0 -1px 0 var(--fluent-bevel-bottom),
-    0 8px 24px rgba(4, 5, 12, 0.36);
-  --fluent-acrylic-shadow:
-    inset 0 1px 0 rgba(232, 236, 255, 0.18),
-    inset 0 -1px 0 rgba(4, 5, 12, 0.52),
-    0 18px 42px rgba(4, 5, 12, 0.52);
-  --fluent-acrylic-bar: rgba(21, 22, 33, 0.86);
-
-  --fluent-fg: #f1f3fa;
-  --fluent-fg-secondary: #cfd4e6;
-  --fluent-fg-muted: #9da4be;
-
-  --fluent-accent: #9db4ff;
-  --fluent-accent-hover: #b4c6ff;
-  --fluent-accent-fg: #0e1326;
-  --fluent-accent-surface: rgba(157, 180, 255, 0.14);
-  --fluent-accent-border: rgba(157, 180, 255, 0.36);
-
-  --fluent-success: #7dd89d;
-  --fluent-success-surface: rgba(125, 216, 157, 0.13);
-  --fluent-success-border: rgba(125, 216, 157, 0.34);
-
-  --fluent-warning: #f7ce68;
-  --fluent-warning-surface: rgba(247, 206, 104, 0.14);
-  --fluent-warning-border: rgba(247, 206, 104, 0.36);
-
-  --fluent-info: #9db4ff;
-  --fluent-info-surface: rgba(157, 180, 255, 0.14);
-  --fluent-info-border: rgba(157, 180, 255, 0.35);
-
-  --fluent-danger: #ffa3b0;
-  --fluent-danger-surface: rgba(244, 96, 118, 0.16);
-  --fluent-danger-border: rgba(255, 163, 176, 0.38);
-
-  --mc-bg: var(--fluent-canvas);
-  --mc-surface: var(--fluent-layer-1-solid);
-  --mc-surface-elevated: #282b3e;
-  --mc-border: var(--fluent-border);
-  --mc-border-strong: var(--fluent-border-strong);
-  --border-side: var(--fluent-border);
-  --border-top-spec: var(--fluent-specular-top);
-  --mc-fg: var(--fluent-fg);
-  --mc-fg-secondary: var(--fluent-fg-secondary);
-  --mc-fg-muted: var(--fluent-fg-muted);
-  --mc-accent: var(--fluent-accent);
-  --mc-accent-fg: var(--fluent-accent-fg);
-  --mc-focus: var(--fluent-accent);
-  --mc-danger: var(--fluent-danger);
-  --mc-danger-fg: #1b0a0e;
-  --mc-danger-surface: var(--fluent-danger-surface);
-  --mc-danger-border: var(--fluent-danger-border);
-  --mc-warning: var(--fluent-warning);
-  --mc-warning-surface: var(--fluent-warning-surface);
-  --mc-warning-border: var(--fluent-warning-border);
-  --mc-success: var(--fluent-success);
-  --mc-success-surface: var(--fluent-success-surface);
-  --mc-success-border: var(--fluent-success-border);
-  --mc-specular-tint: rgba(232, 236, 255, 0.05);
-  --mc-surface-frosted: var(--fluent-acrylic-bar);
-}
-
-/* Mica Spatial Canvas Backdrop */
-.fluent-mica-canvas {
-  background-color: var(--fluent-canvas);
-  background-image: var(--fluent-canvas-ambient);
-  background-attachment: fixed;
-  color: var(--fluent-fg);
-}
-
-/* Layer 1 Spatial Frosted Glass Card Surface (Static 3D bevel, zero cursor FX) */
-.fluent-card {
-  background-color: var(--fluent-layer-1);
-  background-image: var(--fluent-glass-sheen);
-  backdrop-filter: blur(18px) saturate(145%);
-  -webkit-backdrop-filter: blur(18px) saturate(145%);
-  border: 1px solid var(--fluent-border);
-  border-radius: var(--radius-card);
-  box-shadow: var(--fluent-glass-shadow);
-}
-
-:root[data-theme="dark"] .fluent-card-solid,
-:root[data-theme="dusk"] .fluent-card-solid {
-  background-color: var(--fluent-layer-1-solid);
-  border: 1px solid var(--fluent-border);
-  border-radius: var(--radius-card);
-  box-shadow: var(--fluent-glass-shadow);
-}
-
-:root[data-theme="light"] .fluent-card-solid,
-:root[data-theme="dawn"] .fluent-card-solid {
-  background-color: var(--fluent-layer-1-solid);
-  border: 1px solid var(--fluent-border);
-  border-radius: var(--radius-card);
-  box-shadow: var(--fluent-glass-shadow);
-}
-
-/* Layer 2 Spatial Acrylic Surface (Flyouts, Drawers, Bulk Action Bar, Dialogs) */
-.fluent-acrylic {
-  background-color: var(--fluent-layer-2);
-  background-image: var(--fluent-glass-sheen);
-  backdrop-filter: blur(28px) saturate(160%);
-  -webkit-backdrop-filter: blur(28px) saturate(160%);
-  border: 1px solid var(--fluent-border-strong);
-  box-shadow: var(--fluent-acrylic-shadow);
-}
-
-/* Unified Activity Toast Stack Card */
-.fluent-toast-card {
-  background-color: var(--fluent-layer-2);
-  background-image: var(--fluent-glass-sheen);
-  backdrop-filter: blur(28px) saturate(160%);
-  -webkit-backdrop-filter: blur(28px) saturate(160%);
-  border: 1px solid var(--fluent-border-strong);
-  border-radius: var(--radius-flyout);
-  box-shadow: var(--fluent-acrylic-shadow);
-}
-
-/* Desktop Collapsible Sidebar Glass Rail */
-.fluent-sidebar-glass {
-  background-color: var(--fluent-sidebar-bg);
-  background-image: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.05) 0%,
-    transparent 35%,
-    rgba(0, 0, 0, 0.06) 100%
-  );
-  backdrop-filter: blur(26px) saturate(155%);
-  -webkit-backdrop-filter: blur(26px) saturate(155%);
-  box-shadow: inset -1px 0 0 var(--fluent-border);
-}
-
-:root[data-theme="light"] .fluent-sidebar-glass {
-  background-image: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.72) 0%,
-    rgba(255, 255, 255, 0.25) 45%,
-    rgba(15, 23, 42, 0.02) 100%
-  );
-}
-
-.fluent-acrylic-bar {
-  background-color: var(--fluent-acrylic-bar);
-  backdrop-filter: blur(24px) saturate(155%);
-  -webkit-backdrop-filter: blur(24px) saturate(155%);
-  box-shadow: inset 0 -1px 0 var(--fluent-border);
-}
-
-@media (prefers-reduced-transparency: reduce) {
-  .fluent-card,
-  .fluent-acrylic,
-  .fluent-toast-card,
-  .fluent-sidebar-glass,
-  .fluent-acrylic-bar {
-    background-color: var(--fluent-layer-2-solid);
-    background-image: none;
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-  }
-}
-
-/* Compact 24px TopBar Status Micro-Pills */
-.fluent-status-pill {
-  height: 24px;
-  padding: 0 8px;
-  gap: 5px;
-  font-size: 11px;
-  line-height: 1;
-  border-radius: var(--radius-pill);
-  white-space: nowrap;
-  display: inline-flex;
-  align-items: center;
-  background-color: var(--fluent-layer-1);
-  border: 1px solid var(--fluent-border);
-  color: var(--fluent-fg-secondary);
-  box-shadow: inset 0 1px 0 var(--fluent-specular-top);
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
-}
-
-.fluent-status-pill:hover:not(:disabled) {
-  background-color: var(--fluent-layer-1-hover);
-  border-color: var(--fluent-border-strong);
-  color: var(--fluent-fg);
-}
-
-.fluent-status-pill[data-tone="warning"] {
-  background-color: var(--fluent-warning-surface);
-  border-color: var(--fluent-warning-border);
-  color: var(--fluent-warning);
-}
-
-.fluent-status-pill[data-open="true"] {
-  background-color: var(--fluent-layer-1-hover);
-  border-color: var(--fluent-accent-border);
-  color: var(--fluent-fg);
-}
-
-/* Custom DPI-Scaled 20px x 20px Fluent Checkbox (h-5 w-5 rounded-[5px]) */
-.fluent-checkbox {
-  width: 20px;
-  height: 20px;
-  min-width: 20px;
-  min-height: 20px;
-  border-radius: 5px;
-  border: 1px solid var(--fluent-border-strong);
-  background-color: var(--fluent-input-bg);
-  color: var(--fluent-accent-fg);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex-shrink: 0;
-  box-shadow: inset 0 1px 0 var(--fluent-specular-top);
-  transition: background-color 120ms ease, border-color 120ms ease;
-}
-
-.fluent-checkbox:hover:not(:disabled) {
-  border-color: var(--fluent-accent);
-  background-color: var(--fluent-layer-1-hover);
-}
-
-.fluent-checkbox[aria-checked="true"],
-.fluent-checkbox[aria-checked="mixed"] {
-  background-color: var(--fluent-accent);
-  border-color: var(--fluent-accent);
-  color: var(--fluent-accent-fg);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
-}
-
-.fluent-checkbox:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-/* Fluent Controls */
-.fluent-btn-primary {
-  background-color: var(--fluent-accent);
-  color: var(--fluent-accent-fg);
-  border: 1px solid transparent;
-  border-radius: var(--radius-control);
-  font-weight: 600;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3);
-  transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
-    opacity 140ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.fluent-btn-primary:hover:not(:disabled) {
-  background-color: var(--fluent-accent-hover);
-}
-
-.fluent-btn-secondary {
-  background-color: var(--fluent-layer-1);
-  color: var(--fluent-fg);
-  border: 1px solid var(--fluent-border);
-  border-radius: var(--radius-control);
-  box-shadow:
-    inset 0 1px 0 var(--fluent-specular-top),
-    inset 0 -1px 0 var(--fluent-bevel-bottom);
-  transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
-    border-color 140ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.fluent-btn-secondary:hover:not(:disabled) {
-  background-color: var(--fluent-layer-1-hover);
-  border-color: var(--fluent-border-strong);
-}
-
-.fluent-input {
-  background-color: var(--fluent-input-bg);
-  color: var(--fluent-fg);
-  border: 1px solid var(--fluent-input-border);
-  border-radius: var(--radius-control);
-  box-shadow: inset 0 1px 0 rgba(0, 0, 0, 0.14);
-  transition: border-color 140ms ease, background-color 140ms ease;
-}
-
-.fluent-input:focus {
-  border-color: var(--fluent-accent);
-  outline: none;
-  box-shadow: 0 0 0 2px var(--fluent-accent-surface);
-}
-
-.fluent-tabular {
-  font-family: var(--font-fluent-mono);
-  font-variant-numeric: tabular-nums;
-}
-
-/* Fluent Toggle Switch (Strict 40px x 20px Ergonomics) */
-.fluent-switch {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  width: 40px;
-  height: 20px;
-  border-radius: 999px;
-  border: 1px solid var(--fluent-border-strong);
-  background-color: transparent;
-  padding: 2px;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
-    border-color 160ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.fluent-switch[aria-checked="true"] {
-  background-color: var(--fluent-accent);
-  border-color: var(--fluent-accent);
-}
-
-.fluent-switch-thumb {
-  width: 14px;
-  height: 14px;
-  border-radius: 999px;
-  background-color: var(--fluent-fg-secondary);
-  transform: translateX(0);
-  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
-    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.fluent-switch[aria-checked="true"] .fluent-switch-thumb {
-  transform: translateX(20px);
-  background-color: var(--fluent-accent-fg);
-}
-
-.fluent-switch:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-/* Fluent Navigation Active Left Pill Indicator (3px) */
-.fluent-nav-item {
-  position: relative;
-  border-radius: var(--radius-control);
-  transition: background-color 140ms ease, color 140ms ease;
-}
-
-.fluent-nav-item[data-active="true"] {
-  background-color: var(--fluent-layer-1-hover);
-  color: var(--fluent-fg);
-  box-shadow: inset 0 1px 0 var(--fluent-specular-top);
-}
-
-.fluent-nav-item[data-active="true"]::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 22%;
-  bottom: 22%;
-  width: 3px;
-  border-radius: 999px;
-  background-color: var(--fluent-accent);
-}
-
-@keyframes fluent-indeterminate {
-  0% {
-    transform: translateX(-100%);
-  }
-  100% {
-    transform: translateX(240%);
-  }
-}
-
-.fluent-progress-indeterminate {
-  width: 42%;
-  animation: fluent-indeterminate 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .fluent-progress-indeterminate {
-    animation: none;
-    width: 100%;
-  }
-}
+.fluent-mica-canvas { background-color: var(--arena-bg); background-image: none; }
+.fluent-card, .fluent-card-solid, .fluent-toast-card { background-color: var(--arena-surface); background-image: none; border: 1px solid var(--arena-border); border-radius: var(--arena-radius-1, 3px); box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+.fluent-acrylic, .fluent-acrylic-bar, .fluent-sidebar-glass, .fluent-liquid-glass { background-color: var(--arena-bg); background-image: none; border-color: var(--arena-border); box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+.fluent-btn-primary { background-color: var(--arena-fg); color: var(--arena-bg); border: 1px solid var(--arena-fg); border-radius: var(--arena-radius-1, 3px); font-weight: 500; transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1); }
+.fluent-btn-primary:hover:not(:disabled) { opacity: 0.86; }
+.fluent-btn-secondary { background-color: transparent; color: var(--arena-fg); border: 1px solid var(--arena-border); border-radius: var(--arena-radius-1, 3px); font-weight: 500; transition: background-color 140ms ease, border-color 140ms ease; }
+.fluent-btn-secondary:hover:not(:disabled) { background-color: var(--arena-surface-hover); border-color: var(--arena-border-strong); }
+.fluent-input { background-color: var(--arena-bg); color: var(--arena-fg); border: 1px solid var(--arena-border); border-radius: var(--arena-radius-1, 3px); }
+.fluent-input:focus { outline: none; border-color: var(--arena-border-strong); }
+.fluent-nav-item { color: var(--arena-fg-secondary); border: 1px solid transparent; border-radius: var(--arena-radius-1, 3px); transition: background-color 140ms ease, color 140ms ease; }
+.fluent-nav-item:hover { background-color: var(--arena-surface); color: var(--arena-fg); }
+.fluent-nav-item[aria-current="page"], .fluent-nav-item[data-active="true"] { background-color: var(--arena-surface-subtle); border-color: var(--arena-border); color: var(--arena-fg); font-weight: 500; }
+.fluent-status-pill { display: inline-flex; align-items: center; gap: 0.35rem; border: 1px solid var(--arena-border); border-radius: var(--arena-radius-1, 3px); font-variant-numeric: tabular-nums; }
+.fluent-checkbox { accent-color: var(--arena-fg); border-radius: 2px; }
+.fluent-switch { background-color: var(--arena-surface-subtle); border: 1px solid var(--arena-border-strong); border-radius: 9999px; }
+.fluent-switch[aria-checked="true"] { background-color: var(--arena-fg); border-color: var(--arena-fg); }
+.fluent-switch-thumb { background-color: var(--arena-bg); border-radius: 9999px; }
+.fluent-tabular { font-variant-numeric: tabular-nums; }
+.fluent-progress-indeterminate { background-color: var(--arena-fg); }

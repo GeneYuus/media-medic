@@ -1,0 +1,1022 @@
+/* Ported 1:1 from GeneYuus/loc.al (src/app/globals.css) ? @aredotna/tokens */
+
+/*
+ * loc.al Design System — Grounded 1:1 in @aredotna/tokens (v1.0.2)
+ * Exact palette values verified from node_modules/@aredotna/tokens/dist/index.mjs:
+ *   COLORS.light, COLORS.dark, COLORS.dawn, COLORS.dusk
+ */
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* @aredotna/tokens COLORS.light monochrome scale */
+  --arena-gray-0: #ffffff;
+  --arena-gray-1: #f7f7f7;
+  --arena-gray-2: #ededed;
+  --arena-gray-3: #dedede;
+  --arena-gray-4: #999999;
+  --arena-gray-5: #696969;
+  --arena-gray-6: #333333;
+  --arena-gray-7: #000000;
+
+  /* @aredotna/tokens COLORS.light chromatic & accent tokens */
+  --arena-red-1: #faf4f3;
+  --arena-red-2: #dfbebe;
+  --arena-red-3: #b93d3d;
+  --arena-green-1: #f4f8f3;
+  --arena-green-2: #b4d6b3;
+  --arena-green-3: #238020;
+  --arena-blue-1: #ebecf7;
+  --arena-blue-2: #3d46c2;
+  --arena-blue-3: #00075f;
+  --arena-alert: #e15100;
+  --arena-notification: #a87253;
+
+  /* @aredotna/tokens transparencies */
+  --arena-fg-shadow: rgba(0, 0, 0, 0.08);
+  --arena-fg-light: rgba(0, 0, 0, 0.6);
+  --arena-fg-heavy: rgba(0, 0, 0, 0.85);
+  --arena-bg-shadow: rgba(255, 255, 255, 0.08);
+  --arena-bg-light: rgba(247, 247, 247, 0.6);
+  --arena-bg-heavy: rgba(255, 255, 255, 0.95);
+
+  /* Semantic aliases (ALIASES) */
+  --arena-bg: var(--arena-gray-0);
+  --arena-surface: var(--arena-gray-1);
+  --arena-surface-subtle: var(--arena-gray-2);
+  --arena-surface-hover: var(--arena-gray-2);
+  --arena-border: var(--arena-gray-3);
+  --arena-border-strong: var(--arena-gray-4);
+  --arena-fg: var(--arena-gray-7);
+  --arena-fg-secondary: var(--arena-gray-6);
+  --arena-fg-muted: var(--arena-gray-5);
+  --arena-fg-subtle: var(--arena-gray-4);
+  --arena-focus: var(--arena-blue-2);
+  --arena-danger: var(--arena-red-3);
+  --arena-danger-bg: var(--arena-red-1);
+
+  /* Semantic channel visibility tokens (open / closed / private) */
+  --arena-channel-open-bg: var(--arena-green-1);
+  --arena-channel-open-border: var(--arena-green-2);
+  --arena-channel-open-fg: var(--arena-green-3);
+
+  --arena-channel-closed-bg: var(--arena-gray-1);
+  --arena-channel-closed-border: var(--arena-gray-3);
+  --arena-channel-closed-fg: var(--arena-gray-6);
+
+  --arena-channel-private-bg: var(--arena-red-1);
+  --arena-channel-private-border: var(--arena-red-2);
+  --arena-channel-private-fg: var(--arena-red-3);
+
+  /* Spacing & geometry tokens (@aredotna/tokens SPACE / RADII) */
+  --arena-space-nudge: 2px;
+  --arena-space-1: 5px;
+  --arena-space-2: 10px;
+  --arena-space-3: 15px;
+  --arena-space-4: 20px;
+  --arena-space-5: 25px;
+  --arena-space-6: 35px;
+  --arena-space-7: 45px;
+  --arena-space-8: 65px;
+  --arena-radius-1: 3px;
+  --arena-radius-2: 14px;
+  --arena-radius-pill: 9999px;
+  --arena-shadow-1: 0px 0px 20px 0px var(--arena-fg-shadow);
+
+  /* Site-wide Visual Spacing & Density tokens (default: comfortable, fluid per-density outer margins Pass 62) */
+  --arena-page-px: clamp(20px, 3vw, 48px);
+  --arena-topbar-px: clamp(14px, 1.3vw, 20px);
+  --arena-page-pt: clamp(24px, 2.6vw, 36px);
+  --arena-section-gap: clamp(24px, 2.8vw, 38px);
+  --arena-grid-gap-x: 24px;
+  --arena-grid-gap-y: 44px;
+  --arena-grid-min-col: 315px;
+
+  /* @aredotna/tokens optical blend mode (light) */
+  --arena-blend: multiply;
+
+  /* Flatter Archival Vellum & Restrained Specular FX tokens (light — Pass 72) */
+  --spec-popover-bg: rgba(255, 255, 255, 0.94);
+  --spec-modal-bg: rgba(255, 255, 255, 0.96);
+  --spec-pill-bg: rgba(255, 255, 255, 0.84);
+  --spec-popover-filter: blur(10px) saturate(104%);
+  --spec-modal-filter: blur(12px) saturate(105%);
+  --spec-pill-filter: blur(10px) saturate(104%);
+  --spec-border: rgba(0, 0, 0, 0.11);
+  --spec-pill-border: rgba(0, 0, 0, 0.09);
+  --spec-rim-top: rgba(255, 255, 255, 0.36);
+  --spec-rim-side: rgba(255, 255, 255, 0.12);
+  --spec-rim-bottom: rgba(0, 0, 0, 0.03);
+  --spec-pill-rim-top: rgba(255, 255, 255, 0.30);
+  --spec-pill-rim-side: rgba(255, 255, 255, 0.10);
+  --spec-pill-rim-bottom: rgba(0, 0, 0, 0.025);
+  --spec-sheen-peak: rgba(255, 255, 255, 0.11);
+  --spec-sheen-mid: rgba(255, 255, 255, 0.035);
+  --spec-shadow-popover:
+    0 4px 14px -4px rgba(0, 0, 0, 0.07),
+    0 1px 2px rgba(0, 0, 0, 0.04);
+  --spec-shadow-modal:
+    0 10px 26px -8px rgba(0, 0, 0, 0.10),
+    0 1px 4px rgba(0, 0, 0, 0.04);
+  --spec-shadow-pill:
+    0 3px 12px -4px rgba(0, 0, 0, 0.07),
+    0 1px 2px rgba(0, 0, 0, 0.035);
+
+  --arena-glass-bg: var(--spec-popover-bg);
+  --arena-glass-bg-elevated: var(--spec-modal-bg);
+  --arena-glass-pill-bg: var(--spec-pill-bg);
+  --arena-glass-well: rgba(247, 247, 247, 0.62);
+  --arena-glass-popover-filter: var(--spec-popover-filter);
+  --arena-glass-modal-filter: var(--spec-modal-filter);
+  --arena-glass-rim-top: var(--spec-rim-top);
+  --arena-glass-rim-bottom: var(--spec-rim-bottom);
+  --arena-scrim: rgba(15, 15, 18, 0.22);
+  --arena-glass-border: var(--spec-border);
+  --arena-glass-shadow: var(--spec-shadow-modal);
+  --arena-glass-shadow-subtle: var(--spec-shadow-popover);
+  --arena-glass-pill-shadow: var(--spec-shadow-pill);
+}
+
+.dark,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* @aredotna/tokens COLORS.dark monochrome scale */
+  --arena-gray-0: #000000;
+  --arena-gray-1: #1a1a1a;
+  --arena-gray-2: #333333;
+  --arena-gray-3: #4f4f4f;
+  --arena-gray-4: #696969;
+  --arena-gray-5: #b2b2b2;
+  --arena-gray-6: #e5e5e5;
+  --arena-gray-7: #ffffff;
+
+  /* @aredotna/tokens COLORS.dark chromatic & accent tokens */
+  --arena-red-1: #1a0404;
+  --arena-red-2: #412020;
+  --arena-red-3: #eb6864;
+  --arena-green-1: #121d12;
+  --arena-green-2: #2a4c29;
+  --arena-green-3: #98dc89;
+  --arena-blue-1: #191d52;
+  --arena-blue-2: #5e6dee;
+  --arena-blue-3: #e2dfe9;
+  --arena-alert: #ff7a30;
+  --arena-notification: #ac7556;
+
+  /* @aredotna/tokens COLORS.dark transparencies */
+  --arena-fg-shadow: rgba(255, 255, 255, 0.1);
+  --arena-fg-light: rgba(255, 255, 255, 0.8);
+  --arena-fg-heavy: rgba(255, 255, 255, 0.85);
+  --arena-bg-shadow: rgba(0, 0, 0, 0.1);
+  --arena-bg-light: rgba(26, 26, 26, 0.6);
+  --arena-bg-heavy: rgba(0, 0, 0, 0.95);
+
+  /* @aredotna/tokens optical blend mode (dark) */
+  --arena-blend: screen;
+
+  /* Flatter Archival Vellum & Restrained Specular FX tokens (dark — Pass 72) */
+  --spec-popover-bg: rgba(18, 18, 18, 0.94);
+  --spec-modal-bg: rgba(16, 16, 16, 0.96);
+  --spec-pill-bg: rgba(20, 20, 20, 0.84);
+  --spec-popover-filter: blur(10px) saturate(104%);
+  --spec-modal-filter: blur(12px) saturate(105%);
+  --spec-pill-filter: blur(10px) saturate(104%);
+  --spec-border: rgba(255, 255, 255, 0.12);
+  --spec-pill-border: rgba(255, 255, 255, 0.10);
+  --spec-rim-top: rgba(255, 255, 255, 0.09);
+  --spec-rim-side: rgba(255, 255, 255, 0.03);
+  --spec-rim-bottom: rgba(255, 255, 255, 0.01);
+  --spec-pill-rim-top: rgba(255, 255, 255, 0.075);
+  --spec-pill-rim-side: rgba(255, 255, 255, 0.025);
+  --spec-pill-rim-bottom: rgba(255, 255, 255, 0.008);
+  --spec-sheen-peak: rgba(255, 255, 255, 0.035);
+  --spec-sheen-mid: rgba(255, 255, 255, 0.01);
+  --spec-shadow-popover:
+    0 6px 18px -6px rgba(0, 0, 0, 0.36),
+    0 1px 3px rgba(0, 0, 0, 0.22);
+  --spec-shadow-modal:
+    0 12px 30px -10px rgba(0, 0, 0, 0.44),
+    0 1px 5px rgba(0, 0, 0, 0.26);
+  --spec-shadow-pill:
+    0 4px 14px -5px rgba(0, 0, 0, 0.28),
+    0 1px 2px rgba(0, 0, 0, 0.18);
+
+  --arena-glass-bg: var(--spec-popover-bg);
+  --arena-glass-bg-elevated: var(--spec-modal-bg);
+  --arena-glass-pill-bg: var(--spec-pill-bg);
+  --arena-glass-well: rgba(255, 255, 255, 0.035);
+  --arena-glass-popover-filter: var(--spec-popover-filter);
+  --arena-glass-modal-filter: var(--spec-modal-filter);
+  --arena-glass-rim-top: var(--spec-rim-top);
+  --arena-glass-rim-bottom: var(--spec-rim-bottom);
+  --arena-scrim: rgba(0, 0, 0, 0.50);
+  --arena-glass-border: var(--spec-border);
+  --arena-glass-shadow: var(--spec-shadow-modal);
+  --arena-glass-shadow-subtle: var(--spec-shadow-popover);
+  --arena-glass-pill-shadow: var(--spec-shadow-pill);
+}
+
+[data-theme="dawn"] {
+  color-scheme: light;
+
+  /* @aredotna/tokens COLORS.dawn warm paper scale */
+  --arena-gray-0: #f5f1f0;
+  --arena-gray-1: #eae6e5;
+  --arena-gray-2: #e0dbda;
+  --arena-gray-3: #cac5c4;
+  --arena-gray-4: #aaa4a3;
+  --arena-gray-5: #7f7977;
+  --arena-gray-6: #4a4240;
+  --arena-gray-7: #342c2a;
+
+  /* @aredotna/tokens COLORS.dawn chromatic & accent tokens */
+  --arena-red-1: #f3eaec;
+  --arena-red-2: #eaccdb;
+  --arena-red-3: #c95d9e;
+  --arena-green-1: #eaebe6;
+  --arena-green-2: #c0d5bc;
+  --arena-green-3: #238020;
+  --arena-blue-1: #e2dfe9;
+  --arena-blue-2: #8082c5;
+  --arena-blue-3: #00075f;
+  --arena-alert: #d6540b;
+  --arena-notification: #b47e5f;
+
+  /* @aredotna/tokens COLORS.dawn transparencies */
+  --arena-fg-shadow: rgba(0, 0, 0, 0.08);
+  --arena-fg-light: rgba(0, 0, 0, 0.6);
+  --arena-fg-heavy: rgba(0, 0, 0, 0.85);
+  --arena-bg-shadow: rgba(255, 255, 255, 0.08);
+  --arena-bg-light: #f5f1f099;
+  --arena-bg-heavy: #f5f1f0f2;
+
+  /* @aredotna/tokens optical blend mode (dawn) */
+  --arena-blend: multiply;
+
+  /* Flatter Archival Vellum & Restrained Specular FX tokens (dawn — Pass 72) */
+  --spec-popover-bg: rgba(245, 241, 240, 0.94);
+  --spec-modal-bg: rgba(248, 244, 243, 0.96);
+  --spec-pill-bg: rgba(245, 241, 240, 0.85);
+  --spec-popover-filter: blur(10px) saturate(104%);
+  --spec-modal-filter: blur(12px) saturate(105%);
+  --spec-pill-filter: blur(10px) saturate(104%);
+  --spec-border: rgba(52, 44, 42, 0.12);
+  --spec-pill-border: rgba(52, 44, 42, 0.095);
+  --spec-rim-top: rgba(255, 253, 251, 0.34);
+  --spec-rim-side: rgba(255, 252, 250, 0.11);
+  --spec-rim-bottom: rgba(52, 44, 42, 0.03);
+  --spec-pill-rim-top: rgba(255, 253, 251, 0.28);
+  --spec-pill-rim-side: rgba(255, 252, 250, 0.09);
+  --spec-pill-rim-bottom: rgba(52, 44, 42, 0.025);
+  --spec-sheen-peak: rgba(255, 253, 251, 0.11);
+  --spec-sheen-mid: rgba(255, 253, 251, 0.035);
+  --spec-shadow-popover:
+    0 4px 14px -4px rgba(52, 44, 42, 0.08),
+    0 1px 2px rgba(52, 44, 42, 0.04);
+  --spec-shadow-modal:
+    0 10px 26px -8px rgba(52, 44, 42, 0.11),
+    0 1px 4px rgba(52, 44, 42, 0.045);
+  --spec-shadow-pill:
+    0 3px 12px -4px rgba(52, 44, 42, 0.075),
+    0 1px 2px rgba(52, 44, 42, 0.035);
+
+  --arena-glass-bg: var(--spec-popover-bg);
+  --arena-glass-bg-elevated: var(--spec-modal-bg);
+  --arena-glass-pill-bg: var(--spec-pill-bg);
+  --arena-glass-well: rgba(234, 230, 229, 0.58);
+  --arena-glass-popover-filter: var(--spec-popover-filter);
+  --arena-glass-modal-filter: var(--spec-modal-filter);
+  --arena-glass-rim-top: var(--spec-rim-top);
+  --arena-glass-rim-bottom: var(--spec-rim-bottom);
+  --arena-scrim: rgba(52, 44, 42, 0.22);
+  --arena-glass-border: var(--spec-border);
+  --arena-glass-shadow: var(--spec-shadow-modal);
+  --arena-glass-shadow-subtle: var(--spec-shadow-popover);
+  --arena-glass-pill-shadow: var(--spec-shadow-pill);
+}
+
+[data-theme="dusk"] {
+  color-scheme: dark;
+
+  /* @aredotna/tokens COLORS.dusk deep twilight scale */
+  --arena-gray-0: #16171e;
+  --arena-gray-1: #24222c;
+  --arena-gray-2: #342e38;
+  --arena-gray-3: #4f4756;
+  --arena-gray-4: #81738c;
+  --arena-gray-5: #a798b3;
+  --arena-gray-6: #d5cade;
+  --arena-gray-7: #e7dbf0;
+
+  /* @aredotna/tokens COLORS.dusk chromatic & accent tokens */
+  --arena-red-1: #1f1c25;
+  --arena-red-2: #432f41;
+  --arena-red-3: #cb76a9;
+  --arena-green-1: #121d12;
+  --arena-green-2: #2a4c29;
+  --arena-green-3: #98dc89;
+  --arena-blue-1: #191d52;
+  --arena-blue-2: #5e6dee;
+  --arena-blue-3: #c1c4ea;
+  --arena-alert: #ff7a30;
+  --arena-notification: #ac7556;
+
+  /* @aredotna/tokens COLORS.dusk transparencies */
+  --arena-fg-shadow: rgba(255, 255, 255, 0.1);
+  --arena-fg-light: rgba(255, 255, 255, 0.8);
+  --arena-fg-heavy: rgba(255, 255, 255, 0.85);
+  --arena-bg-shadow: rgba(0, 0, 0, 0.1);
+  --arena-bg-light: #342e3899;
+  --arena-bg-heavy: #16171ef2;
+
+  /* @aredotna/tokens optical blend mode (dusk) */
+  --arena-blend: screen;
+
+  /* Flatter Archival Vellum & Restrained Specular FX tokens (dusk — Pass 72) */
+  --spec-popover-bg: rgba(24, 24, 32, 0.94);
+  --spec-modal-bg: rgba(22, 22, 30, 0.96);
+  --spec-pill-bg: rgba(26, 26, 34, 0.85);
+  --spec-popover-filter: blur(10px) saturate(104%);
+  --spec-modal-filter: blur(12px) saturate(105%);
+  --spec-pill-filter: blur(10px) saturate(104%);
+  --spec-border: rgba(231, 219, 240, 0.13);
+  --spec-pill-border: rgba(231, 219, 240, 0.10);
+  --spec-rim-top: rgba(231, 219, 240, 0.095);
+  --spec-rim-side: rgba(231, 219, 240, 0.035);
+  --spec-rim-bottom: rgba(231, 219, 240, 0.01);
+  --spec-pill-rim-top: rgba(231, 219, 240, 0.075);
+  --spec-pill-rim-side: rgba(231, 219, 240, 0.025);
+  --spec-pill-rim-bottom: rgba(231, 219, 240, 0.008);
+  --spec-sheen-peak: rgba(231, 219, 240, 0.035);
+  --spec-sheen-mid: rgba(231, 219, 240, 0.012);
+  --spec-shadow-popover:
+    0 6px 18px -6px rgba(0, 0, 0, 0.34),
+    0 1px 3px rgba(0, 0, 0, 0.20);
+  --spec-shadow-modal:
+    0 12px 30px -10px rgba(0, 0, 0, 0.42),
+    0 1px 5px rgba(0, 0, 0, 0.24);
+  --spec-shadow-pill:
+    0 4px 14px -5px rgba(0, 0, 0, 0.26),
+    0 1px 2px rgba(0, 0, 0, 0.16);
+
+  --arena-glass-bg: var(--spec-popover-bg);
+  --arena-glass-bg-elevated: var(--spec-modal-bg);
+  --arena-glass-pill-bg: var(--spec-pill-bg);
+  --arena-glass-well: rgba(231, 219, 240, 0.04);
+  --arena-glass-popover-filter: var(--spec-popover-filter);
+  --arena-glass-modal-filter: var(--spec-modal-filter);
+  --arena-glass-rim-top: var(--spec-rim-top);
+  --arena-glass-rim-bottom: var(--spec-rim-bottom);
+  --arena-scrim: rgba(10, 10, 16, 0.52);
+  --arena-glass-border: var(--spec-border);
+  --arena-glass-shadow: var(--spec-shadow-modal);
+  --arena-glass-shadow-subtle: var(--spec-shadow-popover);
+  --arena-glass-pill-shadow: var(--spec-shadow-pill);
+}
+
+/* Site-wide Visual Spacing & Density tiers (Pass 37, fluid per-density outer margins Pass 62, 315px Are.na scale Pass 67) */
+[data-density="compact"] {
+  --arena-page-px: clamp(16px, 2.2vw, 32px);
+  --arena-page-pt: clamp(18px, 2vw, 24px);
+  --arena-section-gap: clamp(18px, 2vw, 24px);
+  --arena-grid-gap-x: 18px;
+  --arena-grid-gap-y: 30px;
+  --arena-grid-min-col: 225px;
+}
+
+[data-density="spacious"] {
+  --arena-page-px: clamp(24px, 4.2vw, 68px);
+  --arena-page-pt: clamp(28px, 3.2vw, 44px);
+  --arena-section-gap: clamp(28px, 3.5vw, 44px);
+  --arena-grid-gap-x: 34px;
+  --arena-grid-gap-y: 60px;
+  --arena-grid-min-col: 355px;
+}
+
+@media (max-width: 520px) {
+  :root,
+  [data-density="comfortable"] {
+    --arena-page-px: 16px;
+    --arena-page-pt: calc(env(safe-area-inset-top) + 28px);
+    --arena-grid-min-col: 155px;
+  }
+
+  [data-density="compact"] {
+    --arena-page-px: 16px;
+    --arena-page-pt: calc(env(safe-area-inset-top) + 20px);
+    --arena-grid-min-col: 145px;
+  }
+
+  [data-density="spacious"] {
+    --arena-page-px: 16px;
+    --arena-page-pt: calc(env(safe-area-inset-top) + 36px);
+    --arena-grid-min-col: 165px;
+  }
+}
+
+@theme inline {
+  --color-arena-bg: var(--arena-bg);
+  --color-arena-surface: var(--arena-surface);
+  --color-arena-surface-subtle: var(--arena-surface-subtle);
+  --color-arena-surface-hover: var(--arena-surface-hover);
+  --color-arena-gray-1: var(--arena-gray-1);
+  --color-arena-gray-2: var(--arena-gray-2);
+  --color-arena-border: var(--arena-border);
+  --color-arena-border-strong: var(--arena-border-strong);
+  --color-arena-fg: var(--arena-fg);
+  --color-arena-fg-secondary: var(--arena-fg-secondary);
+  --color-arena-fg-muted: var(--arena-fg-muted);
+  --color-arena-fg-subtle: var(--arena-fg-subtle);
+  --color-arena-focus: var(--arena-focus);
+  --color-arena-danger: var(--arena-danger);
+  --color-arena-danger-bg: var(--arena-danger-bg);
+  --color-arena-alert: var(--arena-alert);
+  --color-arena-notification: var(--arena-notification);
+
+  --color-arena-open-bg: var(--arena-channel-open-bg);
+  --color-arena-open-border: var(--arena-channel-open-border);
+  --color-arena-open-fg: var(--arena-channel-open-fg);
+
+  --color-arena-closed-bg: var(--arena-channel-closed-bg);
+  --color-arena-closed-border: var(--arena-channel-closed-border);
+  --color-arena-closed-fg: var(--arena-channel-closed-fg);
+
+  --color-arena-private-bg: var(--arena-channel-private-bg);
+  --color-arena-private-border: var(--arena-channel-private-border);
+  --color-arena-private-fg: var(--arena-channel-private-fg);
+
+  --font-sans: var(--font-areal), Arial, Helvetica, sans-serif;
+  --font-mono: var(--font-areal), SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+}
+
+@layer base {
+  html {
+    background-color: var(--arena-bg);
+    color: var(--arena-fg);
+    font-family: var(--font-areal), Arial, Helvetica, sans-serif;
+    font-size: 16px;
+    font-synthesis-weight: none;
+    overflow-x: clip;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    background-color: var(--arena-bg);
+    color: var(--arena-fg);
+    min-height: 100vh;
+    overflow-x: clip;
+  }
+
+  code,
+  pre,
+  kbd {
+    font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .dark body {
+    letter-spacing: 0.005em;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--arena-focus);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* Unified density-driven Are.na workspace shell (Pass 37, full-bleed fluid axis) */
+  .arena-page-shell {
+    width: 100%;
+    padding-inline: var(--arena-page-px);
+    padding-top: var(--arena-page-pt);
+    padding-bottom: 48px;
+  }
+
+  @media (max-width: 520px) {
+    .arena-page-shell {
+      padding-bottom: max(92px, calc(84px + env(safe-area-inset-bottom)));
+    }
+  }
+
+  /* Are.na Settings 12-column shell & token-driven form primitives (Pass 31, aligned Pass 37 & Pass 57) */
+  .arena-settings-shell {
+    width: 100%;
+    padding-inline: var(--arena-page-px);
+    padding-top: var(--arena-page-pt);
+    padding-bottom: 48px;
+  }
+
+  @media (max-width: 520px) {
+    .arena-settings-shell {
+      padding-bottom: max(92px, calc(84px + env(safe-area-inset-bottom)));
+    }
+  }
+
+  .arena-settings-grid {
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr);
+    gap: clamp(28px, 3.5vw, 56px);
+    align-items: start;
+  }
+
+  @media (max-width: 900px) {
+    .arena-settings-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .arena-settings-rail {
+    position: sticky;
+    top: 76px;
+    align-self: start;
+    min-width: 0;
+  }
+
+  @media (max-width: 900px) {
+    .arena-settings-rail {
+      position: static;
+    }
+  }
+
+  .arena-settings-column {
+    display: flex;
+    flex-direction: column;
+    gap: var(--arena-space-6);
+    min-width: 0;
+    width: 100%;
+    max-width: 860px;
+  }
+
+  @media (max-width: 900px) {
+    .arena-settings-column {
+      max-width: none;
+    }
+  }
+
+  .arena-settings-nav-item {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px;
+    border-radius: var(--arena-radius-1);
+    font-size: 0.9rem;
+    line-height: 1.45;
+    color: var(--arena-fg-secondary);
+    cursor: pointer;
+    text-align: left;
+    transition: background-color 200ms cubic-bezier(0.32, 0.72, 0, 1),
+      color 200ms cubic-bezier(0.32, 0.72, 0, 1);
+  }
+
+  .arena-settings-nav-item:hover {
+    background-color: var(--arena-gray-1);
+    color: var(--arena-fg);
+  }
+
+  .arena-settings-nav-item[data-active="true"] {
+    background-color: var(--arena-gray-2);
+    color: var(--arena-fg);
+    font-weight: 500;
+  }
+
+  .arena-settings-nav-divider {
+    margin-block: 10px;
+    border-bottom: 1px solid var(--arena-border);
+  }
+
+  .arena-settings-section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--arena-space-4);
+    scroll-margin-top: 76px;
+  }
+
+  .arena-settings-heading {
+    font-size: 1rem;
+    font-weight: 700;
+    line-height: 1.45;
+    color: var(--arena-fg);
+  }
+
+  .arena-settings-label {
+    display: block;
+    font-size: 0.78125rem;
+    line-height: 1.35;
+    color: var(--arena-fg-muted);
+    border-bottom: 1px solid var(--arena-border);
+    padding-bottom: 5px;
+  }
+
+  .arena-settings-input {
+    height: 40px;
+    width: 100%;
+    padding-inline: 10px;
+    border-radius: var(--arena-radius-1);
+    background-color: var(--arena-gray-1);
+    font-size: 1rem;
+    line-height: 1.45;
+    color: var(--arena-fg);
+    border: 1px solid transparent;
+    transition: background-color 220ms cubic-bezier(0.32, 0.72, 0, 1),
+      border-color 220ms cubic-bezier(0.32, 0.72, 0, 1);
+  }
+
+  .arena-settings-input::placeholder {
+    color: var(--arena-fg-subtle);
+  }
+
+  .arena-settings-input:hover {
+    background-color: var(--arena-gray-2);
+  }
+
+  .arena-settings-input:focus {
+    background-color: var(--arena-gray-2);
+    border-color: var(--arena-focus);
+    outline: none;
+  }
+
+  .arena-settings-input:disabled,
+  .arena-settings-input[readonly] {
+    opacity: 0.72;
+    cursor: default;
+  }
+
+  .arena-settings-textarea {
+    min-height: 88px;
+    height: auto;
+    padding-block: 10px;
+  }
+
+  .arena-settings-actions {
+    display: flex;
+    flex-direction: row;
+    justify-content: flex-end;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  @media (max-width: 520px) {
+    .arena-settings-actions {
+      flex-direction: column;
+      align-items: stretch;
+    }
+  }
+
+  .arena-settings-btn {
+    display: inline-flex;
+    height: 34px;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding-inline: 20px;
+    border-radius: var(--arena-radius-1);
+    font-size: 0.9rem;
+    font-weight: 700;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 220ms cubic-bezier(0.32, 0.72, 0, 1),
+      border-color 220ms cubic-bezier(0.32, 0.72, 0, 1),
+      opacity 220ms cubic-bezier(0.32, 0.72, 0, 1);
+  }
+
+  .arena-settings-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  @media (max-width: 520px) {
+    .arena-settings-btn {
+      width: 100%;
+      height: 47px;
+    }
+  }
+
+  .arena-settings-card {
+    border: 1px solid var(--arena-gray-3);
+    border-radius: var(--arena-radius-1);
+    background-color: var(--arena-bg);
+    padding: 15px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 15px;
+    transition: background-color 220ms cubic-bezier(0.32, 0.72, 0, 1),
+      border-color 220ms cubic-bezier(0.32, 0.72, 0, 1);
+  }
+
+  .arena-settings-card[data-active="true"] {
+    background-color: var(--arena-gray-1);
+    border-color: var(--arena-gray-2);
+  }
+
+  /* Optical Specular FX Surface Primitives (Pass 45 — Tier 1 floating chrome only) */
+  .arena-spec-surface {
+    position: relative;
+    border: 1px solid var(--spec-border);
+    isolation: isolate;
+    will-change: opacity;
+  }
+
+  /* 1px Directional Monochrome Fresnel Rim (zenith top -> tapering sides -> subtle base) */
+  .arena-spec-surface::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1px;
+    pointer-events: none;
+    z-index: 2;
+    background: linear-gradient(
+      180deg,
+      var(--spec-rim-top) 0%,
+      var(--spec-rim-side) 38%,
+      var(--spec-rim-bottom) 100%
+    );
+    -webkit-mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    mask-composite: exclude;
+  }
+
+  /* Opt-in critically-damped rAF pointer specular sheen (no CSS opacity lag fighting rAF damping) */
+  .arena-spec-surface[data-spec-reactive="true"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    z-index: 1;
+    background: radial-gradient(
+      260px circle at var(--spec-x, 50%) var(--spec-y, 0%),
+      var(--spec-sheen-peak) 0%,
+      var(--spec-sheen-mid) 42%,
+      transparent 72%
+    );
+    opacity: var(--spec-active, 0);
+  }
+
+  .arena-spec-popover {
+    background-color: var(--spec-popover-bg);
+    box-shadow: var(--spec-shadow-popover);
+    backdrop-filter: var(--spec-popover-filter);
+    -webkit-backdrop-filter: var(--spec-popover-filter);
+    contain: paint style;
+  }
+
+  .arena-spec-modal {
+    background-color: var(--spec-modal-bg);
+    box-shadow: var(--spec-shadow-modal);
+    backdrop-filter: var(--spec-modal-filter);
+    -webkit-backdrop-filter: var(--spec-modal-filter);
+    contain: paint style;
+  }
+
+  .arena-spec-pill {
+    background-color: var(--spec-pill-bg);
+    border-color: var(--spec-pill-border, var(--spec-border));
+    box-shadow: var(--spec-shadow-pill);
+    backdrop-filter: var(--spec-pill-filter);
+    -webkit-backdrop-filter: var(--spec-pill-filter);
+    contain: style;
+  }
+
+  .arena-spec-pill::before {
+    background: linear-gradient(
+      180deg,
+      var(--spec-pill-rim-top, var(--spec-rim-top)) 0%,
+      var(--spec-pill-rim-side, var(--spec-rim-side)) 38%,
+      var(--spec-pill-rim-bottom, var(--spec-rim-bottom)) 100%
+    );
+  }
+}
+
+@layer utilities {
+  /* 1px hairline border utilities */
+  .arena-hairline {
+    border: 1px solid var(--arena-border);
+  }
+
+  .arena-hairline-b {
+    border-bottom: 1px solid var(--arena-border);
+  }
+
+  .arena-hairline-t {
+    border-top: 1px solid var(--arena-border);
+  }
+
+  /* Safe long-text & raw URL wrapping for bios, descriptions, comments */
+  .arena-wrap-anywhere {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  /* Fluid 1:1 square Are.na block grid driven by site-wide density tokens */
+  .arena-block-grid {
+    display: grid;
+    grid-template-columns: repeat(
+      auto-fill,
+      minmax(min(100%, var(--arena-grid-min-col)), 1fr)
+    );
+    column-gap: var(--arena-grid-gap-x);
+    row-gap: var(--arena-grid-gap-y);
+    contain: layout style;
+  }
+
+  .arena-block-grid-compact {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 175px), 1fr));
+    gap: var(--arena-space-3);
+    contain: layout style;
+  }
+
+  @media (min-width: 1200px) {
+    .arena-block-grid-compact {
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 195px), 1fr));
+      gap: var(--arena-space-3);
+    }
+  }
+
+  .arena-block-cell {
+    position: relative;
+    aspect-ratio: 1 / 1;
+    content-visibility: auto;
+    contain-intrinsic-size: auto var(--arena-grid-min-col, 315px);
+  }
+
+  .arena-block-stage {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: none;
+    background-color: transparent;
+  }
+
+  .arena-block-frame {
+    border: 1px solid var(--arena-border);
+    border-radius: var(--arena-radius-1);
+    background-color: var(--arena-bg);
+    transition: border-color 220ms cubic-bezier(0.32, 0.72, 0, 1);
+  }
+
+  .arena-block-frame:hover {
+    border-color: var(--arena-border-strong);
+  }
+
+  /* Semantic channel visibility styling */
+  .arena-channel-open {
+    background-color: var(--arena-channel-open-bg);
+    border-color: var(--arena-channel-open-border);
+    color: var(--arena-channel-open-fg);
+  }
+
+  .arena-channel-closed {
+    background-color: var(--arena-channel-closed-bg);
+    border-color: var(--arena-channel-closed-border);
+    color: var(--arena-channel-closed-fg);
+  }
+
+  .arena-channel-private {
+    background-color: var(--arena-channel-private-bg);
+    border-color: var(--arena-channel-private-border);
+    color: var(--arena-channel-private-fg);
+  }
+
+  /* Areal Mono variable axis helper from @aredotna/tokens */
+  .arena-mono-axis,
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Lightweight tint-only scrim behind glass modals & lightbox (zero stacked blur) */
+  .arena-scrim {
+    background-color: var(--arena-scrim);
+  }
+
+  /* Modal overlay backdrop (tint-only scrim — glass panel carries the single blur pass) */
+  .arena-modal-backdrop {
+    background-color: var(--arena-scrim);
+  }
+
+  /* Restrained Frosted Floating Chrome aliases mapped to monochrome Specular FX tokens */
+  .arena-liquid-glass {
+    background-color: var(--spec-modal-bg);
+    border: 1px solid var(--spec-border);
+    box-shadow: var(--spec-shadow-modal);
+    backdrop-filter: var(--spec-modal-filter);
+    -webkit-backdrop-filter: var(--spec-modal-filter);
+    isolation: isolate;
+    contain: paint style;
+    will-change: opacity;
+  }
+
+  .arena-liquid-glass-subtle {
+    background-color: var(--spec-popover-bg);
+    border: 1px solid var(--spec-border);
+    box-shadow: var(--spec-shadow-popover);
+    backdrop-filter: var(--spec-popover-filter);
+    -webkit-backdrop-filter: var(--spec-popover-filter);
+    isolation: isolate;
+    contain: paint style;
+    will-change: opacity;
+  }
+
+  .arena-liquid-glass-pill {
+    background-color: var(--spec-pill-bg);
+    border: 1px solid var(--spec-border);
+    box-shadow: var(--spec-shadow-pill);
+    backdrop-filter: var(--spec-pill-filter);
+    -webkit-backdrop-filter: var(--spec-pill-filter);
+    isolation: isolate;
+    contain: style;
+    will-change: opacity;
+  }
+
+  /* Recessed nested well inside frosted modal sheets */
+  .arena-liquid-glass-well {
+    background-color: var(--arena-glass-well);
+    border: 1px solid var(--spec-border);
+  }
+
+  /* Stationary opacity-composited EditToggleModal dialog / bottom sheet surface */
+  .arena-edit-modal-sheet {
+    will-change: opacity;
+    contain: layout style paint;
+  }
+
+  /* Subtle mobile bottom-sheet grabber pill */
+  .arena-sheet-handle {
+    width: 36px;
+    height: 4px;
+    border-radius: 9999px;
+    background-color: var(--arena-border-strong);
+    opacity: 0.7;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .arena-spec-surface,
+  .arena-edit-modal-sheet,
+  .arena-liquid-glass,
+  .arena-liquid-glass-subtle,
+  .arena-liquid-glass-pill {
+    will-change: auto;
+  }
+
+  .arena-spec-surface[data-spec-reactive="true"]::after {
+    display: none;
+    opacity: 0 !important;
+  }
+
+  .arena-settings-nav-item,
+  .arena-settings-input,
+  .arena-settings-btn,
+  .arena-settings-card,
+  .arena-block-frame {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .arena-spec-surface,
+  .arena-spec-popover,
+  .arena-spec-modal,
+  .arena-spec-pill,
+  .arena-liquid-glass,
+  .arena-liquid-glass-subtle,
+  .arena-liquid-glass-pill {
+    background-color: var(--arena-bg);
+    background-image: none;
+    border-color: var(--arena-border-strong);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .arena-spec-surface::before,
+  .arena-spec-surface::after {
+    display: none;
+  }
+
+  .arena-liquid-glass-well {
+    background-color: var(--arena-surface);
+    border-color: var(--arena-border);
+  }
+
+  .arena-modal-backdrop,
+  .arena-scrim {
+    background-color: var(--arena-fg-heavy);
+  }
+}
