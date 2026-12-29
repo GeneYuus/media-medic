@@ -1,6 +1,6 @@
 import {motion} from 'motion/react';
 import type {AuditSummary, FilterType, ScanRunStatus} from '../lib/api';
-import {fadeVariants} from '../lib/motion';
+import {viewCrossfadeVariants} from '../lib/motion';
 import {cn, formatTimestamp} from '../lib/utils';
 
 interface SummaryStripProps {
@@ -143,9 +143,9 @@ export function SummaryStrip({
       {/* Live scan progress rail — shown strictly while a scan is active */}
       {isScanning && scanStatus && (
         <motion.div
-          variants={fadeVariants}
-          initial="initial"
-          animate="animate"
+          variants={viewCrossfadeVariants}
+          initial="hidden"
+          animate="visible"
           className="archival-card bg-surface px-4 py-3"
           role="status"
           aria-live="polite"

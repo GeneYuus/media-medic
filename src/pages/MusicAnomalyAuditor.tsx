@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {BulkActionBar, FluentCheckbox} from '../components/BulkActionBar';
+import {ArenaCheckbox, BulkActionBar} from '../components/BulkActionBar';
 import {useActivity} from '../context/ActivityContext';
 import {
   applyMusicFindings,
@@ -516,12 +516,12 @@ export function MusicAnomalyAuditor({
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {stagedAnomalies.length > 0 && (
-            <span className="fluent-tabular text-[12px] font-medium text-[var(--fluent-accent)] whitespace-nowrap">
+            <span className="arena-tabular text-[12px] font-medium text-[var(--arena-fg)] whitespace-nowrap">
               {stagedAnomalies.length} staged
             </span>
           )}
           {lastRun && (
-            <span className="fluent-tabular text-[12px] text-muted-foreground whitespace-nowrap">
+            <span className="arena-tabular text-[12px] text-muted-foreground whitespace-nowrap">
               {lastRun.elapsed_ms.toFixed(1)} ms · {lastRun.total_open} open
             </span>
           )}
@@ -537,14 +537,14 @@ export function MusicAnomalyAuditor({
                 }
               }}
               disabled={selectingAll || bulkBusy}
-              className="fluent-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-45"
+              className="arena-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-45"
             >
               {selectedMap.size > 0 ? (
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               ) : (
                 <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
               )}
-              <span className="fluent-tabular">
+              <span className="arena-tabular">
                 {selectingAll
                   ? 'Selecting…'
                   : selectedMap.size > 0
@@ -557,7 +557,7 @@ export function MusicAnomalyAuditor({
             type="button"
             onClick={() => void handleRunAudit()}
             disabled={running}
-            className="fluent-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+            className="arena-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
           >
             <RefreshCw
               className={cn('h-3.5 w-3.5', running && 'animate-spin')}
@@ -571,13 +571,13 @@ export function MusicAnomalyAuditor({
       {error && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 border border-danger-border bg-danger-surface px-4 py-2.5 text-[13px] text-danger rounded-[8px]"
+          className="flex flex-wrap items-center justify-between gap-3 border border-danger-border bg-danger-surface px-4 py-2.5 text-[13px] text-danger rounded-[3px]"
         >
           <span>{error}</span>
           <button
             type="button"
             onClick={() => void loadFindings()}
-            className="border border-danger-border px-3 py-1 text-[12px] font-medium hover:bg-background cursor-pointer rounded-[6px]"
+            className="border border-danger-border px-3 py-1 text-[12px] font-medium hover:bg-background cursor-pointer rounded-[3px]"
           >
             Retry
           </button>
@@ -585,7 +585,7 @@ export function MusicAnomalyAuditor({
       )}
 
       {/* 4-Column Severity & Dismissal KPI Strip */}
-      <div className="archival-card grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-border-side overflow-hidden">
+      <div className="arena-card grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-border overflow-hidden">
         <button
           type="button"
           onClick={() => {
@@ -594,8 +594,8 @@ export function MusicAnomalyAuditor({
             setPage(1);
           }}
           className={cn(
-            'px-4 py-3 text-left space-y-0.5 transition-colors cursor-pointer hover:bg-[var(--fluent-layer-1-hover)]',
-            statusFilter === 'open' && severityFilter === 'HIGH' && 'bg-[var(--fluent-layer-1-hover)]',
+            'px-4 py-3 text-left space-y-0.5 arena-transition cursor-pointer hover:bg-[var(--arena-surface-hover)]',
+            statusFilter === 'open' && severityFilter === 'HIGH' && 'bg-[var(--arena-surface-hover)]',
           )}
         >
           <p className="text-[12px] text-muted-foreground">High Severity</p>
@@ -613,8 +613,8 @@ export function MusicAnomalyAuditor({
             setPage(1);
           }}
           className={cn(
-            'px-4 py-3 text-left space-y-0.5 transition-colors cursor-pointer hover:bg-[var(--fluent-layer-1-hover)]',
-            statusFilter === 'open' && severityFilter === 'MEDIUM' && 'bg-[var(--fluent-layer-1-hover)]',
+            'px-4 py-3 text-left space-y-0.5 arena-transition cursor-pointer hover:bg-[var(--arena-surface-hover)]',
+            statusFilter === 'open' && severityFilter === 'MEDIUM' && 'bg-[var(--arena-surface-hover)]',
           )}
         >
           <p className="text-[12px] text-muted-foreground">Medium Severity</p>
@@ -632,8 +632,8 @@ export function MusicAnomalyAuditor({
             setPage(1);
           }}
           className={cn(
-            'px-4 py-3 text-left space-y-0.5 transition-colors cursor-pointer hover:bg-[var(--fluent-layer-1-hover)]',
-            statusFilter === 'open' && severityFilter === 'LOW' && 'bg-[var(--fluent-layer-1-hover)]',
+            'px-4 py-3 text-left space-y-0.5 arena-transition cursor-pointer hover:bg-[var(--arena-surface-hover)]',
+            statusFilter === 'open' && severityFilter === 'LOW' && 'bg-[var(--arena-surface-hover)]',
           )}
         >
           <p className="text-[12px] text-muted-foreground">Low Severity</p>
@@ -651,8 +651,8 @@ export function MusicAnomalyAuditor({
             setPage(1);
           }}
           className={cn(
-            'px-4 py-3 text-left space-y-0.5 transition-colors cursor-pointer hover:bg-[var(--fluent-layer-1-hover)]',
-            statusFilter === 'dismissed' && 'bg-[var(--fluent-layer-1-hover)]',
+            'px-4 py-3 text-left space-y-0.5 arena-transition cursor-pointer hover:bg-[var(--arena-surface-hover)]',
+            statusFilter === 'dismissed' && 'bg-[var(--arena-surface-hover)]',
           )}
         >
           <p className="text-[12px] text-muted-foreground">Dismissed Exceptions</p>
@@ -670,7 +670,7 @@ export function MusicAnomalyAuditor({
           <div
             role="tablist"
             aria-label="Finding status filter"
-            className="inline-flex items-center border border-border-side bg-surface p-0.5 gap-0.5 rounded-[7px]"
+            className="inline-flex items-center border border-border bg-surface p-0.5 gap-0.5 rounded-[3px]"
           >
             {(
               [
@@ -691,14 +691,14 @@ export function MusicAnomalyAuditor({
                     setPage(1);
                   }}
                   className={cn(
-                    'archival-tab-transition inline-flex items-baseline gap-1.5 px-2.5 py-1.5 text-[12px] whitespace-nowrap cursor-pointer rounded-[5px]',
+                    'arena-transition inline-flex items-baseline gap-1.5 px-2.5 py-1.5 text-[12px] whitespace-nowrap cursor-pointer rounded-[3px]',
                     active
-                      ? 'bg-background font-medium text-foreground'
+                      ? 'bg-[var(--arena-fg)] font-medium text-[var(--arena-bg)]'
                       : 'text-muted-foreground hover:text-foreground',
                   )}
                 >
                   <span>{tab.label}</span>
-                  <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                  <span className={cn('font-mono text-[11px] tabular-nums', active ? 'opacity-80' : 'text-muted-foreground')}>
                     {tab.count}
                   </span>
                 </button>
@@ -716,7 +716,7 @@ export function MusicAnomalyAuditor({
                 setCodeFilter(e.target.value as DetectorCodeFilter);
                 setPage(1);
               }}
-              className="fluent-input px-2.5 py-1.5 text-[12px] text-foreground cursor-pointer"
+              className="arena-input px-2.5 py-1.5 text-[12px] text-foreground cursor-pointer"
             >
               <option value="ALL">
                 All Detectors ({openCount + (statusFilter === 'all' ? dismissedCount : 0)})
@@ -733,7 +733,7 @@ export function MusicAnomalyAuditor({
           <div
             role="tablist"
             aria-label="Severity filter"
-            className="inline-flex items-center border border-border-side bg-surface p-0.5 gap-0.5 rounded-[7px]"
+            className="inline-flex items-center border border-border bg-surface p-0.5 gap-0.5 rounded-[3px]"
           >
             {(['ALL', 'HIGH', 'MEDIUM', 'LOW'] as const).map((sev) => {
               const active = severityFilter === sev;
@@ -748,9 +748,9 @@ export function MusicAnomalyAuditor({
                     setPage(1);
                   }}
                   className={cn(
-                    'archival-tab-transition px-2.5 py-1.5 text-[12px] whitespace-nowrap cursor-pointer rounded-[5px]',
+                    'arena-transition px-2.5 py-1.5 text-[12px] whitespace-nowrap cursor-pointer rounded-[3px]',
                     active
-                      ? 'bg-background font-medium text-foreground'
+                      ? 'bg-[var(--arena-fg)] font-medium text-[var(--arena-bg)]'
                       : 'text-muted-foreground hover:text-foreground',
                   )}
                 >
@@ -773,7 +773,7 @@ export function MusicAnomalyAuditor({
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder="Search folder, artist, catalog ID…"
-            className="fluent-input w-full py-1.5 pl-8 pr-3 text-[13px] text-foreground placeholder:text-muted-foreground"
+            className="arena-input w-full py-1.5 pl-8 pr-3 text-[13px] text-foreground placeholder:text-muted-foreground"
           />
         </label>
       </div>
@@ -804,14 +804,14 @@ export function MusicAnomalyAuditor({
                   type="button"
                   onClick={() => void handleRunAudit()}
                   disabled={running}
-                  className="fluent-btn-primary h-[34px] px-4 text-[12px] cursor-pointer disabled:opacity-50"
+                  className="arena-btn-primary h-[34px] px-4 text-[12px] cursor-pointer disabled:opacity-50"
                 >
                   {running ? 'Running Audit…' : 'Run Anomaly Audit'}
                 </button>
                 <button
                   type="button"
                   onClick={onTriggerScan}
-                  className="fluent-btn-secondary h-[34px] px-3.5 text-[12px] font-medium cursor-pointer"
+                  className="arena-btn-secondary h-[34px] px-3.5 text-[12px] font-medium cursor-pointer"
                 >
                   Scan Music Root
                 </button>
@@ -826,7 +826,7 @@ export function MusicAnomalyAuditor({
                   setSearchInput('');
                   setPage(1);
                 }}
-                className="fluent-btn-secondary h-[32px] px-3.5 text-[12px] font-medium cursor-pointer"
+                className="arena-btn-secondary h-[32px] px-3.5 text-[12px] font-medium cursor-pointer"
               >
                 Reset Filters
               </button>
@@ -835,13 +835,13 @@ export function MusicAnomalyAuditor({
         </div>
       ) : (
         <div className="space-y-3">
-          <div className="fluent-card overflow-x-auto">
+          <div className="arena-card overflow-x-auto">
             <table className="w-full border-collapse text-left text-[13px]">
               <thead>
                 <tr className="border-b border-border text-[12px] text-muted-foreground">
                   <th className="py-2.5 pl-4 pr-3 font-medium">
                     <div className="inline-flex items-center gap-2.5">
-                      <FluentCheckbox
+                      <ArenaCheckbox
                         checked={allPageSelected}
                         indeterminate={somePageSelected}
                         disabled={openPageItems.length === 0 || bulkBusy}
@@ -884,14 +884,14 @@ export function MusicAnomalyAuditor({
                     <tr
                       key={finding.id}
                       className={cn(
-                        'align-top hover:bg-[var(--fluent-layer-1-hover)] transition-colors',
-                        isSelected && 'bg-[var(--fluent-accent-surface)]/45',
+                        'align-top hover:bg-[var(--arena-surface-hover)] arena-transition',
+                        isSelected && 'bg-[var(--arena-surface-subtle)]',
                       )}
                     >
                       <td className="py-2.5 pl-4 pr-3 whitespace-nowrap">
                         <div className="flex items-start gap-2.5">
                           <div className="mt-0.5">
-                            <FluentCheckbox
+                            <ArenaCheckbox
                               checked={isSelected}
                               disabled={finding.status !== 'open'}
                               title={
@@ -1034,13 +1034,13 @@ export function MusicAnomalyAuditor({
                                       }))
                                     }
                                     placeholder="Optional exception note (e.g. legit VA compilation)…"
-                                    className="fluent-input flex-1 min-w-[200px] px-2.5 py-1 text-[12px] text-foreground placeholder:text-muted-foreground"
+                                    className="arena-input flex-1 min-w-[200px] px-2.5 py-1 text-[12px] text-foreground placeholder:text-muted-foreground"
                                   />
                                   <button
                                     type="button"
                                     onClick={() => void handleDismiss(finding.id)}
                                     disabled={mutatingId === finding.id}
-                                    className="fluent-btn-secondary h-[28px] px-2.5 text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                                    className="arena-btn-secondary h-[28px] px-2.5 text-[12px] font-medium cursor-pointer disabled:opacity-50"
                                   >
                                     Dismiss Exception
                                   </button>
@@ -1066,7 +1066,7 @@ export function MusicAnomalyAuditor({
                             type="button"
                             onClick={() => void handleReopen(finding.id)}
                             disabled={mutatingId === finding.id}
-                            className="fluent-btn-secondary h-[28px] px-2.5 inline-flex items-center gap-1.5 text-[12px] cursor-pointer disabled:opacity-50"
+                            className="arena-btn-secondary h-[28px] px-2.5 inline-flex items-center gap-1.5 text-[12px] cursor-pointer disabled:opacity-50"
                           >
                             <RotateCcw className="h-3 w-3" aria-hidden="true" />
                             <span>Reopen</span>
@@ -1076,7 +1076,7 @@ export function MusicAnomalyAuditor({
                             type="button"
                             onClick={() => void handleDismiss(finding.id)}
                             disabled={mutatingId === finding.id}
-                            className="fluent-btn-secondary h-[28px] px-2.5 inline-flex items-center gap-1.5 text-[12px] text-muted-foreground hover:text-foreground cursor-pointer disabled:opacity-50"
+                            className="arena-btn-secondary h-[28px] px-2.5 inline-flex items-center gap-1.5 text-[12px] text-muted-foreground hover:text-foreground cursor-pointer disabled:opacity-50"
                           >
                             <X className="h-3 w-3" aria-hidden="true" />
                             <span>Dismiss</span>
@@ -1101,7 +1101,7 @@ export function MusicAnomalyAuditor({
                   type="button"
                   disabled={page <= 1}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  className="fluent-btn-secondary h-[30px] px-3 text-[12px] cursor-pointer disabled:opacity-40"
+                  className="arena-btn-secondary h-[30px] px-3 text-[12px] cursor-pointer disabled:opacity-40"
                 >
                   Previous
                 </button>
@@ -1109,7 +1109,7 @@ export function MusicAnomalyAuditor({
                   type="button"
                   disabled={page >= data.total_pages}
                   onClick={() => setPage((p) => Math.min(data.total_pages, p + 1))}
-                  className="fluent-btn-secondary h-[30px] px-3 text-[12px] cursor-pointer disabled:opacity-40"
+                  className="arena-btn-secondary h-[30px] px-3 text-[12px] cursor-pointer disabled:opacity-40"
                 >
                   Next
                 </button>
@@ -1140,10 +1140,10 @@ export function MusicAnomalyAuditor({
                 : 'Apply tag fixes for selected findings'
           }
           onClick={() => void handleApplySelected()}
-          className="fluent-btn-primary h-[30px] px-3 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+          className="arena-btn-primary h-[30px] px-3 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
         >
           <Play className="h-3 w-3" aria-hidden="true" />
-          <span className="fluent-tabular">Apply Tags ({selectedWritable.length})</span>
+          <span className="arena-tabular">Apply Tags ({selectedWritable.length})</span>
         </button>
 
         <button
@@ -1157,20 +1157,20 @@ export function MusicAnomalyAuditor({
                 : 'Queue selected tag-writable findings to Apply Batch'
           }
           onClick={handleQueueSelected}
-          className="fluent-btn-secondary h-[30px] px-2.5 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+          className="arena-btn-secondary h-[30px] px-2.5 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
         >
           <Layers className="h-3 w-3" aria-hidden="true" />
-          <span className="fluent-tabular">Queue to Batch ({selectedWritable.length})</span>
+          <span className="arena-tabular">Queue to Batch ({selectedWritable.length})</span>
         </button>
 
         <button
           type="button"
           disabled={bulkBusy}
           onClick={() => void handleDismissSelected()}
-          className="fluent-btn-secondary h-[30px] px-2.5 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+          className="arena-btn-secondary h-[30px] px-2.5 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
         >
           <X className="h-3 w-3" aria-hidden="true" />
-          <span className="fluent-tabular">Dismiss Selected ({selectedMap.size})</span>
+          <span className="arena-tabular">Dismiss Selected ({selectedMap.size})</span>
         </button>
       </BulkActionBar>
     </section>

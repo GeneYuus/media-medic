@@ -558,7 +558,7 @@ class TestPass13PortabilityAndHygiene(unittest.TestCase):
     def test_four_arena_themes_and_twilight_present(self) -> None:
         repo = Path(__file__).resolve().parent.parent
         hook_src = (repo / "src/hooks/use-theme.ts").read_text(encoding="utf-8")
-        css_src = (repo / "src/styles/fluent.css").read_text(encoding="utf-8")
+        css_src = (repo / "src/styles/arena.css").read_text(encoding="utf-8")
         for token in ("'light'", "'dark'", "'dawn'", "'dusk'", "'system'", "'twilight'"):
             self.assertIn(token, hook_src)
         self.assertIn('[data-theme="dawn"]', css_src)
@@ -690,7 +690,7 @@ class TestPass13PipelineDoctorDiagnostics(unittest.TestCase):
         name: str = "Media Medic",
         url: Optional[str] = None,
         secret: str = "mm-doctor-secret-42",
-        on_rename: bool = True,
+        on_rename: bool = False,
         on_import_complete: bool = True,
     ) -> dict[str, Any]:
         target = url or f"http://media-medic:3090/api/webhooks/{service}"
@@ -1034,7 +1034,7 @@ class TestPass13ArrWebhookSync(unittest.TestCase):
                 self.assertEqual(wh["name"], "Media Medic")
                 self.assertTrue(wh["onDownload"])
                 self.assertTrue(wh["onUpgrade"])
-                self.assertTrue(wh["onRename"])
+                self.assertFalse(wh["onRename"])
                 if svc == "sonarr":
                     self.assertTrue(wh["onImportComplete"])
                 fields_map = {f["name"]: f["value"] for f in wh["fields"]}

@@ -95,7 +95,7 @@ export function AuditOverview({
                 aria-selected={active}
                 onClick={() => onSubViewChange(tab.id)}
                 className={cn(
-                  'archival-tab-transition px-3 py-1.5 text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer',
+                  'arena-transition px-3 py-1.5 text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer',
                   active
                     ? 'bg-background text-foreground'
                     : 'text-muted-foreground hover:text-foreground',

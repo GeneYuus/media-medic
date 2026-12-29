@@ -1,6 +1,8 @@
 import {AlertCircle, CheckCircle2, Radio, RefreshCw, X} from 'lucide-react';
+import {motion} from 'motion/react';
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {fetchC4RebuildStatus, type C4RebuildStatus} from '../lib/api';
+import {glassToastVariants} from '../lib/motion';
 import {cn} from '../lib/utils';
 
 const STAGES: Array<{id: string; label: string}> = [
@@ -116,22 +118,26 @@ export function C4RebuildToast() {
   const stageIndex = resolveStageIndex(job.stage, job.status);
 
   return (
-    <div
+    <motion.div
       role="status"
       aria-live="polite"
-      className="pointer-events-auto w-full fluent-toast-card fluent-toast-enter px-3.5 py-3 space-y-2 text-[12px]"
+      variants={glassToastVariants}
+      initial="hidden"
+      animate="visible"
+      exit="exit"
+      className="pointer-events-auto w-full arena-panel rounded-[3px] px-3.5 py-3 space-y-2 text-[12px]"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           {isRunning ? (
             <RefreshCw
-              className="h-3.5 w-3.5 animate-spin text-[var(--fluent-accent)] shrink-0"
+              className="h-3.5 w-3.5 animate-spin text-[var(--arena-fg)] shrink-0"
               aria-hidden="true"
             />
           ) : isFailed ? (
-            <AlertCircle className="h-3.5 w-3.5 text-[var(--fluent-danger)] shrink-0" aria-hidden="true" />
+            <AlertCircle className="h-3.5 w-3.5 text-[var(--arena-red-3)] shrink-0" aria-hidden="true" />
           ) : (
-            <CheckCircle2 className="h-3.5 w-3.5 text-[var(--fluent-success)] shrink-0" aria-hidden="true" />
+            <CheckCircle2 className="h-3.5 w-3.5 text-[var(--arena-green-3)] shrink-0" aria-hidden="true" />
           )}
           <Radio className="h-3.5 w-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
           <span className="font-medium text-foreground truncate">
@@ -183,7 +189,7 @@ export function C4RebuildToast() {
                   className={cn(
                     'whitespace-nowrap',
                     current
-                      ? 'text-[var(--fluent-accent)] font-medium'
+                      ? 'text-[var(--arena-fg)] font-semibold'
                       : reached
                         ? 'text-foreground'
                         : 'text-muted-foreground/60',
@@ -198,9 +204,9 @@ export function C4RebuildToast() {
       )}
 
       {isRunning && (
-        <div className="h-1.5 w-full overflow-hidden rounded-full bg-border">
+        <div className="h-1.5 w-full overflow-hidden rounded-[2px] bg-[var(--arena-surface-subtle)]">
           <div
-            className="h-full bg-[var(--fluent-accent)] transition-all duration-300"
+            className="h-full bg-[var(--arena-fg)] transition-all duration-300"
             style={{width: `${pct}%`}}
           />
         </div>
@@ -209,11 +215,11 @@ export function C4RebuildToast() {
       <div
         className={cn(
           'font-mono text-[11px] tabular-nums break-words',
-          isFailed ? 'text-[var(--fluent-danger)]' : 'text-muted-foreground',
+          isFailed ? 'text-[var(--arena-red-3)]' : 'text-muted-foreground',
         )}
       >
         {isFailed ? job.error || job.message : job.message}
       </div>
-    </div>
+    </motion.div>
   );
 }

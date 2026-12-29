@@ -2,8 +2,6 @@
 @plugin "@tailwindcss/typography";
 @custom-variant dark (&:where(.dark, .dark *));
 @import "./styles/arena.css";
-@import "./styles/motion.css";
-@import "./styles/fluent.css";
 
 @font-face {
   font-family: "Areal";
@@ -12,15 +10,16 @@
   font-style: normal;
   font-display: swap;
 }
+
 :root {
   --font-areal: "Areal", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-fluent-sans: var(--font-areal);
-  --font-fluent-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-arena-mono: "Areal", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
+
 @theme inline {
   --font-areal: "Areal", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-sans: var(--font-areal);
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-mono: var(--font-arena-mono);
   --color-background: var(--arena-bg);
   --color-surface: var(--arena-surface);
   --color-surface-elevated: var(--arena-surface-subtle);
@@ -44,22 +43,87 @@
   --color-success-surface: var(--arena-green-1);
   --color-success-border: var(--arena-green-2);
 }
+
 @layer base {
-  html, body { margin: 0; min-height: 100vh; background-color: var(--arena-bg); color: var(--arena-fg); font-family: var(--font-areal); line-height: 1.5; text-rendering: optimizeLegibility; }
-  table, th, td, time, code, kbd { font-variant-numeric: tabular-nums; }
-  :focus-visible { outline: 1px solid var(--arena-focus); outline-offset: 2px; }
+  html,
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: var(--arena-bg);
+    color: var(--arena-fg);
+    font-family: var(--font-areal);
+    line-height: 1.5;
+    text-rendering: optimizeLegibility;
+  }
+
+  table,
+  th,
+  td,
+  time,
+  code,
+  kbd {
+    font-variant-numeric: tabular-nums;
+  }
+
+  :focus-visible {
+    outline: 1px solid var(--arena-focus);
+    outline-offset: 2px;
+  }
 }
+
 @layer components {
-  .archival-rail { width: 100%; max-width: 1440px; margin-inline: auto; padding-inline: var(--arena-page-px, clamp(16px, 2.5vw, 36px)); }
-  .archival-card { background-color: var(--arena-surface); border: 1px solid var(--arena-border); border-radius: var(--arena-radius-1, 3px); box-shadow: none; }
-  .archival-tabular { font-variant-numeric: tabular-nums; }
+  .archival-rail {
+    width: 100%;
+    max-width: 1440px;
+    margin-inline: auto;
+    padding-inline: var(--arena-page-px, clamp(16px, 2.5vw, 36px));
+  }
+
+  .archival-card {
+    background-color: var(--arena-surface);
+    border: 1px solid var(--arena-border);
+    border-radius: var(--arena-radius-1, 3px);
+    box-shadow: none;
+  }
+
+  .archival-tabular {
+    font-variant-numeric: tabular-nums;
+  }
 }
-@keyframes mm-indeterminate-sweep { 0% { transform: translate3d(-100%, 0, 0) scaleX(0.65); } 100% { transform: translate3d(250%, 0, 0) scaleX(0.65); } }
+
+@keyframes mm-indeterminate-sweep {
+  0% {
+    transform: translate3d(-100%, 0, 0) scaleX(0.65);
+  }
+  100% {
+    transform: translate3d(250%, 0, 0) scaleX(0.65);
+  }
+}
+
 @layer utilities {
-  .fluent-toast-enter { animation: none; }
-  .fluent-toast-exit { opacity: 0; transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1); pointer-events: none; }
-  .fluent-indeterminate-bar { animation: mm-indeterminate-sweep 1.6s linear infinite; }
-  .fluent-transition { transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1), background-color 140ms ease, border-color 140ms ease, color 140ms ease; }
-  .fluent-accordion { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease; }
-  .fluent-accordion[data-open='true'] { grid-template-rows: 1fr; opacity: 1; }
+  .arena-indeterminate-bar {
+    animation: mm-indeterminate-sweep 1.6s linear infinite;
+  }
+
+  .arena-transition {
+    transition:
+      opacity 140ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 140ms ease,
+      border-color 140ms ease,
+      color 140ms ease;
+  }
+
+  .arena-accordion {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition:
+      grid-template-rows 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 140ms ease;
+  }
+
+  .arena-accordion[data-open="true"] {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
 }

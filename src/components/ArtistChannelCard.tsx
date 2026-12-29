@@ -1,5 +1,7 @@
 import {ChevronDown, ChevronRight} from 'lucide-react';
+import {AnimatePresence, motion} from 'motion/react';
 import type {ArtistChannel, IssueType} from '../lib/api';
+import {settingsPanelVariants} from '../lib/motion';
 import {cn} from '../lib/utils';
 import {AlbumBlockCard} from './AlbumBlockCard';
 
@@ -36,7 +38,7 @@ export function ArtistChannelCard({
       aria-label={`Artist channel ${channel.canonical_display}`}
       data-stagger-slot={staggerSlot}
       className={cn(
-        'archival-list-item archival-card archival-tab-transition bg-background',
+        'archival-list-item archival-card arena-transition bg-background',
         expanded && 'border-border-strong',
       )}
     >
@@ -50,7 +52,7 @@ export function ArtistChannelCard({
             ? `Collapse artist channel ${channel.canonical_display}`
             : `Inspect artist channel ${channel.canonical_display}`
         }
-        className="archival-tab-transition flex w-full items-start justify-between gap-4 px-4 py-3.5 text-left hover:bg-surface/70 cursor-pointer"
+        className="arena-transition flex w-full items-start justify-between gap-4 px-4 py-3.5 text-left hover:bg-surface/70 cursor-pointer"
       >
         <div className="min-w-0 flex-1 space-y-1.5">
           <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
@@ -120,13 +122,15 @@ export function ArtistChannelCard({
       </button>
 
       {/* Layer 2: In-place expansion of raw artist variants + album blocks */}
-      <div
-        className="archival-disclosure"
-        data-open={expanded ? 'true' : 'false'}
-        aria-hidden={!expanded}
-      >
-        <div className="archival-disclosure-inner">
-          <div className="border-t border-border-side bg-surface px-4 py-4 space-y-4">
+      <AnimatePresence initial={false}>
+        {expanded && (
+          <motion.div
+            variants={settingsPanelVariants}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+          >
+            <div className="border-t border-border-side bg-surface px-4 py-4 space-y-4">
             {channel.raw_variants.length > 0 && (
               <div className="space-y-2">
                 <div className="text-[12px] font-medium tabular-nums text-muted-foreground">
@@ -172,9 +176,10 @@ export function ArtistChannelCard({
                 </div>
               )}
             </div>
-          </div>
-        </div>
-      </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </section>
   );
 }

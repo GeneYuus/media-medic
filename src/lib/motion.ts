@@ -81,11 +81,3 @@ export const bannerPresenceVariants: Variants = {
   visible: { opacity: 1, transition: FADE_FAST },
   exit: { opacity: 0, pointerEvents: "none", transition: FADE_EXIT },
 };
-
-
-/* Compat aliases for existing Media Medic components until Pass 18 cleanup */
-export const FADE_STANDARD: Transition = FADE_SURFACE;
-export const FADE_SLOW: Transition = { duration: 0.22, ease: FADE_EASE };
-export const fadeVariants: Variants = viewCrossfadeVariants;
-export const disclosureFadeVariants: Variants = settingsPanelVariants;
-export const backdropScrimVariants: Variants = backdropVariants;

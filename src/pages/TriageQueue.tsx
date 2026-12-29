@@ -1,7 +1,7 @@
 import {CheckCheck, Play, RefreshCw, Search, X} from 'lucide-react';
 import {useCallback, useEffect, useMemo, useState} from 'react';
-import {BulkActionBar, FluentCheckbox} from '../components/BulkActionBar';
-import {FluentToggleSwitch} from '../components/FluentControls';
+import {ArenaCheckbox, BulkActionBar} from '../components/BulkActionBar';
+import {ArenaSwitch} from '../components/ArenaControls';
 import {ProposalCard} from '../components/ProposalCard';
 import {useActivity} from '../context/ActivityContext';
 import {useMultiSelect} from '../hooks/useMultiSelect';
@@ -459,10 +459,10 @@ export function TriageQueue({
                 type="button"
                 disabled={batchBusy || applyingBatch}
                 onClick={() => void handleBatchApprove()}
-                className="fluent-btn-secondary h-[32px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 text-[var(--fluent-success)] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                className="arena-btn-secondary h-[32px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 text-[var(--arena-green-3)] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
               >
                 <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                <span className="fluent-tabular">
+                <span className="arena-tabular">
                   {batchBusy ? 'Approving…' : `Approve All (${visiblePendingIds.length})`}
                 </span>
               </button>
@@ -472,10 +472,10 @@ export function TriageQueue({
                 type="button"
                 disabled={applyingBatch || batchBusy}
                 onClick={() => void handleApplyApproved()}
-                className="fluent-btn-primary h-[32px] px-3.5 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                className="arena-btn-primary h-[32px] px-3.5 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
               >
                 <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                <span className="fluent-tabular">
+                <span className="arena-tabular">
                   {applyingBatch ? 'Applying…' : `Apply Approved (${readyToApplyCount})`}
                 </span>
               </button>
@@ -485,7 +485,7 @@ export function TriageQueue({
               disabled={generating || !hasScannedLibrary || applyingBatch}
               aria-label="Generate normalization proposals from scanned library"
               onClick={() => void handleGenerate()}
-              className="fluent-btn-secondary h-[32px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              className="arena-btn-secondary h-[32px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <RefreshCw
                 className={cn('h-3.5 w-3.5', generating && 'animate-spin')}
@@ -497,16 +497,16 @@ export function TriageQueue({
         </div>
 
         {/* Opt-in enrichment & threshold bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border-side pt-3.5 text-[12px]">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3.5 text-[12px]">
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2.5">
-            <FluentToggleSwitch
+            <ArenaSwitch
               checked={useMusicBrainz}
               onChange={setUseMusicBrainz}
               label="MusicBrainz enrichment"
               className="gap-2.5"
             />
 
-            <FluentToggleSwitch
+            <ArenaSwitch
               checked={useAcoustID}
               onChange={setUseAcoustID}
               label="AcoustID fallback"
@@ -520,7 +520,7 @@ export function TriageQueue({
               aria-label="Fuzzy clustering threshold"
               value={similarityThreshold}
               onChange={(e) => setSimilarityThreshold(Number(e.target.value))}
-              className="fluent-input px-2 py-1 font-mono text-[12px] tabular-nums text-foreground cursor-pointer"
+              className="arena-input px-2 py-1 font-mono text-[12px] tabular-nums text-foreground cursor-pointer"
             >
               <option value={85}>85%</option>
               <option value={90}>90% (default)</option>
@@ -570,13 +570,13 @@ export function TriageQueue({
       {errorMessage && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 border border-danger-border bg-danger-surface px-4 py-3 text-[13px] text-danger rounded-[8px]"
+          className="flex flex-wrap items-center justify-between gap-3 border border-danger-border bg-danger-surface px-4 py-3 text-[13px] text-danger rounded-[3px]"
         >
           <span>{errorMessage}</span>
           <button
             type="button"
             onClick={() => void loadQueue()}
-            className="border border-danger-border px-3 py-1 text-[12px] font-medium hover:bg-background cursor-pointer rounded-[6px]"
+            className="border border-danger-border px-3 py-1 text-[12px] font-medium hover:bg-background cursor-pointer rounded-[3px]"
           >
             Retry
           </button>
@@ -587,7 +587,7 @@ export function TriageQueue({
         <div
           role="status"
           aria-live="polite"
-          className="fluent-card flex items-center justify-between gap-3 px-4 py-2.5 text-[12px] text-foreground-secondary"
+          className="arena-card flex items-center justify-between gap-3 px-4 py-2.5 text-[12px] text-foreground-secondary"
         >
           <span>{noticeMessage}</span>
           <button
@@ -601,7 +601,7 @@ export function TriageQueue({
       )}
 
       {/* Filter Toolbar */}
-      <div className="flex flex-col gap-3 border-b border-border-side pb-3.5">
+      <div className="flex flex-col gap-3 border-b border-border pb-3.5">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           {/* Status Filter Tabs */}
           <div
@@ -620,10 +620,10 @@ export function TriageQueue({
                   aria-selected={active}
                   onClick={() => setStatusFilter(tab.id)}
                   className={cn(
-                    'archival-tab-transition inline-flex items-baseline gap-1.5 border px-3 py-1.5 text-[12px] whitespace-nowrap shrink-0 cursor-pointer rounded-[6px]',
+                    'arena-transition inline-flex items-baseline gap-1.5 border px-3 py-1.5 text-[12px] whitespace-nowrap shrink-0 cursor-pointer rounded-[3px]',
                     active
                       ? 'border-accent bg-accent text-accent-foreground font-medium'
-                      : 'border-border-side bg-surface text-foreground-secondary hover:border-border-strong hover:text-foreground',
+                      : 'border-border bg-surface text-foreground-secondary hover:border-border-strong hover:text-foreground',
                   )}
                 >
                   <span>{tab.label}</span>
@@ -653,7 +653,7 @@ export function TriageQueue({
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Filter proposals or paths…"
                 aria-label="Filter proposals"
-                className="fluent-input w-full py-1.5 pl-8 pr-3 text-[12px] text-foreground placeholder:text-muted-foreground"
+                className="arena-input w-full py-1.5 pl-8 pr-3 text-[12px] text-foreground placeholder:text-muted-foreground"
               />
             </div>
           </div>
@@ -664,7 +664,7 @@ export function TriageQueue({
           <div className="flex flex-wrap items-center gap-4">
             {proposals.length > 0 && (
               <div className="inline-flex items-center gap-2 pr-2 border-r border-border">
-                <FluentCheckbox
+                <ArenaCheckbox
                   checked={selection.allSelected}
                   indeterminate={selection.someSelected}
                   title="Select all visible proposals (Shift+Click cards for range)"
@@ -683,7 +683,7 @@ export function TriageQueue({
                   aria-pressed={active}
                   onClick={() => setKindFilter(k.id)}
                   className={cn(
-                    'archival-tab-transition py-0.5 border-b whitespace-nowrap shrink-0 cursor-pointer',
+                    'arena-transition py-0.5 border-b whitespace-nowrap shrink-0 cursor-pointer',
                     active
                       ? 'border-foreground font-medium text-foreground'
                       : 'border-transparent text-muted-foreground hover:text-foreground',
@@ -706,11 +706,11 @@ export function TriageQueue({
       {loading ? (
         <div className="space-y-2.5" aria-busy="true">
           {Array.from({length: 3}).map((_, idx) => (
-            <div key={idx} className="archival-card h-[108px]" />
+            <div key={idx} className="arena-card h-[108px]" />
           ))}
         </div>
       ) : !hasScannedLibrary && counts.all === 0 ? (
-        <div className="archival-card px-6 py-10 text-center space-y-3.5">
+        <div className="arena-card px-6 py-10 text-center space-y-3.5">
           <div className="space-y-1">
             <p className="text-[15px] font-medium text-foreground">
               No scanned library tracks indexed yet
@@ -723,13 +723,13 @@ export function TriageQueue({
           <button
             type="button"
             onClick={onTriggerScan}
-            className="fluent-btn-primary h-[34px] px-4 text-[13px] cursor-pointer"
+            className="arena-btn-primary h-[34px] px-4 text-[13px] cursor-pointer"
           >
             Scan Library
           </button>
         </div>
       ) : proposals.length === 0 ? (
-        <div className="archival-card px-6 py-10 text-center space-y-3.5">
+        <div className="arena-card px-6 py-10 text-center space-y-3.5">
           <div className="space-y-1">
             <p className="text-[15px] font-medium text-foreground">
               {counts.all === 0
@@ -752,7 +752,7 @@ export function TriageQueue({
                 type="button"
                 disabled={generating}
                 onClick={() => void handleGenerate()}
-                className="fluent-btn-primary h-[34px] px-4 text-[13px] cursor-pointer"
+                className="arena-btn-primary h-[34px] px-4 text-[13px] cursor-pointer"
               >
                 Generate Proposals
               </button>
@@ -764,7 +764,7 @@ export function TriageQueue({
                   setKindFilter('all');
                   setSearchQuery('');
                 }}
-                className="fluent-btn-secondary h-[32px] px-3.5 text-[12px] cursor-pointer"
+                className="arena-btn-secondary h-[32px] px-3.5 text-[12px] cursor-pointer"
               >
                 Show all proposals
               </button>
@@ -836,30 +836,30 @@ export function TriageQueue({
           type="button"
           disabled={batchBusy || applyingBatch}
           onClick={() => void handleApproveSelected()}
-          className="fluent-btn-secondary h-[30px] px-2.5 text-[12px] font-medium text-[var(--fluent-success)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+          className="arena-btn-secondary h-[30px] px-2.5 text-[12px] font-medium text-[var(--arena-green-3)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
         >
           <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
-          <span className="fluent-tabular">Approve Selected ({selection.count})</span>
+          <span className="arena-tabular">Approve Selected ({selection.count})</span>
         </button>
 
         <button
           type="button"
           disabled={batchBusy || applyingBatch}
           onClick={() => void handleApplySelected()}
-          className="fluent-btn-primary h-[30px] px-3 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+          className="arena-btn-primary h-[30px] px-3 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
         >
           <Play className="h-3 w-3" aria-hidden="true" />
-          <span className="fluent-tabular">Apply Selected ({selection.count})</span>
+          <span className="arena-tabular">Apply Selected ({selection.count})</span>
         </button>
 
         <button
           type="button"
           disabled={batchBusy || applyingBatch}
           onClick={() => void handleSkipSelected()}
-          className="fluent-btn-secondary h-[30px] px-2.5 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+          className="arena-btn-secondary h-[30px] px-2.5 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
         >
           <X className="h-3 w-3" aria-hidden="true" />
-          <span className="fluent-tabular">Skip Selected ({selection.count})</span>
+          <span className="arena-tabular">Skip Selected ({selection.count})</span>
         </button>
       </BulkActionBar>
     </section>

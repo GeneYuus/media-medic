@@ -16,9 +16,9 @@ import {
   type SystemInfoResponse,
 } from '../lib/api';
 import {archiveAndClearQueue} from '../lib/pipelineApi';
-import {FluentStatusBadge} from '../components/FluentControls';
+import {ArenaBadge} from '../components/ArenaControls';
 import {MediaDropzone, type ActiveUploadProgress} from '../components/MediaDropzone';
-import type {HubSection} from '../components/FluentNavShell';
+import type {NavTarget} from '../components/ArenaShell';
 import {
   ArchiveConfirmModal,
   ArchiveLogsDrawer,
@@ -47,7 +47,7 @@ export interface IntakeHubProps {
   onScanMusic: () => void;
   onSyncArr: () => void;
   onRunMusicAudit: () => void;
-  onNavigate: (section: HubSection) => void;
+  onNavigate: (section: NavTarget) => void;
   onIntakeCleared?: () => void;
 }
 
@@ -157,10 +157,10 @@ export function IntakeHub({
       {/* Quick Server Path Inspector */}
       <form
         onSubmit={handlePathSubmit}
-        className="fluent-card p-4 flex flex-col sm:flex-row sm:items-center gap-3"
+        className="arena-card p-4 flex flex-col sm:flex-row sm:items-center gap-3"
       >
         <div className="flex items-center gap-2.5 shrink-0">
-          <FolderSearch className="h-4 w-4 text-[var(--fluent-accent)]" aria-hidden="true" />
+          <FolderSearch className="h-4 w-4 text-[var(--arena-fg)]" aria-hidden="true" />
           <span className="text-[13px] font-medium text-foreground">Inspect Server Path</span>
         </div>
         <input
@@ -168,12 +168,12 @@ export function IntakeHub({
           value={serverPath}
           onChange={(e) => setServerPath(e.target.value)}
           placeholder="/media/movies/Film (2024)/Film.mkv or /media/music/Artist/Album/01.flac"
-          className="fluent-input flex-1 h-[34px] px-3 text-[13px] font-mono"
+          className="arena-input flex-1 h-[34px] px-3 text-[13px] font-mono"
         />
         <button
           type="submit"
           disabled={inspectingPath || !serverPath.trim()}
-          className="fluent-btn-secondary h-[34px] px-4 text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+          className="arena-btn-secondary h-[34px] px-4 text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
         >
           {inspectingPath ? 'Inspecting…' : 'Inspect File'}
         </button>
@@ -181,12 +181,12 @@ export function IntakeHub({
 
       {/* Drive Headroom & Workspace Readiness Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="fluent-card p-4 space-y-1.5">
+        <div className="arena-card p-4 space-y-1.5">
           <div className="flex items-center justify-between text-[12px] text-muted-foreground">
             <span>/media Headroom</span>
             <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
           </div>
-          <p className="fluent-tabular text-[20px] font-semibold text-foreground">
+          <p className="arena-tabular text-[20px] font-semibold text-foreground">
             {formatGb(dFree)}
           </p>
           <p className="text-[11px] text-muted-foreground font-mono truncate">
@@ -194,12 +194,12 @@ export function IntakeHub({
           </p>
         </div>
 
-        <div className="fluent-card p-4 space-y-1.5">
+        <div className="arena-card p-4 space-y-1.5">
           <div className="flex items-center justify-between text-[12px] text-muted-foreground">
             <span>/staging Workspace</span>
             <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
           </div>
-          <p className="fluent-tabular text-[20px] font-semibold text-foreground">
+          <p className="arena-tabular text-[20px] font-semibold text-foreground">
             {formatGb(cFree)}
           </p>
           <p className="text-[11px] text-muted-foreground">
@@ -210,13 +210,13 @@ export function IntakeHub({
         <button
           type="button"
           onClick={() => onNavigate('video')}
-          className="fluent-card p-4 space-y-1.5 text-left hover:bg-[var(--fluent-layer-1-hover)] transition-colors cursor-pointer"
+          className="arena-card p-4 space-y-1.5 text-left hover:bg-[var(--arena-surface-hover)] arena-transition cursor-pointer"
         >
           <div className="flex items-center justify-between text-[12px] text-muted-foreground">
             <span>Movies &amp; TV Queue</span>
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </div>
-          <p className="fluent-tabular text-[20px] font-semibold text-foreground">
+          <p className="arena-tabular text-[20px] font-semibold text-foreground">
             {videoNeedsRemuxCount}
           </p>
           <p className="text-[11px] text-muted-foreground">
@@ -227,13 +227,13 @@ export function IntakeHub({
         <button
           type="button"
           onClick={() => onNavigate(activeJobsCount > 0 ? 'jobs' : 'music')}
-          className="fluent-card p-4 space-y-1.5 text-left hover:bg-[var(--fluent-layer-1-hover)] transition-colors cursor-pointer"
+          className="arena-card p-4 space-y-1.5 text-left hover:bg-[var(--arena-surface-hover)] arena-transition cursor-pointer"
         >
           <div className="flex items-center justify-between text-[12px] text-muted-foreground">
             <span>{activeJobsCount > 0 ? 'Active FFmpeg Jobs' : 'Music Anomalies'}</span>
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </div>
-          <p className="fluent-tabular text-[20px] font-semibold text-foreground">
+          <p className="arena-tabular text-[20px] font-semibold text-foreground">
             {activeJobsCount > 0 ? activeJobsCount : musicFindingsCount}
           </p>
           <p className="text-[11px] text-muted-foreground">
@@ -243,7 +243,7 @@ export function IntakeHub({
       </div>
 
       {/* System Health Summary */}
-      <div className="fluent-card p-4">
+      <div className="arena-card p-4">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border">
           <div className="flex items-center gap-2">
             <Server className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
@@ -254,7 +254,7 @@ export function IntakeHub({
           <button
             type="button"
             onClick={() => onNavigate('settings')}
-            className="text-[12px] text-[var(--fluent-accent)] hover:underline cursor-pointer"
+            className="text-[12px] text-[var(--arena-fg)] underline underline-offset-2 hover:opacity-80 cursor-pointer"
           >
             Configure integrations
           </button>
@@ -263,7 +263,7 @@ export function IntakeHub({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-3 text-[12px]">
           <div className="flex items-center justify-between gap-2">
             <span className="text-muted-foreground">Jellyfin</span>
-            <FluentStatusBadge
+            <ArenaBadge
               tone={
                 jf?.status === 'connected'
                   ? 'success'
@@ -277,11 +277,11 @@ export function IntakeHub({
                 : jf?.status === 'unreachable'
                   ? 'Unreachable'
                   : 'Unconfigured'}
-            </FluentStatusBadge>
+            </ArenaBadge>
           </div>
           <div className="flex items-center justify-between gap-2">
             <span className="text-muted-foreground">Radarr</span>
-            <FluentStatusBadge
+            <ArenaBadge
               tone={
                 radarr?.status === 'connected'
                   ? 'success'
@@ -295,11 +295,11 @@ export function IntakeHub({
                 : radarr?.status === 'unreachable'
                   ? 'Unreachable'
                   : 'Unconfigured'}
-            </FluentStatusBadge>
+            </ArenaBadge>
           </div>
           <div className="flex items-center justify-between gap-2">
             <span className="text-muted-foreground">Sonarr</span>
-            <FluentStatusBadge
+            <ArenaBadge
               tone={
                 sonarr?.status === 'connected'
                   ? 'success'
@@ -313,32 +313,32 @@ export function IntakeHub({
                 : sonarr?.status === 'unreachable'
                   ? 'Unreachable'
                   : 'Unconfigured'}
-            </FluentStatusBadge>
+            </ArenaBadge>
           </div>
           <div className="flex items-center justify-between gap-2">
             <span className="text-muted-foreground">Control4 SMB</span>
-            <FluentStatusBadge tone={syncStatus?.control4_dirty ? 'warning' : 'success'}>
+            <ArenaBadge tone={syncStatus?.control4_dirty ? 'warning' : 'success'}>
               {syncStatus?.control4_dirty
                 ? `${syncStatus.control4_dirty_count || 1} pending`
                 : 'Synced'}
-            </FluentStatusBadge>
+            </ArenaBadge>
           </div>
         </div>
       </div>
 
       {/* Recent Intake Items */}
-      <div className="fluent-card overflow-hidden">
+      <div className="arena-card overflow-hidden">
         <div className="px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-[14px] font-semibold text-foreground">Recent Media Intake</h2>
           <div className="flex items-center gap-2.5">
-            <span className="fluent-tabular text-[12px] text-muted-foreground">
+            <span className="arena-tabular text-[12px] text-muted-foreground">
               {intakeItems.length} item{intakeItems.length === 1 ? '' : 's'}
             </span>
             {intakeItems.length > 0 && (
               <button
                 type="button"
                 onClick={() => setClearIntakeOpen(true)}
-                className="fluent-btn-secondary h-[30px] px-2.5 text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                className="arena-btn-secondary h-[30px] px-2.5 text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Archive className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Archive &amp; Clear</span>
@@ -349,7 +349,7 @@ export function IntakeHub({
         {clearMessage && (
           <div
             role="status"
-            className="px-4 py-2 border-b border-border text-[12px] text-foreground bg-[var(--fluent-layer-1)]"
+            className="px-4 py-2 border-b border-border text-[12px] text-foreground bg-[var(--arena-surface-subtle)]"
           >
             {clearMessage}
           </div>
@@ -373,17 +373,17 @@ export function IntakeHub({
               </thead>
               <tbody className="divide-y divide-border">
                 {intakeItems.map((item) => (
-                  <tr key={item.intake_id} className="hover:bg-[var(--fluent-layer-1-hover)]">
+                  <tr key={item.intake_id} className="hover:bg-[var(--arena-surface-hover)] arena-transition">
                     <td className="py-2.5 pl-4 pr-3">
                       <div className="flex items-center gap-2 min-w-0">
                         {item.kind === 'video' ? (
                           <FileVideo2
-                            className="h-4 w-4 text-[var(--fluent-accent)] shrink-0"
+                            className="h-4 w-4 text-[var(--arena-fg)] shrink-0"
                             aria-hidden="true"
                           />
                         ) : (
                           <FileAudio2
-                            className="h-4 w-4 text-[var(--fluent-success)] shrink-0"
+                            className="h-4 w-4 text-[var(--arena-green-3)] shrink-0"
                             aria-hidden="true"
                           />
                         )}
@@ -395,11 +395,11 @@ export function IntakeHub({
                     <td className="py-2.5 px-3 text-[12px] text-muted-foreground uppercase">
                       {item.format_detected || item.extension.replace('.', '')}
                     </td>
-                    <td className="py-2.5 px-3 text-right fluent-tabular text-[12px] text-muted-foreground whitespace-nowrap">
+                    <td className="py-2.5 px-3 text-right arena-tabular text-[12px] text-muted-foreground whitespace-nowrap">
                       {formatBytes(item.size_bytes)}
                     </td>
                     <td className="py-2.5 px-3">
-                      <FluentStatusBadge
+                      <ArenaBadge
                         tone={
                           item.status === 'committed'
                             ? 'success'
@@ -409,21 +409,21 @@ export function IntakeHub({
                         }
                       >
                         {item.status}
-                      </FluentStatusBadge>
+                      </ArenaBadge>
                     </td>
                     <td className="py-2.5 pl-3 pr-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => onOpenIntakeItem(item)}
-                          className="fluent-btn-secondary h-[28px] px-2.5 text-[12px] cursor-pointer"
+                          className="arena-btn-secondary h-[28px] px-2.5 text-[12px] cursor-pointer"
                         >
                           {item.kind === 'video' ? 'Stream Planner' : 'Tag & Fix'}
                         </button>
                         <a
                           href={getIntakeDownloadUrl(item.intake_id)}
                           download={item.filename}
-                          className="fluent-btn-secondary h-[28px] w-[28px] inline-flex items-center justify-center"
+                          className="arena-btn-secondary h-[28px] w-[28px] inline-flex items-center justify-center"
                           aria-label={`Download ${item.filename}`}
                         >
                           <Download className="h-3.5 w-3.5" aria-hidden="true" />

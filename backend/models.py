@@ -19,13 +19,19 @@ class MountStatus(BaseModel):
 
 
 class HealthResponse(BaseModel):
-    status: Literal["ok"] = "ok"
+    status: Literal["ok", "degraded"] = "ok"
     service: str = "media-medic"
     app_name: str = "Media Medic"
     short_name: str = "MM"
-    pass_stage: str = "mm-pass-1"
+    pass_stage: str = "mm-pass-16"
     mode: Literal["read-only", "read-write"] = "read-only"
     db_mode: str = "wal"
+    db_ok: bool = True
+    db_readable: bool = True
+    db_writable: bool = True
+    db_error: Optional[str] = None
+    mounts_ok: bool = True
+    required_mounts: list[dict[str, Any]] = Field(default_factory=list)
     mounts: list[MountStatus] = Field(default_factory=list)
 
 
@@ -1008,6 +1014,7 @@ class VideoJobRecord(BaseModel):
     source_path: Optional[str] = None
     target_output_path: Optional[str] = None
     staging_temp_path: Optional[str] = None
+    remux_work_dir: Optional[str] = None
     backup_path: Optional[str] = None
     backup_size_bytes: Optional[int] = None
     backup_deleted_at: Optional[str] = None
@@ -1276,10 +1283,12 @@ class MaintenanceClearRequest(BaseModel):
     note: Optional[str] = Field(default=None, max_length=240)
 
 
+class PipelineSimulateRequest(BaseModel):
+    kind: Literal["tv", "movie"] = "movie"
+    with_telegram: bool = False
 
 
-
-
-
-
-
+class SshReenableRequest(BaseModel):
+    host: Optional[str] = Field(default=None, max_length=128)
+    port: Optional[int] = Field(default=None, ge=1, le=65535)
+    wait_seconds: float = Field(default=3.0, ge=0.0, le=10.0)

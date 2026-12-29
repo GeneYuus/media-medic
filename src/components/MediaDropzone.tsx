@@ -82,8 +82,8 @@ export function MediaDropzone({
         onDragLeave={() => setDraggingOver(false)}
         onDrop={handleDrop}
         className={cn(
-          'fluent-card px-4 py-3 flex flex-wrap items-center justify-between gap-3 transition-colors',
-          draggingOver && 'border-[var(--fluent-accent)] bg-[var(--fluent-accent-surface)]',
+          'arena-card px-4 py-3 flex flex-wrap items-center justify-between gap-3 arena-transition',
+          draggingOver && 'border-[var(--arena-border-strong)] bg-[var(--arena-surface-subtle)]',
           className,
         )}
       >
@@ -97,7 +97,7 @@ export function MediaDropzone({
           aria-label="Browse media files to upload"
         />
         <div className="flex items-center gap-3 min-w-0">
-          <div className="h-8 w-8 rounded-[6px] bg-[var(--fluent-accent-surface)] text-[var(--fluent-accent)] flex items-center justify-center shrink-0">
+          <div className="h-8 w-8 rounded-[3px] border border-[var(--arena-border)] bg-[var(--arena-bg)] text-[var(--arena-fg)] flex items-center justify-center shrink-0">
             <Upload className="h-4 w-4" aria-hidden="true" />
           </div>
           <div className="min-w-0">
@@ -113,10 +113,10 @@ export function MediaDropzone({
           type="button"
           disabled={uploading}
           onClick={() => inputRef.current?.click()}
-          className="fluent-btn-secondary h-[32px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+          className="arena-btn-secondary h-[32px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
         >
           <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-          <span className="fluent-tabular">
+          <span className="arena-tabular">
             {uploading && progress
               ? `Uploading ${progress.percent.toFixed(0)}%`
               : uploading
@@ -138,10 +138,10 @@ export function MediaDropzone({
         onDragLeave={() => setDraggingOver(false)}
         onDrop={handleDrop}
         className={cn(
-          'fluent-card p-6 sm:p-7 border-dashed transition-colors',
+          'arena-card p-6 sm:p-7 border-dashed arena-transition',
           draggingOver
-            ? 'border-[var(--fluent-accent)] bg-[var(--fluent-accent-surface)]'
-            : 'border-border-strong hover:border-[var(--fluent-accent)]/60',
+            ? 'border-[var(--arena-fg)] bg-[var(--arena-surface-subtle)]'
+            : 'border-border-strong hover:border-[var(--arena-fg)]/60',
         )}
       >
         <input
@@ -156,7 +156,7 @@ export function MediaDropzone({
 
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
           <div className="flex items-start gap-4 min-w-0">
-            <div className="h-11 w-11 rounded-[8px] bg-[var(--fluent-accent-surface)] border border-[var(--fluent-accent-border)] text-[var(--fluent-accent)] flex items-center justify-center shrink-0">
+            <div className="h-11 w-11 rounded-[3px] bg-[var(--arena-bg)] border border-[var(--arena-border-strong)] text-[var(--arena-fg)] flex items-center justify-center shrink-0">
               <Upload className="h-5 w-5" aria-hidden="true" />
             </div>
             <div className="space-y-1 min-w-0">
@@ -168,12 +168,12 @@ export function MediaDropzone({
               </p>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-[12px] text-muted-foreground">
                 <span className="inline-flex items-center gap-1.5">
-                  <FileVideo2 className="h-3.5 w-3.5 text-[var(--fluent-accent)]" aria-hidden="true" />
+                  <FileVideo2 className="h-3.5 w-3.5 text-[var(--arena-fg)]" aria-hidden="true" />
                   <span>MKV · MP4 · MOV · AVI · TS · M4V</span>
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="inline-flex items-center gap-1.5">
-                  <FileAudio2 className="h-3.5 w-3.5 text-[var(--fluent-success)]" aria-hidden="true" />
+                  <FileAudio2 className="h-3.5 w-3.5 text-[var(--arena-green-3)]" aria-hidden="true" />
                   <span>FLAC · MP3 · M4A · DSF · WAV · OGG · OPUS</span>
                 </span>
               </div>
@@ -184,10 +184,10 @@ export function MediaDropzone({
             type="button"
             disabled={uploading}
             onClick={() => inputRef.current?.click()}
-            className="fluent-btn-primary h-[36px] px-4 text-[13px] inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            className="arena-btn-primary h-[36px] px-4 text-[13px] inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
             <FolderOpen className="h-4 w-4" aria-hidden="true" />
-            <span className="fluent-tabular">
+            <span className="arena-tabular">
               {uploading && progress
                 ? `Uploading ${progress.percent.toFixed(0)}%`
                 : uploading
@@ -206,10 +206,10 @@ export function MediaDropzone({
               type="button"
               onClick={onScanVideos}
               disabled={busyActions?.videoScan}
-              className="fluent-btn-secondary h-[40px] px-3.5 text-[13px] font-medium inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-50"
+              className="arena-btn-secondary h-[40px] px-3.5 text-[13px] font-medium inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-50"
             >
               <ScanSearch
-                className={cn('h-4 w-4 text-[var(--fluent-accent)]', busyActions?.videoScan && 'animate-spin')}
+                className={cn('h-4 w-4 text-[var(--arena-fg)]', busyActions?.videoScan && 'animate-spin')}
                 aria-hidden="true"
               />
               <span>{busyActions?.videoScan ? 'Scanning Video…' : 'Scan Movies & TV'}</span>
@@ -220,10 +220,10 @@ export function MediaDropzone({
               type="button"
               onClick={onScanMusic}
               disabled={busyActions?.musicScan}
-              className="fluent-btn-secondary h-[40px] px-3.5 text-[13px] font-medium inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-50"
+              className="arena-btn-secondary h-[40px] px-3.5 text-[13px] font-medium inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-50"
             >
               <RefreshCw
-                className={cn('h-4 w-4 text-[var(--fluent-success)]', busyActions?.musicScan && 'animate-spin')}
+                className={cn('h-4 w-4 text-[var(--arena-green-3)]', busyActions?.musicScan && 'animate-spin')}
                 aria-hidden="true"
               />
               <span>{busyActions?.musicScan ? 'Scanning Music…' : 'Scan Music Library'}</span>
@@ -234,10 +234,10 @@ export function MediaDropzone({
               type="button"
               onClick={onSyncArr}
               disabled={busyActions?.arrSync}
-              className="fluent-btn-secondary h-[40px] px-3.5 text-[13px] font-medium inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-50"
+              className="arena-btn-secondary h-[40px] px-3.5 text-[13px] font-medium inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-50"
             >
               <RefreshCw
-                className={cn('h-4 w-4 text-[var(--fluent-accent)]', busyActions?.arrSync && 'animate-spin')}
+                className={cn('h-4 w-4 text-[var(--arena-fg)]', busyActions?.arrSync && 'animate-spin')}
                 aria-hidden="true"
               />
               <span>{busyActions?.arrSync ? 'Syncing Arr…' : 'Sync Radarr / Sonarr'}</span>
@@ -248,10 +248,10 @@ export function MediaDropzone({
               type="button"
               onClick={onRunMusicAudit}
               disabled={busyActions?.musicAudit}
-              className="fluent-btn-secondary h-[40px] px-3.5 text-[13px] font-medium inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-50"
+              className="arena-btn-secondary h-[40px] px-3.5 text-[13px] font-medium inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-50"
             >
               <ShieldCheck
-                className={cn('h-4 w-4 text-[var(--fluent-warning)]', busyActions?.musicAudit && 'animate-spin')}
+                className={cn('h-4 w-4 text-[var(--arena-alert)]', busyActions?.musicAudit && 'animate-spin')}
                 aria-hidden="true"
               />
               <span>{busyActions?.musicAudit ? 'Auditing…' : 'Run Music Audit'}</span>
@@ -322,17 +322,17 @@ export function GlobalDragOverlay({
   return (
     <div
       aria-live="polite"
-      className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-black/50 backdrop-blur-md"
+      className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-black/55"
     >
-      <div className="fluent-acrylic rounded-[12px] border-2 border-dashed border-[var(--fluent-accent)] px-10 py-10 max-w-[460px] w-full text-center space-y-3">
-        <div className="mx-auto h-12 w-12 rounded-[10px] bg-[var(--fluent-accent-surface)] text-[var(--fluent-accent)] flex items-center justify-center">
+      <div className="arena-panel rounded-[3px] border-2 border-dashed border-[var(--arena-fg)] px-10 py-10 max-w-[460px] w-full text-center space-y-3">
+        <div className="mx-auto h-12 w-12 rounded-[3px] border border-[var(--arena-border)] bg-[var(--arena-surface)] text-[var(--arena-fg)] flex items-center justify-center">
           <Upload className="h-6 w-6" aria-hidden="true" />
         </div>
         <h2 className="text-[18px] font-semibold text-foreground">
           Drop to Inspect in Media Medic
         </h2>
         <p className="text-[13px] text-muted-foreground">
-          Release to stream directly to <code className="fluent-tabular">/staging/intake</code> and open the interactive planner.
+          Release to stream directly to <code className="arena-tabular">/staging/intake</code> and open the interactive planner.
         </p>
       </div>
     </div>

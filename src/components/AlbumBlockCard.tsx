@@ -1,5 +1,7 @@
 import {ChevronDown, ChevronRight} from 'lucide-react';
+import {AnimatePresence, motion} from 'motion/react';
 import type {AlbumBlock, IssueType} from '../lib/api';
+import {settingsPanelVariants} from '../lib/motion';
 import {
   cn,
   formatBitrate,
@@ -39,7 +41,7 @@ export function AlbumBlockCard({
     <article
       data-stagger-slot={staggerSlot}
       className={cn(
-        'archival-list-item archival-card archival-tab-transition bg-surface',
+        'archival-list-item archival-card arena-transition bg-surface',
         expanded && 'border-border-strong bg-background',
         nested && 'bg-background',
       )}
@@ -54,7 +56,7 @@ export function AlbumBlockCard({
             ? `Hide tracks for album ${block.album} by ${block.album_artist}`
             : `Inspect tracks for album ${block.album} by ${block.album_artist}`
         }
-        className="archival-tab-transition flex w-full items-start justify-between gap-4 px-4 py-3.5 text-left hover:bg-surface-elevated/60 cursor-pointer"
+        className="arena-transition flex w-full items-start justify-between gap-4 px-4 py-3.5 text-left hover:bg-surface-elevated/60 cursor-pointer"
       >
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
@@ -122,13 +124,15 @@ export function AlbumBlockCard({
       </button>
 
       {/* Layer 2: In-place progressive disclosure (raw paths, Artist vs Album Artist, format/bitrate) */}
-      <div
-        className="archival-disclosure"
-        data-open={expanded ? 'true' : 'false'}
-        aria-hidden={!expanded}
-      >
-        <div className="archival-disclosure-inner">
-          <div className="border-t border-border-side bg-background px-4 py-3.5 space-y-3.5">
+      <AnimatePresence initial={false}>
+        {expanded && (
+          <motion.div
+            variants={settingsPanelVariants}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+          >
+            <div className="border-t border-border-side bg-background px-4 py-3.5 space-y-3.5">
             {/* Diagnostic summary */}
             <div className="grid grid-cols-1 gap-3 text-[12px] md:grid-cols-2">
               <div className="space-y-1">
@@ -246,9 +250,10 @@ export function AlbumBlockCard({
                 </tbody>
               </table>
             </div>
-          </div>
-        </div>
-      </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </article>
   );
 }

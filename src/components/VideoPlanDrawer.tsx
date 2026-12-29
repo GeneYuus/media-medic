@@ -22,7 +22,9 @@ import {
   type VideoFileRecord,
   type VideoPlanResponse,
 } from '../lib/api';
-import {FluentStatusBadge, FluentToggleSwitch} from './FluentControls';
+import {motion} from 'motion/react';
+import {backdropVariants, glassModalVariants} from '../lib/motion';
+import {ArenaBadge, ArenaSwitch} from './ArenaControls';
 
 const ORIGIN_LANGUAGE_OPTIONS = [
   {code: 'eng', label: 'English (eng)'},
@@ -217,18 +219,26 @@ export function VideoPlanDrawer({
   const droppedStreams = plan?.dropped_streams || [];
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/55 backdrop-blur-xs">
-      <div
+    <motion.div
+      variants={backdropVariants}
+      initial="hidden"
+      animate="visible"
+      className="fixed inset-0 z-50 flex justify-end bg-black/55"
+    >
+      <motion.div
         role="dialog"
         aria-modal="true"
         aria-label="Interactive Stream Planner"
-        className="fluent-acrylic w-full max-w-[760px] h-full flex flex-col rounded-l-[12px] overflow-hidden"
+        variants={glassModalVariants}
+        initial="hidden"
+        animate="visible"
+        className="arena-panel w-full max-w-[760px] h-full flex flex-col border-l border-[var(--arena-border)] overflow-hidden"
       >
         {/* Header */}
         <div className="px-5 py-4 border-b border-border space-y-3 shrink-0">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="h-9 w-9 rounded-[8px] bg-[var(--fluent-accent-surface)] text-[var(--fluent-accent)] flex items-center justify-center shrink-0">
+              <div className="h-9 w-9 rounded-[3px] border border-[var(--arena-border)] bg-[var(--arena-surface)] text-[var(--arena-fg)] flex items-center justify-center shrink-0">
                 <Film className="h-4 w-4" aria-hidden="true" />
               </div>
               <div className="min-w-0">
@@ -245,17 +255,17 @@ export function VideoPlanDrawer({
               type="button"
               onClick={onClose}
               aria-label="Close stream planner"
-              className="fluent-btn-secondary h-8 w-8 inline-flex items-center justify-center shrink-0 cursor-pointer"
+              className="arena-btn-secondary h-8 w-8 inline-flex items-center justify-center shrink-0 cursor-pointer"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
 
           {batchCount > 1 && onSelectBatchIndex && (
-            <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-[6px] bg-[var(--fluent-layer-1)] border border-border text-[12px]">
+            <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-[3px] bg-[var(--arena-surface)] border border-border text-[12px]">
               <span className="text-muted-foreground">
                 Intake Batch{' '}
-                <strong className="fluent-tabular text-foreground">
+                <strong className="arena-tabular text-foreground">
                   {batchIndex + 1} / {batchCount}
                 </strong>
               </span>
@@ -264,7 +274,7 @@ export function VideoPlanDrawer({
                   type="button"
                   disabled={batchIndex <= 0}
                   onClick={() => onSelectBatchIndex(batchIndex - 1)}
-                  className="fluent-btn-secondary h-6 w-6 inline-flex items-center justify-center cursor-pointer disabled:opacity-40"
+                  className="arena-btn-secondary h-6 w-6 inline-flex items-center justify-center cursor-pointer disabled:opacity-40"
                   aria-label="Previous file"
                 >
                   <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
@@ -273,7 +283,7 @@ export function VideoPlanDrawer({
                   type="button"
                   disabled={batchIndex >= batchCount - 1}
                   onClick={() => onSelectBatchIndex(batchIndex + 1)}
-                  className="fluent-btn-secondary h-6 w-6 inline-flex items-center justify-center cursor-pointer disabled:opacity-40"
+                  className="arena-btn-secondary h-6 w-6 inline-flex items-center justify-center cursor-pointer disabled:opacity-40"
                   aria-label="Next file"
                 >
                   <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -284,27 +294,27 @@ export function VideoPlanDrawer({
 
           {/* Status & Foreign Film Shield Row */}
           <div className="flex flex-wrap items-center gap-2">
-            <FluentStatusBadge tone={rokuTone(plan?.roku_status || video?.roku_status)}>
+            <ArenaBadge tone={rokuTone(plan?.roku_status || video?.roku_status)}>
               {rokuLabel(plan?.roku_status || video?.roku_status)}
-            </FluentStatusBadge>
+            </ArenaBadge>
 
             {(video?.is_foreign_film || plan?.origin?.is_foreign_film) && (
-              <FluentStatusBadge tone="info">
+              <ArenaBadge tone="info">
                 <Shield className="h-3 w-3" aria-hidden="true" />
                 <span>
                   Foreign Protected · {video?.origin_lang_name || plan?.origin?.origin_lang}
                 </span>
-              </FluentStatusBadge>
+              </ArenaBadge>
             )}
 
             {plan?.video_plan && (
-              <FluentStatusBadge
+              <ArenaBadge
                 tone={plan.video_plan.action === 'copy' ? 'info' : 'danger'}
               >
                 {plan.video_plan.action === 'copy'
                   ? 'Lossless -c:v copy'
                   : `Transcode -> ${plan.video_plan.target_codec || 'H.264'}`}
-              </FluentStatusBadge>
+              </ArenaBadge>
             )}
           </div>
         </div>
@@ -312,7 +322,7 @@ export function VideoPlanDrawer({
         {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
           {/* Origin Language Override / Unlock Review Required */}
-          <div className="fluent-card p-3.5 space-y-2.5">
+          <div className="arena-card p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-[13px] font-semibold text-foreground">
@@ -329,7 +339,7 @@ export function VideoPlanDrawer({
                   aria-label="Origin language"
                   value={selectedLang}
                   onChange={(e) => setSelectedLang(e.target.value)}
-                  className="fluent-input h-[32px] px-2.5 text-[12px]"
+                  className="arena-input h-[32px] px-2.5 text-[12px]"
                 >
                   {ORIGIN_LANGUAGE_OPTIONS.map((opt) => (
                     <option key={opt.code} value={opt.code}>
@@ -341,7 +351,7 @@ export function VideoPlanDrawer({
                   type="button"
                   disabled={confirmingOrigin}
                   onClick={() => void handleConfirmOrigin()}
-                  className="fluent-btn-secondary h-[32px] px-3 text-[12px] font-medium whitespace-nowrap cursor-pointer disabled:opacity-50"
+                  className="arena-btn-secondary h-[32px] px-3 text-[12px] font-medium whitespace-nowrap cursor-pointer disabled:opacity-50"
                 >
                   {confirmingOrigin ? 'Saving…' : 'Confirm Origin'}
                 </button>
@@ -349,9 +359,9 @@ export function VideoPlanDrawer({
             </div>
           </div>
 
-          {/* Interactive Fluent Toggle Controls */}
-          <div className="fluent-card p-4 space-y-3.5">
-            <FluentToggleSwitch
+          {/* Interactive Arena Toggle Controls */}
+          <div className="arena-card p-4 space-y-3.5">
+            <ArenaSwitch
               checked={defaultOriginal}
               onChange={setDefaultOriginal}
               label="Default Audio: Original Language"
@@ -362,7 +372,7 @@ export function VideoPlanDrawer({
               }
             />
             <div className="border-t border-border pt-3">
-              <FluentToggleSwitch
+              <ArenaSwitch
                 checked={keepLossless}
                 onChange={setKeepLossless}
                 label="Preserve Lossless Audio for HTPC"
@@ -371,7 +381,7 @@ export function VideoPlanDrawer({
             </div>
             {plan?.video_transcode_needed && (
               <div className="border-t border-border pt-3">
-                <FluentToggleSwitch
+                <ArenaSwitch
                   checked={allowTranscode}
                   onChange={setAllowTranscode}
                   label="Allow Video Transcode (Opt-in)"
@@ -384,10 +394,10 @@ export function VideoPlanDrawer({
           {/* Side-by-Side Current Streams vs Planned Roku Output */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {/* Current Streams */}
-            <div className="fluent-card p-3.5 space-y-2.5">
+            <div className="arena-card p-3.5 space-y-2.5">
               <div className="flex items-center justify-between">
                 <h3 className="text-[12px] font-semibold text-foreground">Current Streams</h3>
-                <span className="fluent-tabular text-[11px] text-muted-foreground">
+                <span className="arena-tabular text-[11px] text-muted-foreground">
                   {currentStreams.length} track{currentStreams.length === 1 ? '' : 's'}
                 </span>
               </div>
@@ -406,7 +416,7 @@ export function VideoPlanDrawer({
                     >
                       <div className="min-w-0">
                         <div className="font-medium text-foreground">
-                          <span className="fluent-tabular text-muted-foreground mr-1.5">
+                          <span className="arena-tabular text-muted-foreground mr-1.5">
                             #{s.stream_index}
                           </span>
                           <span className="uppercase">{s.codec_name}</span>
@@ -422,7 +432,7 @@ export function VideoPlanDrawer({
                         </div>
                       </div>
                       {s.is_default && (
-                        <span className="text-[10px] text-[var(--fluent-accent)] font-medium shrink-0">
+                        <span className="text-[10px] text-[var(--arena-fg)] font-medium shrink-0">
                           Default
                         </span>
                       )}
@@ -433,10 +443,10 @@ export function VideoPlanDrawer({
             </div>
 
             {/* Planned Roku Output */}
-            <div className="fluent-card p-3.5 space-y-2.5">
+            <div className="arena-card p-3.5 space-y-2.5">
               <div className="flex items-center justify-between">
                 <h3 className="text-[12px] font-semibold text-foreground">Planned Roku Output</h3>
-                <ArrowRight className="h-3.5 w-3.5 text-[var(--fluent-accent)]" aria-hidden="true" />
+                <ArrowRight className="h-3.5 w-3.5 text-[var(--arena-fg)]" aria-hidden="true" />
               </div>
 
               {loading && !plan ? (
@@ -444,7 +454,7 @@ export function VideoPlanDrawer({
               ) : (
                 <div className="space-y-2.5 text-[12px]">
                   {plan?.video_plan && (
-                    <div className="px-2.5 py-2 rounded-[6px] bg-[var(--fluent-layer-1)] border border-border">
+                    <div className="px-2.5 py-2 rounded-[3px] bg-[var(--arena-bg)] border border-border">
                       <div className="font-medium text-foreground">
                         Video: {plan.video_plan.action === 'copy' ? 'Direct Copy (-c:v copy)' : `Encode (${plan.video_plan.target_codec || 'H.264'})`}
                       </div>
@@ -471,7 +481,7 @@ export function VideoPlanDrawer({
                             </div>
                           </div>
                           {a.is_default && (
-                            <span className="text-[10px] text-[var(--fluent-success)] font-medium shrink-0">
+                            <span className="text-[10px] text-[var(--arena-green-3)] font-medium shrink-0">
                               Default
                             </span>
                           )}
@@ -512,7 +522,7 @@ export function VideoPlanDrawer({
           </div>
 
           {/* Preflight Staging & Space Check */}
-          <div className="fluent-card p-3.5 flex flex-wrap items-center justify-between gap-3 text-[12px]">
+          <div className="arena-card p-3.5 flex flex-wrap items-center justify-between gap-3 text-[12px]">
             <div className="flex items-center gap-2.5">
               <HardDrive className="h-4 w-4 text-muted-foreground shrink-0" aria-hidden="true" />
               <div>
@@ -522,13 +532,13 @@ export function VideoPlanDrawer({
                     (ALWAYS_USE_STAGING={preflight?.always_use_staging === false ? 'false' : 'true'})
                   </span>
                 </div>
-                <div className="text-[11px] text-muted-foreground fluent-tabular">
+                <div className="text-[11px] text-muted-foreground arena-tabular">
                   Estimated: {formatBytes(preflight?.estimated_output_bytes ?? video?.size_bytes)} ·
                   Required Free: {preflight?.required_free_gb?.toFixed(2) ?? '—'} GB
                 </div>
               </div>
             </div>
-            <FluentStatusBadge
+            <ArenaBadge
               tone={preflight?.sufficient_space === false ? 'danger' : 'success'}
             >
               {preflight?.sufficient_space === false ? (
@@ -537,18 +547,18 @@ export function VideoPlanDrawer({
                 <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
               )}
               <span>{preflight?.sufficient_space === false ? 'Low Space' : 'Preflight OK'}</span>
-            </FluentStatusBadge>
+            </ArenaBadge>
           </div>
 
           {/* Intake Move-to-Library Controls */}
           {intakeId && (
-            <div className="fluent-card p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="arena-card p-3.5 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2 text-[12px]">
-                <FolderInput className="h-4 w-4 text-[var(--fluent-accent)]" aria-hidden="true" />
+                <FolderInput className="h-4 w-4 text-[var(--arena-fg)]" aria-hidden="true" />
                 <span className="font-medium text-foreground">Commit Intake to Library</span>
               </div>
               {committedPath ? (
-                <span className="text-[12px] text-[var(--fluent-success)] font-mono truncate max-w-[320px]">
+                <span className="text-[12px] text-[var(--arena-green-3)] font-mono truncate max-w-[320px]">
                   Moved: {committedPath}
                 </span>
               ) : (
@@ -557,7 +567,7 @@ export function VideoPlanDrawer({
                     aria-label="Target video library"
                     value={commitLib}
                     onChange={(e) => setCommitLib(e.target.value as 'movies' | 'tv')}
-                    className="fluent-input h-[30px] px-2 text-[12px]"
+                    className="arena-input h-[30px] px-2 text-[12px]"
                   >
                     <option value="movies">/media/movies</option>
                     <option value="tv">/media/tv</option>
@@ -566,7 +576,7 @@ export function VideoPlanDrawer({
                     type="button"
                     disabled={committing}
                     onClick={() => void handleCommitToLibrary()}
-                    className="fluent-btn-secondary h-[30px] px-3 text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                    className="arena-btn-secondary h-[30px] px-3 text-[12px] font-medium cursor-pointer disabled:opacity-50"
                   >
                     {committing ? 'Moving…' : 'Move to Library'}
                   </button>
@@ -577,13 +587,13 @@ export function VideoPlanDrawer({
         </div>
 
         {/* Footer Actions */}
-        <div className="px-5 py-3.5 border-t border-border flex flex-wrap items-center justify-between gap-2 shrink-0 bg-[var(--fluent-canvas)]/45">
+        <div className="px-5 py-3.5 border-t border-border flex flex-wrap items-center justify-between gap-2 shrink-0 bg-[var(--arena-surface)]">
           <div className="flex items-center gap-2">
             {intakeId && (
               <a
                 href={getIntakeDownloadUrl(intakeId)}
                 download={intakeFilename || 'video.mkv'}
-                className="fluent-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
+                className="arena-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Download className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Download</span>
@@ -595,7 +605,7 @@ export function VideoPlanDrawer({
             type="button"
             disabled={queueing || reviewLocked || transcodeLocked || preflight?.sufficient_space === false}
             onClick={() => void handleQueueRemux()}
-            className="fluent-btn-primary h-[34px] px-4 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-45"
+            className="arena-btn-primary h-[34px] px-4 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-45"
           >
             <Play className="h-3.5 w-3.5" aria-hidden="true" />
             <span>
@@ -607,7 +617,7 @@ export function VideoPlanDrawer({
             </span>
           </button>
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }

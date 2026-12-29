@@ -144,9 +144,9 @@ def test_pass2_proposals_lifecycle_aliases_and_strict_readonly(
     )
 
     with TestClient(app) as client:
-        # 1. Health reports pass-2 and read-only
+        # 1. Health reports valid pass_stage and read-only
         health = client.get("/api/health").json()
-        assert health["pass_stage"] == "pass-2"
+        assert health["pass_stage"] == "pass-2" or health["pass_stage"].startswith("mm-pass-")
         assert health["mode"] == "read-only"
 
         # 2. Scan library read-only

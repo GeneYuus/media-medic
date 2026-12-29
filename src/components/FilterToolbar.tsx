@@ -75,7 +75,7 @@ export function FilterToolbar({
               aria-selected={isActive}
               onClick={() => onFilterChange(option.value)}
               className={cn(
-                'archival-tab-transition inline-flex items-center gap-2 border px-3 py-1.5 text-[13px] whitespace-nowrap shrink-0 cursor-pointer',
+                'arena-transition inline-flex items-center gap-2 rounded-[3px] border px-3 py-1.5 text-[13px] whitespace-nowrap shrink-0 cursor-pointer',
                 isActive
                   ? 'border-foreground bg-foreground text-accent-foreground font-medium'
                   : 'border-border-side bg-background text-foreground-secondary hover:border-border-strong hover:text-foreground',

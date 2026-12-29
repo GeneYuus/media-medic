@@ -8,7 +8,7 @@ import {
   triggerJellyfinSync,
   type SyncStatusResponse,
 } from '../lib/api';
-import {fadeVariants} from '../lib/motion';
+import {viewCrossfadeVariants} from '../lib/motion';
 import {cn} from '../lib/utils';
 
 interface SyncStatusBarProps {
@@ -113,7 +113,7 @@ export function SyncStatusBar({syncVersion}: SyncStatusBarProps) {
             onClick={() => void handleTriggerJellyfin()}
             disabled={syncing}
             className={cn(
-              'inline-flex items-center gap-2 border px-3.5 py-1.5 text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors',
+              'inline-flex items-center gap-2 rounded-[3px] border px-3.5 py-1.5 text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer arena-transition',
               status?.jellyfin_configured
                 ? 'border-accent bg-accent text-accent-foreground hover:opacity-90 disabled:opacity-60'
                 : 'border-border-strong bg-background text-foreground hover:border-foreground disabled:opacity-60',
@@ -130,17 +130,17 @@ export function SyncStatusBar({syncVersion}: SyncStatusBarProps) {
             {feedback ? (
               <motion.span
                 key={feedback.text}
-                variants={fadeVariants}
-                initial="initial"
-                animate="animate"
+                variants={viewCrossfadeVariants}
+                initial="hidden"
+                animate="visible"
                 role={feedback.tone === 'error' ? 'alert' : 'status'}
                 title={feedback.text}
                 className={cn(
                   'block truncate max-w-[560px] tabular-nums',
                   feedback.tone === 'success'
-                    ? 'text-[var(--fluent-success)]'
+                    ? 'text-[var(--arena-green-3)]'
                     : feedback.tone === 'error'
-                      ? 'text-[var(--fluent-danger)]'
+                      ? 'text-[var(--arena-red-3)]'
                       : 'text-foreground',
                 )}
               >
@@ -150,16 +150,16 @@ export function SyncStatusBar({syncVersion}: SyncStatusBarProps) {
               <span
                 role="alert"
                 title={status.jellyfin_error}
-                className="block truncate max-w-[560px] text-[var(--fluent-danger)]"
+                className="block truncate max-w-[560px] text-[var(--arena-red-3)]"
               >
                 {status.jellyfin_error}
               </span>
             ) : (
               <motion.span
                 key="jellyfin-meta"
-                variants={fadeVariants}
-                initial="initial"
-                animate="animate"
+                variants={viewCrossfadeVariants}
+                initial="hidden"
+                animate="visible"
                 className="inline-flex items-center gap-2 truncate max-w-[560px]"
               >
                 <span className="truncate">
@@ -188,7 +188,7 @@ export function SyncStatusBar({syncVersion}: SyncStatusBarProps) {
         {/* Right: Control4 Clean Music DB Rebuild Trigger */}
         <div className="flex items-center gap-3 shrink-0">
           {c4Dirty && (
-            <span className="font-mono text-[11px] tabular-nums text-[var(--fluent-warning)] whitespace-nowrap">
+            <span className="font-mono text-[11px] tabular-nums text-[var(--arena-alert)] whitespace-nowrap">
               C4 ({status?.control4_dirty_count || 1} pending)
             </span>
           )}
@@ -196,7 +196,7 @@ export function SyncStatusBar({syncVersion}: SyncStatusBarProps) {
             type="button"
             disabled={rebuildingC4}
             onClick={() => void handleTriggerC4Rebuild()}
-            className="inline-flex items-center gap-1.5 border border-border-side bg-background px-2.5 py-1 text-[12px] font-medium text-foreground hover:border-border-strong cursor-pointer whitespace-nowrap disabled:opacity-60"
+            className="arena-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium cursor-pointer whitespace-nowrap disabled:opacity-60"
           >
             <span>{rebuildingC4 ? 'Starting Rebuild…' : 'Rebuild Control4 Music DB'}</span>
           </button>

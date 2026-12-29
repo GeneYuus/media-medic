@@ -13,13 +13,13 @@ import {
   X,
 } from 'lucide-react';
 import {useCallback, useEffect, useMemo, useState} from 'react';
-import {BulkActionBar, FluentCheckbox} from '../components/BulkActionBar';
+import {ArenaCheckbox, BulkActionBar} from '../components/BulkActionBar';
 import {
-  FluentExpander,
-  FluentSegmentedControl,
-  FluentStatusBadge,
-  FluentToggleSwitch,
-} from '../components/FluentControls';
+  ArenaBadge,
+  ArenaDisclosure,
+  ArenaSegmentedControl,
+  ArenaSwitch,
+} from '../components/ArenaControls';
 import {MediaDropzone, type ActiveUploadProgress} from '../components/MediaDropzone';
 import {useActivity} from '../context/ActivityContext';
 import {useMultiSelect} from '../hooks/useMultiSelect';
@@ -579,7 +579,7 @@ export function VideoHubOverview({
             type="button"
             disabled={scanning}
             onClick={() => void handleScan()}
-            className="fluent-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+            className="arena-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
           >
             <ScanSearch className={cn('h-3.5 w-3.5', scanning && 'animate-spin')} aria-hidden="true" />
             <span>{scanning ? 'Scanning…' : 'Scan Movies & TV'}</span>
@@ -589,7 +589,7 @@ export function VideoHubOverview({
             type="button"
             disabled={syncingArr}
             onClick={() => void handleSyncArr()}
-            className="fluent-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+            className="arena-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={cn('h-3.5 w-3.5', syncingArr && 'animate-spin')} aria-hidden="true" />
             <span>{syncingArr ? 'Syncing…' : 'Sync Arr'}</span>
@@ -607,7 +607,7 @@ export function VideoHubOverview({
 
       {/* Segmented Status Filters */}
       <div className="overflow-x-auto pb-1">
-        <FluentSegmentedControl
+        <ArenaSegmentedControl
           options={filterOptions}
           value={filter}
           onChange={setFilter}
@@ -616,7 +616,7 @@ export function VideoHubOverview({
       </div>
 
       {/* Video Inspector Table */}
-      <div className="fluent-card overflow-hidden">
+      <div className="arena-card overflow-hidden">
         {loading ? (
           <div className="p-6 text-[13px] text-muted-foreground">Loading video inspector…</div>
         ) : videos.length === 0 ? (
@@ -633,7 +633,7 @@ export function VideoHubOverview({
             <button
               type="button"
               onClick={() => void handleScan()}
-              className="fluent-btn-primary h-[34px] px-4 text-[12px] cursor-pointer"
+              className="arena-btn-primary h-[34px] px-4 text-[12px] cursor-pointer"
             >
               Scan Movies &amp; TV
             </button>
@@ -641,8 +641,8 @@ export function VideoHubOverview({
         ) : (
           <>
             {/* Compact Inline Command Bar */}
-            <div className="px-4 py-2.5 border-b border-border flex flex-wrap items-center justify-between gap-2.5 bg-[var(--fluent-canvas)]/35">
-              <div className="flex items-center gap-2 text-[12px] text-muted-foreground fluent-tabular">
+            <div className="px-4 py-2.5 border-b border-border flex flex-wrap items-center justify-between gap-2.5 bg-[var(--arena-bg)]">
+              <div className="flex items-center gap-2 text-[12px] text-muted-foreground arena-tabular">
                 <span>
                   {videos.length} video{videos.length === 1 ? '' : 's'}
                 </span>
@@ -667,7 +667,7 @@ export function VideoHubOverview({
                   type="button"
                   disabled={headerTargetIds.length === 0 || bulkBusy}
                   onClick={handleToggleHeaderSelectAll}
-                  className="fluent-btn-secondary h-[30px] px-2.5 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                  className="arena-btn-secondary h-[30px] px-2.5 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
                 >
                   {headerAllSelected ? (
                     <>
@@ -675,7 +675,7 @@ export function VideoHubOverview({
                       <span>Clear Selection</span>
                     </>
                   ) : (
-                    <span className="fluent-tabular">
+                    <span className="arena-tabular">
                       Select All ({headerTargetIds.length})
                     </span>
                   )}
@@ -686,7 +686,7 @@ export function VideoHubOverview({
                     type="button"
                     disabled={bulkBusy}
                     onClick={selection.clear}
-                    className="fluent-btn-secondary h-[30px] px-2.5 text-[12px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                    className="arena-btn-secondary h-[30px] px-2.5 text-[12px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer disabled:opacity-40"
                   >
                     <X className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Clear Selection</span>
@@ -697,10 +697,10 @@ export function VideoHubOverview({
                   type="button"
                   disabled={selectedRemuxable.length === 0 || bulkBusy}
                   onClick={() => void handleBulkQueueRemux()}
-                  className="fluent-btn-primary h-[30px] px-3 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                  className="arena-btn-primary h-[30px] px-3 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
                 >
                   <Play className="h-3 w-3" aria-hidden="true" />
-                  <span className="fluent-tabular">
+                  <span className="arena-tabular">
                     Queue Selected ({selectedRemuxable.length})
                   </span>
                 </button>
@@ -709,10 +709,10 @@ export function VideoHubOverview({
                     type="button"
                     disabled={bulkBusy}
                     onClick={() => setOriginPickerOpen(true)}
-                    className="fluent-btn-secondary h-[30px] px-3 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                    className="arena-btn-secondary h-[30px] px-3 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
                   >
                     <Globe className="h-3 w-3" aria-hidden="true" />
-                    <span className="fluent-tabular">
+                    <span className="arena-tabular">
                       Confirm Origin ({selectedReviewRequired.length})
                     </span>
                   </button>
@@ -722,10 +722,10 @@ export function VideoHubOverview({
                     type="button"
                     disabled={bulkBusy}
                     onClick={() => void handleBulkQueueTranscode()}
-                    className="fluent-btn-secondary h-[30px] px-3 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                    className="arena-btn-secondary h-[30px] px-3 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
                   >
                     <Play className="h-3 w-3" aria-hidden="true" />
-                    <span className="fluent-tabular">
+                    <span className="arena-tabular">
                       Queue Transcode ({selectedTranscodeable.length})
                     </span>
                   </button>
@@ -738,7 +738,7 @@ export function VideoHubOverview({
                 <thead>
                   <tr className="border-b border-border text-[12px] text-muted-foreground">
                     <th className="py-2.5 pl-4 pr-2 w-10">
-                      <FluentCheckbox
+                      <ArenaCheckbox
                         checked={headerAllSelected}
                         indeterminate={headerIndeterminate}
                         disabled={headerTargetIds.length === 0}
@@ -787,13 +787,13 @@ export function VideoHubOverview({
                       <tr
                         key={video.id}
                         className={cn(
-                          'hover:bg-[var(--fluent-layer-1-hover)] transition-colors',
-                          selected && 'bg-[var(--fluent-accent-surface)]/45',
-                          isCorrupt && 'bg-[var(--fluent-danger-surface)]/25',
+                          'hover:bg-[var(--arena-surface-hover)] arena-transition',
+                          selected && 'bg-[var(--arena-surface-subtle)]',
+                          isCorrupt && 'bg-[var(--arena-red-1)]/60',
                         )}
                       >
                         <td className="py-3 pl-4 pr-2 align-middle">
-                          <FluentCheckbox
+                          <ArenaCheckbox
                             checked={selected}
                             disabled={!selectable}
                             title={
@@ -812,34 +812,34 @@ export function VideoHubOverview({
                           <div className="font-medium text-foreground">
                             {video.title}
                             {video.year ? (
-                              <span className="text-muted-foreground font-normal ml-1.5 fluent-tabular">
+                              <span className="text-muted-foreground font-normal ml-1.5 arena-tabular">
                                 ({video.year})
                               </span>
                             ) : null}
                           </div>
-                          <div className="text-[11px] text-muted-foreground fluent-tabular mt-0.5">
+                          <div className="text-[11px] text-muted-foreground arena-tabular mt-0.5">
                             {formatBytes(video.size_bytes)} · {getResolutionHdr(video)}
                             {video.source === 'intake' ? ' · Intake' : ''}
                           </div>
                         </td>
 
                         <td className="py-3 px-3 whitespace-nowrap">
-                          <FluentStatusBadge tone={st.tone} title={corruptTooltip}>
+                          <ArenaBadge tone={st.tone} title={corruptTooltip}>
                             {isCorrupt && !activeJob && (
                               <AlertTriangle className="h-3 w-3" aria-hidden="true" />
                             )}
                             <span>{st.label}</span>
-                          </FluentStatusBadge>
+                          </ArenaBadge>
                         </td>
 
                         <td className="py-3 px-3 whitespace-nowrap">
                           {video.is_foreign_film ? (
-                            <FluentStatusBadge tone="info">
+                            <ArenaBadge tone="info">
                               <Shield className="h-3 w-3" aria-hidden="true" />
                               <span>
                                 {video.origin_lang_name} ({video.origin_source})
                               </span>
-                            </FluentStatusBadge>
+                            </ArenaBadge>
                           ) : (
                             <span className="text-[12px] text-muted-foreground">
                               {video.origin_lang_name} · {video.origin_source}
@@ -855,7 +855,7 @@ export function VideoHubOverview({
                           <span
                             className={cn(
                               'font-medium',
-                              isCorrupt ? 'text-[var(--fluent-danger)]' : 'text-foreground',
+                              isCorrupt ? 'text-[var(--arena-red-3)]' : 'text-foreground',
                             )}
                           >
                             {audio.after}
@@ -868,7 +868,7 @@ export function VideoHubOverview({
                             disabled={isCorrupt}
                             title={isCorrupt ? corruptTooltip : undefined}
                             onClick={() => onOpenPlanner(video)}
-                            className="fluent-btn-secondary h-[30px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                            className="arena-btn-secondary h-[30px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                           >
                             <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
                             <span>{isCorrupt ? 'Corrupt' : 'Plan / Remux'}</span>
@@ -884,13 +884,13 @@ export function VideoHubOverview({
         )}
       </div>
 
-      {/* Collapsible Radarr & Sonarr Integration Expander */}
-      <FluentExpander
+      {/* Collapsible Radarr & Sonarr Integration Disclosure */}
+      <ArenaDisclosure
         title="Radarr & Sonarr Webhooks and Imports"
         subtitle="Webhook endpoints, connection tests, auto-remux policy, and recent import events"
         icon={Webhook}
         badge={
-          <FluentStatusBadge
+          <ArenaBadge
             tone={
               systemInfo?.integrations.radarr.status === 'connected' ||
               systemInfo?.integrations.sonarr.status === 'connected'
@@ -899,7 +899,7 @@ export function VideoHubOverview({
             }
           >
             {events.length} recent
-          </FluentStatusBadge>
+          </ArenaBadge>
         }
       >
         <div className="space-y-4">
@@ -908,19 +908,19 @@ export function VideoHubOverview({
               {key: 'radarr', label: 'Radarr Webhook URL', url: radarrWebhook},
               {key: 'sonarr', label: 'Sonarr Webhook URL', url: sonarrWebhook},
             ].map((hook) => (
-              <div key={hook.key} className="fluent-card p-3 space-y-1.5">
+              <div key={hook.key} className="arena-card p-3 space-y-1.5">
                 <div className="text-[12px] font-medium text-foreground">{hook.label}</div>
                 <div className="flex items-center gap-2">
-                  <code className="fluent-input flex-1 px-2.5 py-1.5 text-[11px] font-mono truncate">
+                  <code className="arena-input flex-1 px-2.5 py-1.5 text-[11px] font-mono truncate">
                     {hook.url}
                   </code>
                   <button
                     type="button"
                     onClick={() => void handleCopyWebhook(hook.key, hook.url)}
-                    className="fluent-btn-secondary h-[30px] px-2.5 text-[11px] inline-flex items-center gap-1 cursor-pointer shrink-0"
+                    className="arena-btn-secondary h-[30px] px-2.5 text-[11px] inline-flex items-center gap-1 cursor-pointer shrink-0"
                   >
                     {copiedKey === hook.key ? (
-                      <Check className="h-3.5 w-3.5 text-[var(--fluent-success)]" aria-hidden="true" />
+                      <Check className="h-3.5 w-3.5 text-[var(--arena-green-3)]" aria-hidden="true" />
                     ) : (
                       <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
@@ -931,8 +931,8 @@ export function VideoHubOverview({
             ))}
           </div>
 
-          <div className="fluent-card p-3.5 flex flex-wrap items-center justify-between gap-4">
-            <FluentToggleSwitch
+          <div className="arena-card p-3.5 flex flex-wrap items-center justify-between gap-4">
+            <ArenaSwitch
               checked={Boolean(runtimeSettings?.arr_auto_remux_on_import)}
               onChange={(next) => void handleToggleAutoRemux(next)}
               label="Auto-Remux Audio on Import"
@@ -942,7 +942,7 @@ export function VideoHubOverview({
             <button
               type="button"
               onClick={onRefreshSystemInfo}
-              className="fluent-btn-secondary h-[32px] px-3 text-[12px] font-medium whitespace-nowrap cursor-pointer"
+              className="arena-btn-secondary h-[32px] px-3 text-[12px] font-medium whitespace-nowrap cursor-pointer"
             >
               Test Arr Connections
             </button>
@@ -951,7 +951,7 @@ export function VideoHubOverview({
           {events.length > 0 && (
             <div className="space-y-1.5">
               <div className="text-[12px] font-semibold text-foreground">Recent Imports</div>
-              <div className="divide-y divide-border fluent-card overflow-hidden text-[12px]">
+              <div className="divide-y divide-border arena-card overflow-hidden text-[12px]">
                 {events.slice(0, 8).map((ev) => (
                   <div
                     key={ev.id}
@@ -965,16 +965,16 @@ export function VideoHubOverview({
                         {ev.source} · {ev.event_type}
                       </span>
                     </div>
-                    <FluentStatusBadge tone={ev.status === 'processed' ? 'success' : 'neutral'}>
+                    <ArenaBadge tone={ev.status === 'processed' ? 'success' : 'neutral'}>
                       {ev.action_taken || ev.status}
-                    </FluentStatusBadge>
+                    </ArenaBadge>
                   </div>
                 ))}
               </div>
             </div>
           )}
         </div>
-      </FluentExpander>
+      </ArenaDisclosure>
 
       {/* Floating Bottom-Center Bulk Action Bar */}
       <BulkActionBar
@@ -987,10 +987,10 @@ export function VideoHubOverview({
           type="button"
           disabled={bulkBusy}
           onClick={() => void handleBulkQueueRemux()}
-          className="fluent-btn-primary h-[30px] px-3 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+          className="arena-btn-primary h-[30px] px-3 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
         >
           <Play className="h-3 w-3" aria-hidden="true" />
-          <span className="fluent-tabular">Queue Selected ({selectedRemuxable.length})</span>
+          <span className="arena-tabular">Queue Selected ({selectedRemuxable.length})</span>
         </button>
 
         {originPickerOpen ? (
@@ -999,7 +999,7 @@ export function VideoHubOverview({
               aria-label="Origin language for selected videos"
               value={originLang}
               onChange={(e) => setOriginLang(e.target.value)}
-              className="fluent-input h-[30px] px-2 text-[12px] cursor-pointer"
+              className="arena-input h-[30px] px-2 text-[12px] cursor-pointer"
             >
               {ORIGIN_LANG_OPTIONS.map((opt) => (
                 <option key={opt.code} value={opt.code}>
@@ -1011,7 +1011,7 @@ export function VideoHubOverview({
               type="button"
               disabled={bulkBusy}
               onClick={() => void handleBulkConfirmOrigin()}
-              className="fluent-btn-primary fluent-tabular h-[30px] px-2.5 text-[12px] whitespace-nowrap cursor-pointer disabled:opacity-50"
+              className="arena-btn-primary arena-tabular h-[30px] px-2.5 text-[12px] whitespace-nowrap cursor-pointer disabled:opacity-50"
             >
               Apply ({originActionCount})
             </button>
@@ -1019,7 +1019,7 @@ export function VideoHubOverview({
               type="button"
               disabled={bulkBusy}
               onClick={() => setOriginPickerOpen(false)}
-              className="fluent-btn-secondary h-[30px] px-2 text-[11px] cursor-pointer"
+              className="arena-btn-secondary h-[30px] px-2 text-[11px] cursor-pointer"
             >
               Cancel
             </button>
@@ -1029,10 +1029,10 @@ export function VideoHubOverview({
             type="button"
             disabled={bulkBusy}
             onClick={() => setOriginPickerOpen(true)}
-            className="fluent-btn-secondary h-[30px] px-2.5 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+            className="arena-btn-secondary h-[30px] px-2.5 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
           >
             <Globe className="h-3 w-3" aria-hidden="true" />
-            <span className="fluent-tabular">Confirm Origin ({originActionCount})</span>
+            <span className="arena-tabular">Confirm Origin ({originActionCount})</span>
           </button>
         )}
 
@@ -1040,10 +1040,10 @@ export function VideoHubOverview({
           type="button"
           disabled={bulkBusy}
           onClick={() => void handleBulkReinspect()}
-          className="fluent-btn-secondary h-[30px] px-2.5 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+          className="arena-btn-secondary h-[30px] px-2.5 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
         >
           <RefreshCw className={cn('h-3 w-3', bulkBusy && 'animate-spin')} aria-hidden="true" />
-          <span className="fluent-tabular">Re-Inspect ({selection.count})</span>
+          <span className="arena-tabular">Re-Inspect ({selection.count})</span>
         </button>
       </BulkActionBar>
     </section>

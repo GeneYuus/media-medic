@@ -331,6 +331,9 @@ def test_arr_path_mapping(
     }
 
 
+test_arr_path_mapping.__test__ = False  # type: ignore[attr-defined]
+
+
 def _match_virtual_folders(folders: list[Any]) -> dict[str, Any]:
     movies_folder: Optional[dict[str, Any]] = None
     tv_folder: Optional[dict[str, Any]] = None

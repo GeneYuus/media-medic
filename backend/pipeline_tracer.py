@@ -38,6 +38,7 @@ class CanonicalPipelineStage(str, Enum):
 
 
 CANONICAL_PIPELINE_STAGES: tuple[str, ...] = tuple(s.value for s in CanonicalPipelineStage)
+CANONICAL_STAGES: tuple[str, ...] = CANONICAL_PIPELINE_STAGES
 CANONICAL_PROGRESS_STAGES: tuple[str, ...] = (
     CanonicalPipelineStage.REQUESTED.value,
     CanonicalPipelineStage.GRABBED.value,
@@ -687,6 +688,7 @@ def _format_trace_row(row: sqlite3.Row) -> dict[str, Any]:
         "completed_at": raw.get("completed_at"),
         "total_duration_sec": total_duration_sec,
         "error_message": raw.get("error_message"),
+        "is_synthetic": bool(raw.get("is_synthetic", 0)),
         "stages": stages,
         "stage_history": stages,
         "stages_json": json.dumps(stages),
@@ -1906,7 +1908,10 @@ def transition_trace_stage(
     stage_reason: Optional[str] = None,
     detail: Optional[str] = None,
     progress_pct: Optional[float] = None,
+    file_path: Optional[str] = None,
+    roku_status: Optional[str] = None,
     jellyfin_refreshed: Optional[bool] = None,
+    jellyfin_status_code: Optional[int] = None,
     reconciled_at: Optional[str] = None,
     enforce_transition: bool = True,
     db_path: Optional[Path] = None,
@@ -1930,7 +1935,10 @@ def transition_trace_stage(
             stage=stage,
             detail=detail or stage_reason,
             progress_pct=progress_pct,
+            file_path=file_path,
+            roku_status=roku_status,
             jellyfin_refreshed=jellyfin_refreshed,
+            jellyfin_status_code=jellyfin_status_code,
             stage_reason=stage_reason,
             reconciled_at=reconciled_at,
             enforce_transition=enforce_transition,

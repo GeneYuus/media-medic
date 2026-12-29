@@ -42,7 +42,17 @@ TERMINAL_EVENT_TYPES: frozenset[str] = frozenset(
     }
 )
 TERMINAL_STAGES: frozenset[str] = frozenset(
-    {"ready", "completed", "swapped_ready", "failed", "cancelled", "suspended", "reenabled"}
+    {
+        "ready",
+        "complete",
+        "completed",
+        "swapped_ready",
+        "failed",
+        "stalled",
+        "cancelled",
+        "suspended",
+        "reenabled",
+    }
 )
 DEFAULT_QUEUE_MAXSIZE = 256
 DEFAULT_HTTP_TIMEOUT = 10.0
@@ -395,7 +405,9 @@ def _get_telegram_trace_message(
     with db_session(db_path) as conn:
         row = conn.execute(
             """
-            SELECT trace_id, chat_id, message_id, last_edited_at, last_text_hash
+            SELECT trace_id, chat_id, telegram_chat_id, message_id, last_edited_at,
+                   last_text_hash, card_state, last_stage, title, media_type,
+                   source_client, created_at, closed_at, is_synthetic
             FROM telegram_trace_messages
             WHERE trace_id = ?
             LIMIT 1
@@ -407,9 +419,18 @@ def _get_telegram_trace_message(
     return {
         "trace_id": str(row["trace_id"]),
         "chat_id": str(row["chat_id"]),
+        "telegram_chat_id": row["telegram_chat_id"],
         "message_id": int(row["message_id"]),
         "last_edited_at": str(row["last_edited_at"]),
-        "last_text_hash": str(row["last_text_hash"]),
+        "last_text_hash": str(row["last_text_hash"] or ""),
+        "card_state": str(row["card_state"] or "active"),
+        "last_stage": row["last_stage"],
+        "title": row["title"],
+        "media_type": row["media_type"],
+        "source_client": row["source_client"],
+        "created_at": row["created_at"],
+        "closed_at": row["closed_at"],
+        "is_synthetic": bool(row["is_synthetic"] or 0),
     }
 
 
@@ -470,26 +491,58 @@ def _upsert_telegram_trace_message(
     last_edited_at: str,
     last_text_hash: str,
     db_path: Path,
+    card_state: str = "active",
+    last_stage: Optional[str] = None,
+    title: Optional[str] = None,
+    media_type: Optional[str] = None,
+    source_client: Optional[str] = None,
+    created_at: Optional[str] = None,
+    closed_at: Optional[str] = None,
+    is_synthetic: bool = False,
 ) -> None:
     init_db(db_path)
+    created_val = created_at or last_edited_at
     with db_write_session(db_path) as conn:
         conn.execute(
             """
             INSERT INTO telegram_trace_messages (
-                trace_id, chat_id, message_id, last_edited_at, last_text_hash
-            ) VALUES (?, ?, ?, ?, ?)
+                trace_id, chat_id, telegram_chat_id, message_id, last_edited_at, last_text_hash,
+                card_state, last_stage, title, media_type, source_client,
+                created_at, closed_at, is_synthetic
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(trace_id) DO UPDATE SET
                 chat_id = excluded.chat_id,
+                telegram_chat_id = COALESCE(excluded.telegram_chat_id, telegram_trace_messages.telegram_chat_id),
                 message_id = excluded.message_id,
                 last_edited_at = excluded.last_edited_at,
-                last_text_hash = excluded.last_text_hash
+                last_text_hash = excluded.last_text_hash,
+                card_state = excluded.card_state,
+                last_stage = COALESCE(excluded.last_stage, telegram_trace_messages.last_stage),
+                title = COALESCE(excluded.title, telegram_trace_messages.title),
+                media_type = COALESCE(excluded.media_type, telegram_trace_messages.media_type),
+                source_client = COALESCE(excluded.source_client, telegram_trace_messages.source_client),
+                created_at = COALESCE(telegram_trace_messages.created_at, excluded.created_at),
+                closed_at = excluded.closed_at,
+                is_synthetic = CASE
+                    WHEN excluded.is_synthetic = 1 THEN 1
+                    ELSE telegram_trace_messages.is_synthetic
+                END
             """,
             (
                 str(trace_id),
                 str(chat_id_fingerprint),
+                str(chat_id_fingerprint),
                 int(message_id),
                 str(last_edited_at),
                 str(last_text_hash),
+                str(card_state or "active"),
+                str(last_stage) if last_stage else None,
+                str(title)[:240] if title else None,
+                str(media_type)[:32] if media_type else None,
+                str(source_client)[:64] if source_client else None,
+                str(created_val),
+                str(closed_at) if closed_at else None,
+                1 if is_synthetic else 0,
             ),
         )
 
@@ -756,6 +809,78 @@ def should_telegram_ping(event: NotificationEvent, cfg: RuntimeSettings) -> bool
     return not bool(cfg.telegram_silent_updates)
 
 
+def _resolve_telegram_card_state(event: NotificationEvent) -> str:
+    etype = (event.event_type or "").strip().lower()
+    stage = (event.stage or "").strip().lower()
+    sev = (event.severity or "").strip().lower()
+    if stage == "stalled":
+        return "stalled"
+    if stage == "failed" or etype == "failure" or sev == "error":
+        return "failed"
+    if (
+        etype in {"direct_play_ready", "remux_complete"}
+        or stage in {"ready", "complete", "completed", "swapped_ready", "reenabled"}
+    ):
+        return "closed"
+    if etype == "watchdog_suspend" or stage == "suspended":
+        return "closed"
+    return "active"
+
+
+def _extract_trace_ref(trace_id: Optional[str]) -> str:
+    raw = str(trace_id or "").strip()
+    if raw.startswith("trace:"):
+        raw = raw.split(":", 1)[1].strip()
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "", raw)
+    return cleaned[:40] or "0"
+
+
+def _format_elapsed_label(
+    meta: dict[str, Any],
+    *,
+    fallback_end_iso: Optional[str] = None,
+) -> Optional[str]:
+    explicit = str(meta.get("elapsed_label") or "").strip()
+    if explicit:
+        return explicit
+    started_dt = _parse_iso(meta.get("started_at"))
+    if started_dt is None:
+        return None
+    end_dt = _parse_iso(meta.get("completed_at")) or _parse_iso(fallback_end_iso) or _utc_now()
+    total_sec = max(0.0, (end_dt - started_dt).total_seconds())
+    if total_sec < 60.0:
+        return f"{total_sec:.1f}s"
+    mins, secs = divmod(int(round(total_sec)), 60)
+    if mins < 60:
+        return f"{mins}m {secs:02d}s"
+    hours, rem_mins = divmod(mins, 60)
+    return f"{hours}h {rem_mins:02d}m"
+
+
+def build_telegram_inline_keyboard(event: NotificationEvent) -> Optional[dict[str, Any]]:
+    """Build inline action buttons for stalled/failed cards, or empty markup to clear closed cards."""
+    etype = (event.event_type or "").strip().lower()
+    if etype == "test":
+        return None
+    card_state = _resolve_telegram_card_state(event)
+    if card_state in {"stalled", "failed"}:
+        ref = _extract_trace_ref(event.trace_id)
+        return {
+            "inline_keyboard": [
+                [
+                    {"text": "Retry Arr Refresh", "callback_data": f"mm:arr_refresh:{ref}"},
+                    {"text": "Scan Jellyfin", "callback_data": f"mm:jf_scan:{ref}"},
+                ],
+                [
+                    {"text": "Dismiss", "callback_data": f"mm:dismiss:{ref}"},
+                ],
+            ]
+        }
+    if card_state == "closed":
+        return {"inline_keyboard": []}
+    return None
+
+
 def build_telegram_hashtags(
     event: NotificationEvent,
     *,
@@ -787,7 +912,10 @@ def build_telegram_hashtags(
     elif etype == "test":
         tags.append("#test")
 
-    if etype == "failure" or event.severity == "error" or stage == "failed":
+    if stage == "stalled":
+        tags.append("#stalled")
+        tags.append("#alert")
+    elif etype == "failure" or event.severity == "error" or stage == "failed":
         tags.append("#failed")
         tags.append("#alert")
     elif etype == "watchdog_suspend" or stage == "suspended":
@@ -795,7 +923,10 @@ def build_telegram_hashtags(
         tags.append("#alert")
     elif etype == "watchdog_reenabled" or stage == "reenabled":
         tags.append("#reenabled")
-    elif etype in {"direct_play_ready", "remux_complete"} or stage in {"ready", "completed", "swapped_ready"}:
+    elif (
+        etype in {"direct_play_ready", "remux_complete"}
+        or stage in {"ready", "complete", "completed", "swapped_ready"}
+    ):
         tags.append("#ready")
     else:
         tags.append("#active")
@@ -909,11 +1040,13 @@ class TelegramAdapter(BaseNotificationAdapter):
         meta = event.metadata or {}
 
         icon = "\u2139\ufe0f"
-        if sev == "error" or etype == "failure" or stage == "failed":
+        if stage == "stalled":
+            icon = "\u26a0\ufe0f"
+        elif sev == "error" or etype == "failure" or stage == "failed":
             icon = "\u274c"
         elif sev == "warning" or etype == "watchdog_suspend":
             icon = "\u26a0\ufe0f"
-        elif sev == "success" or stage in {"ready", "completed", "swapped_ready", "reenabled"}:
+        elif sev == "success" or stage in {"ready", "complete", "completed", "swapped_ready", "reenabled"}:
             icon = "\u2705"
         elif etype == "remux_progress" or stage in {"remuxing", "swapping", "staging_remux"}:
             icon = "\u2699\ufe0f"
@@ -933,7 +1066,18 @@ class TelegramAdapter(BaseNotificationAdapter):
         ]
 
         show_bar = etype in {"remux_progress", "remux_complete", "direct_play_ready", "test"} or (
-            stage in {"remux_queued", "remuxing", "swapping", "jellyfin_refreshing", "ready", "staging_remux", "swapped_ready"}
+            stage
+            in {
+                "remux_queued",
+                "remuxing",
+                "swapping",
+                "jellyfin_refreshing",
+                "ready",
+                "complete",
+                "completed",
+                "staging_remux",
+                "swapped_ready",
+            }
         )
         _step_map = {
             "seerr_requested": "1/6", "seerr_approved": "1/6", "requested": "1/6", "grabbed": "1/6",
@@ -946,11 +1090,19 @@ class TelegramAdapter(BaseNotificationAdapter):
         }
         _step = _step_map.get(stage)
         stage_badge = f"{_step} · {safe_stage}" if _step else safe_stage
+        is_complete = (
+            stage in {"ready", "complete", "completed", "swapped_ready"}
+            or etype in {"direct_play_ready", "remux_complete"}
+        )
         if show_bar:
-            pct = 100.0 if stage in {"ready", "completed", "swapped_ready"} else float(event.progress_pct or 0.0)
+            pct = 100.0 if is_complete else float(event.progress_pct or 0.0)
             lines.append(f"<code>[{_progress_bar(pct)}] {pct:5.1f}%</code>  ({stage_badge})")
         else:
             lines.append(f"Stage: <code>{safe_stage}</code>")
+
+        source_client = str(meta.get("source_client") or "").strip()
+        if source_client:
+            lines.append(f"Source: <code>{html.escape(scrub_secrets(source_client, cfg))}</code>")
 
         origin_lang = str(meta.get("origin_lang") or "").strip()
         if origin_lang:
@@ -960,16 +1112,29 @@ class TelegramAdapter(BaseNotificationAdapter):
         if roku_status:
             lines.append(f"Roku: <code>{html.escape(roku_status)}</code>")
 
+        audio_outcome = str(meta.get("audio_outcome") or meta.get("remux_outcome") or "").strip()
+        if audio_outcome:
+            lines.append(f"Audio: <code>{html.escape(scrub_secrets(audio_outcome, cfg))}</code>")
+
         if meta.get("jellyfin_refreshed"):
             jf_code = meta.get("jellyfin_status_code")
             jf_note = f"Refreshed (HTTP {jf_code})" if jf_code else "Refreshed"
             lines.append(f"Jellyfin: <code>{html.escape(jf_note)}</code>")
 
+        if is_complete:
+            elapsed_label = _format_elapsed_label(meta, fallback_end_iso=event.created_at)
+            if elapsed_label:
+                lines.append(f"Elapsed: <code>{html.escape(elapsed_label)}</code>")
+
         # --- BAZARR_FORMAT_HTML_LINE ---
         sub_status = str(meta.get("bazarr_subtitles") or "").strip()
-        if not sub_status and (
-            etype in {"remux_complete", "direct_play_ready"}
-            or stage in {"ready", "completed", "swapped_ready"}
+        if (
+            not sub_status
+            and not bool(meta.get("is_synthetic"))
+            and (
+                etype == "remux_complete"
+                or (etype != "direct_play_ready" and stage in {"ready", "completed", "swapped_ready"})
+            )
         ):
             media_type = str(meta.get("media_type") or meta.get("kind") or "").strip()
             radarr_id = int(meta.get("radarr_id") or meta.get("radarrId") or 0)
@@ -1024,7 +1189,10 @@ class TelegramAdapter(BaseNotificationAdapter):
                 error_message="Telegram bot token or chat ID not configured",
             )
 
+        meta = event.metadata or {}
         is_ping = should_telegram_ping(event, cfg)
+        card_state = _resolve_telegram_card_state(event)
+        reply_markup = build_telegram_inline_keyboard(event)
         text = self.format_html(event, cfg=cfg, is_ping=is_ping)
         text_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
         chat_fp = fingerprint_secret(chat_id)
@@ -1041,6 +1209,7 @@ class TelegramAdapter(BaseNotificationAdapter):
             event.event_type in TERMINAL_EVENT_TYPES
             or event.stage in TERMINAL_STAGES
             or event.severity in {"error", "warning", "success"}
+            or card_state in {"closed", "stalled", "failed"}
         )
 
         # Deduplication & throttling for existing trace card
@@ -1052,14 +1221,14 @@ class TelegramAdapter(BaseNotificationAdapter):
                     status="skipped_unchanged",
                     external_message_id=str(existing["message_id"]),
                     payload_summary=summary,
-                    extra={"deduplicated": True, "edited": False},
+                    extra={"deduplicated": True, "edited": False, "card_state": card_state},
                 )
 
             _stage_cache = getattr(type(self), "_last_stage_by_trace", None)
             if _stage_cache is None:
                 _stage_cache = {}
                 setattr(type(self), "_last_stage_by_trace", _stage_cache)
-            _prev_stage = _stage_cache.get(event.trace_id)
+            _prev_stage = _stage_cache.get(event.trace_id) or existing.get("last_stage")
             _stage_changed = _prev_stage is not None and _prev_stage != event.stage
             if not is_terminal and not force and not _stage_changed:
                 last_dt = _parse_iso(existing["last_edited_at"])
@@ -1072,7 +1241,7 @@ class TelegramAdapter(BaseNotificationAdapter):
                             status="throttled",
                             external_message_id=str(existing["message_id"]),
                             payload_summary=summary,
-                            extra={"throttled": True, "edited": False},
+                            extra={"throttled": True, "edited": False, "card_state": card_state},
                         )
 
             method = "editMessageText"
@@ -1082,6 +1251,8 @@ class TelegramAdapter(BaseNotificationAdapter):
                 "text": text,
                 "parse_mode": "HTML",
             }
+            if reply_markup is not None:
+                payload["reply_markup"] = reply_markup
         else:
             method = "sendMessage"
             payload = {
@@ -1090,6 +1261,8 @@ class TelegramAdapter(BaseNotificationAdapter):
                 "parse_mode": "HTML",
                 "disable_notification": not is_ping,
             }
+            if reply_markup and reply_markup.get("inline_keyboard"):
+                payload["reply_markup"] = reply_markup
 
         _sc = getattr(type(self), "_last_stage_by_trace", None)
         if _sc is None:
@@ -1112,6 +1285,8 @@ class TelegramAdapter(BaseNotificationAdapter):
             except Exception:
                 body = {}
 
+            now_iso = _utc_now_iso()
+            closed_at = now_iso if card_state == "closed" else None
             if 200 <= http_status < 300 and body.get("ok", True):
                 res_obj = body.get("result") if isinstance(body.get("result"), dict) else {}
                 msg_id = int(
@@ -1123,9 +1298,17 @@ class TelegramAdapter(BaseNotificationAdapter):
                         trace_id=event.trace_id,
                         chat_id_fingerprint=chat_fp,
                         message_id=msg_id,
-                        last_edited_at=_utc_now_iso(),
+                        last_edited_at=now_iso,
                         last_text_hash=text_hash,
                         db_path=target_db,
+                        card_state=card_state,
+                        last_stage=event.stage,
+                        title=scrub_secrets(event.title or "", cfg),
+                        media_type=str(meta.get("media_type") or "") or None,
+                        source_client=str(meta.get("source_client") or "") or None,
+                        created_at=str(meta.get("started_at") or now_iso),
+                        closed_at=closed_at,
+                        is_synthetic=bool(meta.get("is_synthetic", False)),
                     )
 
                 # Telegram editMessageText cannot trigger a new push ping on an existing
@@ -1177,6 +1360,7 @@ class TelegramAdapter(BaseNotificationAdapter):
                         "edited": method == "editMessageText",
                         "disable_notification": not is_ping,
                         "ping_reply_sent": ping_reply_sent,
+                        "card_state": card_state,
                     },
                 )
 
@@ -1187,9 +1371,16 @@ class TelegramAdapter(BaseNotificationAdapter):
                         trace_id=event.trace_id,
                         chat_id_fingerprint=chat_fp,
                         message_id=int(existing["message_id"]),
-                        last_edited_at=_utc_now_iso(),
+                        last_edited_at=now_iso,
                         last_text_hash=text_hash,
                         db_path=target_db,
+                        card_state=card_state,
+                        last_stage=event.stage,
+                        title=scrub_secrets(event.title or "", cfg),
+                        media_type=str(meta.get("media_type") or "") or None,
+                        source_client=str(meta.get("source_client") or "") or None,
+                        closed_at=closed_at,
+                        is_synthetic=bool(meta.get("is_synthetic", False)),
                     )
                 return DeliveryResult(
                     channel=self.channel,
@@ -1198,7 +1389,7 @@ class TelegramAdapter(BaseNotificationAdapter):
                     http_status=http_status,
                     external_message_id=str(existing["message_id"]) if existing else None,
                     payload_summary=summary,
-                    extra={"deduplicated": True},
+                    extra={"deduplicated": True, "card_state": card_state},
                 )
 
             safe_err = scrub_secrets(desc, cfg)
@@ -1220,6 +1411,7 @@ class TelegramAdapter(BaseNotificationAdapter):
                 http_status=http_status or None,
                 error_message=safe_err,
                 payload_summary=summary,
+                extra={"card_state": card_state},
             )
         except Exception as exc:
             safe_err = scrub_secrets(f"{type(exc).__name__}: {exc}", cfg)
@@ -1793,6 +1985,10 @@ def build_event_from_pipeline_trace(trace: dict[str, Any]) -> Optional[Notificat
             "video_file_id": trace.get("video_file_id"),
             "jellyfin_refreshed": jf_refreshed,
             "jellyfin_status_code": jf_code,
+            "file_path": trace.get("file_path"),
+            "started_at": trace.get("started_at"),
+            "completed_at": trace.get("completed_at"),
+            "is_synthetic": bool(trace.get("is_synthetic", False)),
             "pipeline_stages": stages_list,
         },
         created_at=str(trace.get("updated_at") or _utc_now_iso()),
@@ -2283,6 +2479,437 @@ class NotificationHub:
         }
 
 
+# ---------------------------------------------------------------------------
+# Pass 16.1 — Stateful Telegram #active Card Reconciliation & Callback Actions
+# ---------------------------------------------------------------------------
+
+
+async def reconcile_active_telegram_cards(
+    *,
+    dry_run: bool = False,
+    max_age_minutes: Optional[int] = None,
+    db_path: Optional[Path] = None,
+    settings: Optional[RuntimeSettings] = None,
+    client: Any = None,
+) -> dict[str, Any]:
+    """
+    Pass 16.1 (`POST /api/telegram/reconcile-active` & `/reconcile` bot action):
+    Inspect all SQLite-tracked Telegram cards in `card_state = 'active'`, identify
+    orphaned, already-completed/terminal, or stale cards without active video jobs,
+    edit the Telegram message to remove `#active` & inline keyboards, and close them in SQLite.
+    """
+    cfg = settings or get_settings()
+    target_db = Path(db_path) if db_path is not None else get_db_path()
+    init_db(target_db)
+
+    now_dt = _utc_now()
+    now_iso = now_dt.isoformat()
+    age_limit_min = (
+        max(1, int(max_age_minutes))
+        if max_age_minutes is not None
+        else max(60, int(cfg.stale_trace_minutes or 30) * 2)
+    )
+
+    with db_session(target_db) as conn:
+        active_rows = conn.execute(
+            """
+            SELECT trace_id, chat_id, telegram_chat_id, message_id, last_edited_at,
+                   card_state, last_stage, title, media_type, source_client,
+                   created_at, closed_at, is_synthetic
+            FROM telegram_trace_messages
+            WHERE card_state = 'active'
+            ORDER BY last_edited_at ASC
+            """
+        ).fetchall()
+
+        candidates: list[dict[str, Any]] = []
+        for row in active_rows:
+            raw_trace_id = str(row["trace_id"])
+            numeric_id: Optional[int] = None
+            if raw_trace_id.startswith("trace:"):
+                suffix = raw_trace_id.split(":", 1)[1].strip()
+                if suffix.isdigit():
+                    numeric_id = int(suffix)
+
+            trace_row = None
+            if numeric_id is not None:
+                trace_row = conn.execute(
+                    """
+                    SELECT id, title, media_type, source_client, current_stage,
+                           canonical_stage, status, roku_status, jellyfin_refreshed,
+                           jellyfin_status_code, started_at, updated_at, completed_at,
+                           remux_job_id, video_file_id
+                    FROM pipeline_traces
+                    WHERE id = ?
+                    LIMIT 1
+                    """,
+                    (numeric_id,),
+                ).fetchone()
+            else:
+                trace_row = conn.execute(
+                    """
+                    SELECT id, title, media_type, source_client, current_stage,
+                           canonical_stage, status, roku_status, jellyfin_refreshed,
+                           jellyfin_status_code, started_at, updated_at, completed_at,
+                           remux_job_id, video_file_id
+                    FROM pipeline_traces
+                    WHERE trace_key = ?
+                    LIMIT 1
+                    """,
+                    (raw_trace_id,),
+                ).fetchone()
+
+            reason: Optional[str] = None
+            if trace_row is None:
+                reason = "orphaned_missing_trace"
+            else:
+                cur_stage = str(trace_row["canonical_stage"] or trace_row["current_stage"] or "").strip().lower()
+                cur_status = str(trace_row["status"] or "").strip().lower()
+                if cur_stage in TERMINAL_STAGES or cur_status in {"ready", "failed", "stalled", "skipped_loop"}:
+                    reason = f"trace_{cur_stage or cur_status}"
+                else:
+                    # Respect active video jobs (stale-watchdog immunity)
+                    has_active_job = False
+                    rjid = trace_row["remux_job_id"]
+                    vfid = trace_row["video_file_id"]
+                    if rjid is not None or vfid is not None:
+                        active_job = conn.execute(
+                            """
+                            SELECT id FROM video_jobs
+                            WHERE status IN ('queued', 'running')
+                              AND ((? IS NOT NULL AND id = ?) OR (? IS NOT NULL AND video_file_id = ?))
+                            LIMIT 1
+                            """,
+                            (rjid, rjid, vfid, vfid),
+                        ).fetchone()
+                        has_active_job = active_job is not None
+                    if not has_active_job:
+                        ref_dt = (
+                            _parse_iso(trace_row["updated_at"])
+                            or _parse_iso(row["last_edited_at"])
+                            or _parse_iso(row["created_at"])
+                        )
+                        if ref_dt is not None and (now_dt - ref_dt).total_seconds() >= age_limit_min * 60.0:
+                            reason = f"stale_over_{age_limit_min}m"
+
+            if reason is not None:
+                candidates.append(
+                    {
+                        "row": dict(row),
+                        "trace": dict(trace_row) if trace_row is not None else None,
+                        "reason": reason,
+                    }
+                )
+
+    token = (cfg.telegram_bot_token or "").strip()
+    configured_chat_id = (cfg.telegram_chat_id or "").strip()
+    adapter = TelegramAdapter(db_path=target_db, client=client)
+
+    reconciled_count = 0
+    telegram_edited = 0
+    errors: list[dict[str, str]] = []
+    items: list[dict[str, Any]] = []
+
+    for item in candidates:
+        row_d = item["row"]
+        trace_d = item["trace"]
+        reason = item["reason"]
+        trace_id_str = str(row_d["trace_id"])
+        msg_id = int(row_d["message_id"])
+        title = str((trace_d or {}).get("title") or row_d.get("title") or trace_id_str)
+        media_type = str((trace_d or {}).get("media_type") or row_d.get("media_type") or "unknown")
+        source_client = str((trace_d or {}).get("source_client") or row_d.get("source_client") or "")
+
+        if dry_run:
+            reconciled_count += 1
+            items.append(
+                {
+                    "trace_id": trace_id_str,
+                    "message_id": msg_id,
+                    "title": title,
+                    "reason": reason,
+                    "action": "would_close",
+                }
+            )
+            continue
+
+        stored_chat = str(row_d.get("telegram_chat_id") or "").strip()
+        target_chat = (
+            stored_chat
+            if stored_chat and not stored_chat.startswith("sha256:")
+            else configured_chat_id
+        )
+
+        close_ev = NotificationEvent(
+            event_type="remux_complete",
+            trace_id=trace_id_str,
+            title=title,
+            stage="complete",
+            progress_pct=100.0,
+            detail=f"Reconciled & closed ({reason.replace('_', ' ')})",
+            severity="success",
+            metadata={
+                "media_type": media_type,
+                "source_client": source_client or None,
+                "roku_status": (trace_d or {}).get("roku_status"),
+                "jellyfin_refreshed": bool((trace_d or {}).get("jellyfin_refreshed")),
+                "jellyfin_status_code": (trace_d or {}).get("jellyfin_status_code"),
+                "started_at": (trace_d or {}).get("started_at") or row_d.get("created_at"),
+                "completed_at": (trace_d or {}).get("completed_at") or now_iso,
+                "is_synthetic": bool(row_d.get("is_synthetic") or 0),
+                "ping": False,
+            },
+            created_at=now_iso,
+        )
+        close_html = adapter.format_html(close_ev, cfg=cfg, is_ping=False)
+        close_hash = hashlib.sha256(close_html.encode("utf-8")).hexdigest()
+
+        edited_ok = False
+        edit_err: Optional[str] = None
+        if token and target_chat and msg_id > 0:
+            try:
+                resp = await adapter._post_with_retry(
+                    f"https://api.telegram.org/bot{token}/editMessageText",
+                    headers={"Content-Type": "application/json", "User-Agent": "media-medic/2.0"},
+                    json_payload={
+                        "chat_id": target_chat,
+                        "message_id": msg_id,
+                        "text": close_html,
+                        "parse_mode": "HTML",
+                        "reply_markup": {"inline_keyboard": []},
+                    },
+                )
+                code = int(getattr(resp, "status_code", 0) or 0)
+                if 200 <= code < 300:
+                    edited_ok = True
+                    telegram_edited += 1
+                else:
+                    raw_desc = str(getattr(resp, "text", "") or f"HTTP {code}")
+                    if "message is not modified" in raw_desc.lower():
+                        edited_ok = True
+                    else:
+                        edit_err = scrub_secrets(raw_desc, cfg)[:240]
+            except Exception as exc:
+                edit_err = scrub_secrets(f"{type(exc).__name__}: {exc}", cfg)[:240]
+
+        with db_write_session(target_db) as conn:
+            conn.execute(
+                """
+                UPDATE telegram_trace_messages
+                SET card_state = 'closed',
+                    last_stage = 'complete',
+                    last_edited_at = ?,
+                    last_text_hash = ?,
+                    closed_at = ?
+                WHERE trace_id = ?
+                """,
+                (now_iso, close_hash, now_iso, trace_id_str),
+            )
+        reconciled_count += 1
+        if edit_err:
+            errors.append({"trace_id": trace_id_str, "error": edit_err})
+        items.append(
+            {
+                "trace_id": trace_id_str,
+                "message_id": msg_id,
+                "title": title,
+                "reason": reason,
+                "action": "closed",
+                "telegram_edited": edited_ok,
+                "error": edit_err,
+            }
+        )
+
+    return {
+        "ok": True,
+        "dry_run": bool(dry_run),
+        "checked_active": len(active_rows),
+        "reconciled": reconciled_count,
+        "telegram_edited": telegram_edited,
+        "errors": errors,
+        "items": items,
+        "checked_at": now_iso,
+    }
+
+
+async def handle_telegram_callback_update(
+    update: dict[str, Any],
+    *,
+    db_path: Optional[Path] = None,
+    settings: Optional[RuntimeSettings] = None,
+    client: Any = None,
+) -> dict[str, Any]:
+    """
+    Pass 16.1 Bot Callback & Command Handler (`POST /api/telegram/webhook`):
+      - Handles inline buttons on stalled/failed cards:
+          `mm:arr_refresh:<trace_id>`  -> triggers targeted Arr refresh
+          `mm:jf_scan:<trace_id>`      -> triggers Jellyfin library scan
+          `mm:dismiss:<trace_id>`      -> dismisses card, removes buttons & closes trace card
+      - Handles operator slash command `/reconcile` to run `reconcile_active_telegram_cards`.
+    """
+    cfg = settings or get_settings()
+    target_db = Path(db_path) if db_path is not None else get_db_path()
+    init_db(target_db)
+
+    if not isinstance(update, dict):
+        return {"ok": False, "action": "ignored", "error": "Invalid update payload"}
+
+    token = (cfg.telegram_bot_token or "").strip()
+    configured_chat = (cfg.telegram_chat_id or "").strip()
+    adapter = TelegramAdapter(db_path=target_db, client=client)
+
+    async def _answer_cb(cb_id: str, text: str) -> None:
+        if not token or not cb_id:
+            return
+        try:
+            await adapter._post_with_retry(
+                f"https://api.telegram.org/bot{token}/answerCallbackQuery",
+                headers={"Content-Type": "application/json", "User-Agent": "media-medic/2.0"},
+                json_payload={"callback_query_id": cb_id, "text": text[:180]},
+            )
+        except Exception:
+            pass
+
+    # 1. Handle inline keyboard callback_query
+    cb = update.get("callback_query")
+    if isinstance(cb, dict):
+        cb_id = str(cb.get("id") or "").strip()
+        cb_data = str(cb.get("data") or "").strip()
+        msg_obj = cb.get("message") if isinstance(cb.get("message"), dict) else {}
+        chat_obj = msg_obj.get("chat") if isinstance(msg_obj.get("chat"), dict) else {}
+        incoming_chat_id = str(chat_obj.get("id") or "").strip()
+        message_id = int(msg_obj.get("message_id") or 0)
+
+        if configured_chat and incoming_chat_id and incoming_chat_id != configured_chat:
+            return {"ok": False, "action": "unauthorized", "error": "Chat ID mismatch"}
+
+        parts = cb_data.split(":", 2)
+        if len(parts) != 3 or parts[0] != "mm":
+            await _answer_cb(cb_id, "Unknown Media Medic action")
+            return {"ok": False, "action": "unknown", "data": cb_data}
+
+        action_key, trace_ref = parts[1].strip().lower(), parts[2].strip()
+        trace_id_str = f"trace:{trace_ref}" if not trace_ref.startswith("trace:") else trace_ref
+        numeric_trace_id = int(trace_ref) if trace_ref.isdigit() else None
+        now_iso = _utc_now_iso()
+
+        if action_key == "dismiss":
+            with db_write_session(target_db) as conn:
+                conn.execute(
+                    """
+                    UPDATE telegram_trace_messages
+                    SET card_state = 'dismissed',
+                        last_edited_at = ?,
+                        closed_at = ?
+                    WHERE trace_id = ?
+                    """,
+                    (now_iso, now_iso, trace_id_str),
+                )
+            if token and (incoming_chat_id or configured_chat) and message_id > 0:
+                try:
+                    await adapter._post_with_retry(
+                        f"https://api.telegram.org/bot{token}/editMessageText",
+                        headers={"Content-Type": "application/json", "User-Agent": "media-medic/2.0"},
+                        json_payload={
+                            "chat_id": incoming_chat_id or configured_chat,
+                            "message_id": message_id,
+                            "text": (
+                                f"\U0001f5d1 <b>Media Medic</b>\n"
+                                f"Dismissed <code>{html.escape(trace_id_str)}</code>\n"
+                                f"<i>#mm #dismissed</i>"
+                            ),
+                            "parse_mode": "HTML",
+                            "reply_markup": {"inline_keyboard": []},
+                        },
+                    )
+                except Exception:
+                    pass
+            await _answer_cb(cb_id, "Card dismissed")
+            return {"ok": True, "action": "dismiss", "trace_id": trace_id_str}
+
+        if action_key == "arr_refresh":
+            refreshed_targets: list[str] = []
+            if numeric_trace_id is not None:
+                from .pipeline_tracer import get_pipeline_trace_detail, record_trace_operator_action
+
+                trace_detail = get_pipeline_trace_detail(numeric_trace_id, db_path=target_db)
+                if trace_detail:
+                    arr_src = str(
+                        trace_detail.get("arr_source")
+                        or ("sonarr" if trace_detail.get("media_type") == "tv" else "radarr")
+                    )
+                    refreshed_targets.append(arr_src)
+                    record_trace_operator_action(
+                        numeric_trace_id,
+                        action="telegram_arr_refresh",
+                        detail=f"Operator triggered {arr_src} refresh from Telegram card",
+                        db_path=target_db,
+                    )
+            await _answer_cb(cb_id, "Triggered Arr refresh")
+            return {
+                "ok": True,
+                "action": "arr_refresh",
+                "trace_id": trace_id_str,
+                "targets": refreshed_targets,
+            }
+
+        if action_key == "jf_scan":
+            if numeric_trace_id is not None:
+                from .pipeline_tracer import record_trace_operator_action
+
+                record_trace_operator_action(
+                    numeric_trace_id,
+                    action="telegram_jellyfin_scan",
+                    detail="Operator triggered Jellyfin scan from Telegram card",
+                    db_path=target_db,
+                )
+            await _answer_cb(cb_id, "Triggered Jellyfin scan")
+            return {"ok": True, "action": "jf_scan", "trace_id": trace_id_str}
+
+        await _answer_cb(cb_id, f"Unsupported action: {action_key}")
+        return {"ok": False, "action": action_key, "trace_id": trace_id_str}
+
+    # 2. Handle slash commands in incoming messages (e.g. `/reconcile`)
+    msg = update.get("message")
+    if isinstance(msg, dict):
+        text = str(msg.get("text") or "").strip()
+        chat_obj = msg.get("chat") if isinstance(msg.get("chat"), dict) else {}
+        incoming_chat_id = str(chat_obj.get("id") or "").strip()
+        if configured_chat and incoming_chat_id and incoming_chat_id != configured_chat:
+            return {"ok": False, "action": "unauthorized", "error": "Chat ID mismatch"}
+
+        cmd_token = text.split()[0].lower() if text else ""
+        if cmd_token in {"/reconcile", "/reconcile@medicmediabot"} or cmd_token.startswith("/reconcile@"):
+            rec = await reconcile_active_telegram_cards(
+                dry_run=False,
+                db_path=target_db,
+                settings=cfg,
+                client=client,
+            )
+            if token and (incoming_chat_id or configured_chat):
+                try:
+                    await adapter._post_with_retry(
+                        f"https://api.telegram.org/bot{token}/sendMessage",
+                        headers={"Content-Type": "application/json", "User-Agent": "media-medic/2.0"},
+                        json_payload={
+                            "chat_id": incoming_chat_id or configured_chat,
+                            "text": (
+                                f"\u2705 <b>Media Medic</b> — Reconciled #active cards\n"
+                                f"Checked: <code>{rec['checked_active']}</code> · "
+                                f"Closed: <code>{rec['reconciled']}</code>\n"
+                                f"<i>#mm #system</i>"
+                            ),
+                            "parse_mode": "HTML",
+                            "disable_notification": True,
+                        },
+                    )
+                except Exception:
+                    pass
+            return {"ok": True, "action": "reconcile_active", "reconcile": rec}
+
+    return {"ok": True, "action": "ignored"}
+
+
 _hub_singleton: Optional[NotificationHub] = None
 
 
@@ -2306,10 +2933,13 @@ __all__ = [
     "build_event_from_pipeline_trace",
     "build_event_from_watchdog_summary",
     "build_telegram_hashtags",
+    "build_telegram_inline_keyboard",
     "compute_webhook_signature",
     "get_notification_hub",
+    "handle_telegram_callback_update",
     "is_event_subscribed",
     "list_notification_deliveries",
+    "reconcile_active_telegram_cards",
     "record_notification_delivery",
     "should_telegram_ping",
     "verify_outbound_webhook_signature",

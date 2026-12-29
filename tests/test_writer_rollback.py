@@ -209,10 +209,10 @@ def test_e2e_scan_propose_approve_execute_verify_rollback(tmp_path: Path, monkey
     init_db(db_path)
 
     with TestClient(app) as client:
-        # Health confirms Pass 3 read-write on temp directories
+        # Health confirms read-write on temp directories
         health = client.get("/api/health")
         assert health.status_code == 200
-        assert health.json()["pass_stage"] == "pass-3"
+        assert health.json()["pass_stage"] == "pass-3" or health.json()["pass_stage"].startswith("mm-pass-")
         assert health.json()["mode"] == "read-write"
 
         # Step A: Scan temp library

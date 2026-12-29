@@ -5,11 +5,9 @@ import {
   type ThemeMode,
 } from '../lib/tokens';
 
-export type FluentThemeMode = ThemeMode;
 export type {ResolvedTheme, ThemeMode};
 
 const STORAGE_KEY = 'mm-theme';
-const LEGACY_STORAGE_KEY = 'mm-fluent-theme';
 
 const VALID_MODES = new Set<ThemeMode>([
   'light',
@@ -38,9 +36,7 @@ function resolveThemeMode(mode: ThemeMode): ResolvedTheme {
 function readInitialMode(): ThemeMode {
   if (typeof window === 'undefined') return 'dark';
   try {
-    const stored =
-      window.localStorage.getItem(STORAGE_KEY) ??
-      window.localStorage.getItem(LEGACY_STORAGE_KEY);
+    const stored = window.localStorage.getItem(STORAGE_KEY);
     if (stored && VALID_MODES.has(stored as ThemeMode)) {
       return stored as ThemeMode;
     }
@@ -78,7 +74,6 @@ export function useTheme() {
     applyThemeToDom(next, resolved);
     try {
       window.localStorage.setItem(STORAGE_KEY, next);
-      window.localStorage.setItem(LEGACY_STORAGE_KEY, resolved);
     } catch {
       // ignore storage quota errors
     }

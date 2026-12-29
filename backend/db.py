@@ -904,7 +904,7 @@ def _migration_013_mm_pass12_notifications(conn: sqlite3.Connection) -> None:
             chat_id TEXT NOT NULL,
             message_id INTEGER NOT NULL,
             last_edited_at TEXT NOT NULL,
-            last_text_hash TEXT NOT NULL
+            last_text_hash TEXT NOT NULL DEFAULT ''
         );
 
         CREATE INDEX IF NOT EXISTS idx_notification_deliveries_created
@@ -985,6 +985,39 @@ def _migration_016_mm_pass15_downloader_bus(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_017_mm_pass16_telegram_cards_and_synthetic(conn: sqlite3.Connection) -> None:
+    _add_column_if_missing(
+        conn, "pipeline_traces", "is_synthetic", "INTEGER NOT NULL DEFAULT 0"
+    )
+    _add_column_if_missing(conn, "telegram_trace_messages", "telegram_chat_id", "TEXT")
+    _add_column_if_missing(
+        conn, "telegram_trace_messages", "card_state", "TEXT NOT NULL DEFAULT 'active'"
+    )
+    _add_column_if_missing(conn, "telegram_trace_messages", "last_stage", "TEXT")
+    _add_column_if_missing(conn, "telegram_trace_messages", "title", "TEXT")
+    _add_column_if_missing(conn, "telegram_trace_messages", "media_type", "TEXT")
+    _add_column_if_missing(conn, "telegram_trace_messages", "source_client", "TEXT")
+    _add_column_if_missing(conn, "telegram_trace_messages", "created_at", "TEXT")
+    _add_column_if_missing(conn, "telegram_trace_messages", "closed_at", "TEXT")
+    _add_column_if_missing(
+        conn, "telegram_trace_messages", "is_synthetic", "INTEGER NOT NULL DEFAULT 0"
+    )
+    conn.executescript(
+        """
+        CREATE INDEX IF NOT EXISTS idx_pipeline_traces_synthetic
+            ON pipeline_traces(is_synthetic, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_telegram_trace_messages_state
+            ON telegram_trace_messages(card_state, last_edited_at DESC);
+        """
+    )
+
+
+def _migration_018_mm_pass17_remux_work_dir(conn: sqlite3.Connection) -> None:
+    _add_column_if_missing(
+        conn, "video_jobs", "remux_work_dir", "TEXT"
+    )
+
+
 MIGRATIONS: tuple[tuple[int, str, object], ...] = (
     (1, "legacy_music_tables", _migration_001_legacy_music_tables),
     (2, "media_medic_unified_schema", _migration_002_media_medic_unified_schema),
@@ -1002,6 +1035,8 @@ MIGRATIONS: tuple[tuple[int, str, object], ...] = (
     (14, "mm_audit_state_hash_and_suppression", _migration_014_mm_audit_state_hash_and_suppression),
     (15, "mm_pass12_pipeline_state_machine", _migration_015_mm_pass12_pipeline_state_machine),
     (16, "mm_pass15_downloader_bus", _migration_016_mm_pass15_downloader_bus),
+    (17, "mm_pass16_telegram_cards_and_synthetic", _migration_017_mm_pass16_telegram_cards_and_synthetic),
+    (18, "mm_pass17_remux_work_dir", _migration_018_mm_pass17_remux_work_dir),
 )
 
 

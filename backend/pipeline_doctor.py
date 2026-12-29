@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import copy
 import hmac
+import shutil
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 from urllib.parse import parse_qs, urlparse
 
 from .config import (
@@ -26,15 +27,28 @@ from .stack_provisioner import (
     _set_notification_field,
     _validate_http_base_url,
 )
+from .staging_fs import (
+    GIB,
+    PROTECTED_STAGING_SUBDIRS,
+    _scan_directory_metrics,
+    scan_remux_work_orphans,
+)
 from .system_info import _is_dir_writable
 
 CANONICAL_SECRET_HEADER = "X-Media-Medic-Secret"
 LEGACY_SECRET_HEADER = "X-MM-Webhook-Secret"
 
 REQUIRED_TRIGGERS_BY_SERVICE: dict[str, tuple[str, ...]] = {
-    "radarr": ("onDownload", "onUpgrade", "onRename"),
-    "sonarr": ("onDownload", "onUpgrade", "onRename", "onImportComplete"),
+    "radarr": ("onDownload", "onUpgrade"),
+    "sonarr": ("onDownload", "onUpgrade", "onImportComplete"),
 }
+
+FORBIDDEN_TRIGGERS_BY_SERVICE: dict[str, tuple[str, ...]] = {
+    "radarr": ("onRename",),
+    "sonarr": ("onRename",),
+}
+
+ORPHANED_STAGING_WARN_BYTES = GIB  # 1 GiB threshold per Pass 17 Section 17.4
 
 
 def _utc_now_iso() -> str:
@@ -212,7 +226,7 @@ def _build_doctor_webhook_payload(
                     "onGrab": False,
                     "onDownload": True,
                     "onUpgrade": True,
-                    "onRename": True,
+                    "onRename": False,
                     "onMovieAdded": False,
                     "onMovieDelete": False,
                     "onMovieFileDelete": False,
@@ -228,7 +242,7 @@ def _build_doctor_webhook_payload(
                     "onGrab": False,
                     "onDownload": True,
                     "onUpgrade": True,
-                    "onRename": True,
+                    "onRename": False,
                     "onImportComplete": True,
                     "onSeriesAdd": False,
                     "onSeriesDelete": False,
@@ -252,6 +266,8 @@ def _build_doctor_webhook_payload(
 
     for trigger_name in REQUIRED_TRIGGERS_BY_SERVICE[service_key]:
         payload[trigger_name] = True
+    for forbidden_trigger in FORBIDDEN_TRIGGERS_BY_SERVICE[service_key]:
+        payload[forbidden_trigger] = False
 
     _set_notification_field(payload, "url", target_url)
     _set_notification_field(payload, "method", 1)
@@ -296,6 +312,136 @@ def _make_check(
     }
 
 
+def _is_jellyfin_mediabrowser_connect(notification: dict[str, Any]) -> bool:
+    if not isinstance(notification, dict):
+        return False
+    impl = str(notification.get("implementation") or "").strip().lower()
+    return impl == "mediabrowser"
+
+
+def _audit_jellyfin_gatekeeper(
+    service_key: str,
+    notifications: Sequence[dict[str, Any]],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """
+    Audit Arr -> Jellyfin (`MediaBrowser`) Connect entries for Gatekeeper compliance:
+      - `onDownload` MUST be False
+      - `onUpgrade` MUST be False
+      - `onRename` is recommended True
+    """
+    label = service_key.capitalize()
+    mb_entries = [n for n in notifications if _is_jellyfin_mediabrowser_connect(n)]
+    if not mb_entries:
+        details = {
+            "service": service_key,
+            "present": False,
+            "compliant": True,
+            "entries": [],
+        }
+        check = _make_check(
+            check_id=f"jellyfin_gatekeeper_{service_key}",
+            category="jellyfin_gatekeeper",
+            service=service_key,
+            status="pass",
+            summary=f"{label} has no direct Jellyfin Connect entry (Media Medic handles Jellyfin refresh).",
+            details=details,
+        )
+        return check, {"status": "pass", **details}
+
+    violations: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
+    entries_summary: list[dict[str, Any]] = []
+
+    for entry in mb_entries:
+        on_dl = bool(entry.get("onDownload"))
+        on_upg = bool(entry.get("onUpgrade"))
+        on_ren = bool(entry.get("onRename"))
+        rec = {
+            "id": entry.get("id"),
+            "name": str(entry.get("name") or "Jellyfin"),
+            "onDownload": on_dl,
+            "onUpgrade": on_upg,
+            "onRename": on_ren,
+        }
+        entries_summary.append(rec)
+        if on_dl or on_upg:
+            violations.append(rec)
+        elif not on_ren:
+            warnings.append(rec)
+
+    if violations:
+        status = "fail"
+        bad_names = ", ".join(v["name"] for v in violations)
+        summary = (
+            f"{label} Jellyfin Connect ({bad_names}) has onDownload/onUpgrade enabled, "
+            "bypassing Media Medic's remux gatekeeper."
+        )
+        remediation = (
+            "Run POST /api/doctor/sync-arr-webhooks?fix_jellyfin_gatekeeper=true "
+            "(or Stack Provisioner) to set onDownload=False, onUpgrade=False, onRename=True."
+        )
+    elif warnings:
+        status = "warn"
+        warn_names = ", ".join(w["name"] for w in warnings)
+        summary = f"{label} Jellyfin Connect ({warn_names}) has onRename=False."
+        remediation = (
+            "Run POST /api/doctor/sync-arr-webhooks?fix_jellyfin_gatekeeper=true "
+            "to enable onRename=True while keeping onDownload=False and onUpgrade=False."
+        )
+    else:
+        status = "pass"
+        summary = (
+            f"{label} Jellyfin Gatekeeper is compliant "
+            "(onDownload=False, onUpgrade=False, onRename=True)."
+        )
+        remediation = None
+
+    details = {
+        "service": service_key,
+        "present": True,
+        "compliant": status == "pass",
+        "entries": entries_summary,
+        "violation_count": len(violations),
+        "warning_count": len(warnings),
+    }
+    check = _make_check(
+        check_id=f"jellyfin_gatekeeper_{service_key}",
+        category="jellyfin_gatekeeper",
+        service=service_key,
+        status=status,
+        summary=summary,
+        remediation=remediation,
+        details=details,
+    )
+    return check, {"status": status, **details}
+
+
+def _fetch_arr_remote_path_mappings(
+    base_url: str,
+    api_key: str,
+    *,
+    http_client: Any = None,
+    timeout: float = 5.0,
+) -> list[dict[str, Any]]:
+    """Best-effort query of Sonarr/Radarr `/api/v3/remotepathmapping` (returns [] on 404/error)."""
+    try:
+        resp = _http_request(
+            "GET",
+            f"{base_url}/api/v3/remotepathmapping",
+            headers=_arr_headers(api_key),
+            timeout=timeout,
+            http_client=http_client,
+        )
+        if resp.status_code != 200:
+            return []
+        data = resp.json()
+        if isinstance(data, list):
+            return [item for item in data if isinstance(item, dict)]
+    except Exception:
+        return []
+    return []
+
+
 def _check_arr_and_webhooks(
     service_key: str,
     raw_url: str,
@@ -304,7 +450,15 @@ def _check_arr_and_webhooks(
     *,
     http_client: Any = None,
     timeout: float = 5.0,
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
+) -> tuple[
+    dict[str, Any],
+    dict[str, Any],
+    dict[str, Any],
+    dict[str, Any],
+    Optional[dict[str, Any]],
+    Optional[dict[str, Any]],
+    list[dict[str, Any]],
+]:
     label = service_key.capitalize()
     env_prefix = service_key.upper()
     safe_url = sanitize_url_for_display(raw_url)
@@ -334,6 +488,9 @@ def _check_arr_and_webhooks(
             hook_check,
             {"configured": False, "reachable": False, "status": "fail", "url": safe_url, "version": None},
             {"status": "fail", "expected_url": expected_url, "matching_count": 0, "duplicate_count": 0},
+            None,
+            None,
+            [],
         )
 
     try:
@@ -363,6 +520,9 @@ def _check_arr_and_webhooks(
             hook_check,
             {"configured": True, "reachable": False, "status": "fail", "url": safe_url, "error": err_msg},
             {"status": "fail", "expected_url": expected_url, "matching_count": 0, "duplicate_count": 0},
+            None,
+            None,
+            [],
         )
 
     headers = _arr_headers(api_key)
@@ -399,6 +559,9 @@ def _check_arr_and_webhooks(
             hook_check,
             {"configured": True, "reachable": False, "status": "fail", "url": safe_url, "error": err_msg},
             {"status": "fail", "expected_url": expected_url, "matching_count": 0, "duplicate_count": 0},
+            None,
+            None,
+            [],
         )
 
     if sys_resp.status_code in {401, 403}:
@@ -431,6 +594,9 @@ def _check_arr_and_webhooks(
                 "url": safe_url,
             },
             {"status": "fail", "expected_url": expected_url, "matching_count": 0, "duplicate_count": 0},
+            None,
+            None,
+            [],
         )
 
     if sys_resp.status_code != 200:
@@ -463,6 +629,9 @@ def _check_arr_and_webhooks(
                 "url": safe_url,
             },
             {"status": "fail", "expected_url": expected_url, "matching_count": 0, "duplicate_count": 0},
+            None,
+            None,
+            [],
         )
 
     sys_data = sys_resp.json()
@@ -483,7 +652,11 @@ def _check_arr_and_webhooks(
         "version": version,
     }
 
-    # Audit notifications for webhook parity
+    remote_mappings = _fetch_arr_remote_path_mappings(
+        base, api_key, http_client=http_client, timeout=timeout
+    )
+
+    # Audit notifications for webhook parity + Jellyfin Gatekeeper
     try:
         notif_resp = _http_request(
             "GET",
@@ -503,7 +676,15 @@ def _check_arr_and_webhooks(
             remediation=f"Verify {label} /api/v3/notification is accessible, then re-run GET /api/doctor.",
             details={"expected_url": expected_url, "error": err_msg},
         )
-        return conn_check, hook_check, service_summary, {"status": "fail", "expected_url": expected_url, "error": err_msg}
+        return (
+            conn_check,
+            hook_check,
+            service_summary,
+            {"status": "fail", "expected_url": expected_url, "error": err_msg},
+            None,
+            None,
+            remote_mappings,
+        )
 
     if notif_resp.status_code != 200 or not isinstance(notif_resp.json(), list):
         hook_check = _make_check(
@@ -520,9 +701,13 @@ def _check_arr_and_webhooks(
             hook_check,
             service_summary,
             {"status": "fail", "expected_url": expected_url, "http_status": notif_resp.status_code},
+            None,
+            None,
+            remote_mappings,
         )
 
     notifications = [n for n in notif_resp.json() if isinstance(n, dict)]
+    gk_check, gk_summary = _audit_jellyfin_gatekeeper(service_key, notifications)
     mm_hooks = [n for n in notifications if _is_media_medic_webhook(n, service_key)]
     primary, duplicates = _select_primary_media_medic_webhook(mm_hooks)
 
@@ -552,15 +737,25 @@ def _check_arr_and_webhooks(
             remediation="Run POST /api/doctor/sync-arr-webhooks to create the Media Medic webhook automatically.",
             details=hook_details,
         )
-        return conn_check, hook_check, service_summary, {"status": "fail", **hook_details}
+        return (
+            conn_check,
+            hook_check,
+            service_summary,
+            {"status": "fail", **hook_details},
+            gk_check,
+            gk_summary,
+            remote_mappings,
+        )
 
     raw_hook_url = str(_get_notification_field(primary, "url") or "").strip()
     actual_url_clean = sanitize_url_for_display(_strip_url_query(raw_hook_url))
     method_val = _get_notification_field(primary, "method")
     method_is_post = _is_post_method(method_val)
     required_triggers = REQUIRED_TRIGGERS_BY_SERVICE[service_key]
-    trigger_states = {t: bool(primary.get(t)) for t in required_triggers}
-    missing_triggers = [t for t, enabled in trigger_states.items() if not enabled]
+    forbidden_triggers = FORBIDDEN_TRIGGERS_BY_SERVICE[service_key]
+    trigger_states = {t: bool(primary.get(t)) for t in (*required_triggers, *forbidden_triggers)}
+    missing_triggers = [t for t in required_triggers if not bool(primary.get(t))]
+    forbidden_enabled = [t for t in forbidden_triggers if bool(primary.get(t))]
     secret_ok = _webhook_matches_secret(primary, cfg.effective_webhook_secret)
 
     if duplicates:
@@ -573,6 +768,10 @@ def _check_arr_and_webhooks(
         fail_reasons.append(f"Webhook HTTP method must be POST (1), found {method_val!r}")
     if missing_triggers:
         fail_reasons.append(f"Missing required triggers: {', '.join(missing_triggers)}")
+    if forbidden_enabled:
+        fail_reasons.append(
+            f"Forbidden trigger(s) enabled (must be False): {', '.join(forbidden_enabled)}"
+        )
     if cfg.effective_webhook_secret and not secret_ok:
         fail_reasons.append("Webhook is missing or has a mismatched MM_WEBHOOK_SECRET header/query secret")
 
@@ -606,6 +805,7 @@ def _check_arr_and_webhooks(
         "method_is_post": method_is_post,
         "triggers": trigger_states,
         "missing_triggers": missing_triggers,
+        "forbidden_triggers_enabled": forbidden_enabled,
         "secret_ok": secret_ok,
         "issues": fail_reasons + warn_reasons,
     }
@@ -618,7 +818,15 @@ def _check_arr_and_webhooks(
         remediation=remediation,
         details=hook_details,
     )
-    return conn_check, hook_check, service_summary, {"status": hook_status, **hook_details}
+    return (
+        conn_check,
+        hook_check,
+        service_summary,
+        {"status": hook_status, **hook_details},
+        gk_check,
+        gk_summary,
+        remote_mappings,
+    )
 
 
 def _check_jellyfin(
@@ -954,6 +1162,466 @@ def _check_webhook_secret(cfg: RuntimeSettings) -> tuple[dict[str, Any], dict[st
     return check, {"status": "warn", **details}
 
 
+def _check_optional_companion_service(
+    *,
+    service_key: str,
+    label: str,
+    raw_url: str,
+    api_key: str,
+    status_path: str,
+    header_name: str,
+    env_url_var: str,
+    env_key_var: str,
+    cfg: RuntimeSettings,
+    http_client: Any = None,
+    timeout: float = 5.0,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Reachability + auth audit for optional stack services (Prowlarr Step 2, Bazarr Step 9)."""
+    safe_url = sanitize_url_for_display(raw_url)
+    if not raw_url and not api_key:
+        details = {"configured": False, "optional": True, "reachable": False, "url": ""}
+        check = _make_check(
+            check_id=service_key,
+            category=service_key,
+            service=service_key,
+            status="pass",
+            summary=f"{label} is not configured (optional).",
+            details=details,
+        )
+        return check, {"status": "pass", **details}
+
+    if not raw_url or not api_key:
+        details = {"configured": False, "optional": True, "reachable": False, "url": safe_url}
+        check = _make_check(
+            check_id=service_key,
+            category=service_key,
+            service=service_key,
+            status="warn",
+            summary=f"{label} is partially configured (missing {env_url_var if not raw_url else env_key_var}).",
+            remediation=f"Set both {env_url_var} and {env_key_var} in .env, or leave both empty.",
+            details=details,
+        )
+        return check, {"status": "warn", **details}
+
+    try:
+        base = _validate_http_base_url(raw_url, label)
+    except ValueError as exc:
+        err_msg = scrub_secrets(str(exc), settings=cfg, extra_secrets=(api_key,))
+        check = _make_check(
+            check_id=service_key,
+            category=service_key,
+            service=service_key,
+            status="fail",
+            summary=err_msg,
+            remediation=f"Set {env_url_var} to a valid http:// or https:// base URL.",
+            details={"configured": True, "reachable": False, "url": safe_url},
+        )
+        return check, {"configured": True, "reachable": False, "status": "fail", "url": safe_url, "error": err_msg}
+
+    try:
+        resp = _http_request(
+            "GET",
+            f"{base}{status_path}",
+            headers={header_name: api_key, "Accept": "application/json"},
+            timeout=timeout,
+            http_client=http_client,
+        )
+    except Exception as exc:
+        err_msg = scrub_secrets(f"{label} unreachable: {exc}", settings=cfg, extra_secrets=(api_key,))
+        check = _make_check(
+            check_id=service_key,
+            category=service_key,
+            service=service_key,
+            status="fail",
+            summary=f"{label} is unreachable at {safe_url}.",
+            remediation=f"Verify the {label} container is running and reachable at {safe_url}.",
+            details={"configured": True, "reachable": False, "url": safe_url, "error": err_msg},
+        )
+        return check, {"configured": True, "reachable": False, "status": "fail", "url": safe_url, "error": err_msg}
+
+    if resp.status_code in {401, 403}:
+        check = _make_check(
+            check_id=service_key,
+            category=service_key,
+            service=service_key,
+            status="fail",
+            summary=f"{label} rejected API key (HTTP {resp.status_code}).",
+            remediation=f"Update {env_key_var} to match {label}'s API key.",
+            details={"configured": True, "reachable": False, "http_status": resp.status_code, "url": safe_url},
+        )
+        return check, {
+            "configured": True,
+            "reachable": False,
+            "status": "fail",
+            "http_status": resp.status_code,
+            "url": safe_url,
+        }
+
+    if resp.status_code != 200:
+        check = _make_check(
+            check_id=service_key,
+            category=service_key,
+            service=service_key,
+            status="fail",
+            summary=f"{label} status endpoint returned HTTP {resp.status_code}.",
+            remediation=f"Inspect {label} logs and confirm {safe_url}{status_path} returns HTTP 200.",
+            details={"configured": True, "reachable": False, "http_status": resp.status_code, "url": safe_url},
+        )
+        return check, {
+            "configured": True,
+            "reachable": False,
+            "status": "fail",
+            "http_status": resp.status_code,
+            "url": safe_url,
+        }
+
+    body = resp.json() if isinstance(resp.json(), dict) else {}
+    version = body.get("version") or (
+        (body.get("data") or {}).get("bazarr_version")
+        if isinstance(body.get("data"), dict)
+        else None
+    )
+    check = _make_check(
+        check_id=service_key,
+        category=service_key,
+        service=service_key,
+        status="pass",
+        summary=f"{label} is reachable and API key is valid" + (f" (v{version})." if version else "."),
+        details={"configured": True, "reachable": True, "url": safe_url, "version": version},
+    )
+    return check, {
+        "configured": True,
+        "reachable": True,
+        "status": "pass",
+        "url": safe_url,
+        "version": version,
+    }
+
+
+def _is_legacy_d_downloads_path(raw_path: Optional[str]) -> bool:
+    """Detect legacy D: HDD /data/Downloads or D:\\Jellymedia\\Downloads path drift."""
+    text = (raw_path or "").strip()
+    if not text:
+        return False
+    norm = text.replace("\\", "/").lower()
+    if norm == "/data/downloads" or norm.startswith("/data/downloads/"):
+        return True
+    if ":/jellymedia/downloads" in norm or norm.startswith("/jellymedia/downloads"):
+        return True
+    return False
+
+
+def _check_staging_topology(
+    cfg: RuntimeSettings,
+    db_path: Path,
+    *,
+    sonarr_remote_mappings: Sequence[dict[str, Any]] = (),
+    radarr_remote_mappings: Sequence[dict[str, Any]] = (),
+    disk_usage_fn: Optional[Callable[[Any], Any]] = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """
+    Pass 17 Section 17.4 `staging_topology` check group:
+      1. `ALWAYS_USE_STAGING == true`
+      2. `/staging`, `/remux-work`, `/remux-out` exist, are writable, and C: free GB >= `C_MIN_FREE_GB`
+      3. Warn if orphaned `/staging` + `/remux-work` space exceeds 1 GiB (with one-click Wipe action)
+      4. Warn if recent SABnzbd/RdtClient hook payloads report `/data/Downloads` instead of `/staging/*`
+      5. Warn if Sonarr/Radarr remote path mappings still reference `D:\\Jellymedia\\Downloads` or `/data/Downloads`
+    """
+    checks: list[dict[str, Any]] = []
+    usage_fn = disk_usage_fn or shutil.disk_usage
+
+    # 1. ALWAYS_USE_STAGING == true
+    always_use_ok = bool(cfg.always_use_staging)
+    always_check = _make_check(
+        check_id="staging_topology_always_use",
+        category="staging_topology",
+        service="staging",
+        status="pass" if always_use_ok else "fail",
+        summary=(
+            "ALWAYS_USE_STAGING is enabled (all remux & download staging stays on hot C: SSD)."
+            if always_use_ok
+            else "ALWAYS_USE_STAGING is disabled; remux jobs may write temporary files onto D: HDD."
+        ),
+        remediation="Set ALWAYS_USE_STAGING=true in .env so all transient work runs on the C: SSD.",
+        details={"always_use_staging": always_use_ok},
+    )
+    checks.append(always_check)
+
+    # 2. /staging, /remux-work, /remux-out writability + C: free GB vs C_MIN_FREE_GB
+    hot_mounts = [
+        ("staging", cfg.staging_root),
+        ("remux_work", cfg.remux_work_root),
+        ("remux_out", cfg.remux_out_root),
+    ]
+    mount_states: dict[str, dict[str, Any]] = {}
+    unwritable_names: list[str] = []
+    c_free_gb: Optional[float] = None
+    c_total_gb: Optional[float] = None
+
+    for key, root in hot_mounts:
+        p = Path(root)
+        exists = p.exists()
+        is_dir = p.is_dir() if exists else False
+        writable = _is_dir_writable(p) if is_dir else False
+        mount_states[key] = {
+            "path": p.as_posix(),
+            "exists": exists,
+            "is_dir": is_dir,
+            "writable": writable,
+        }
+        if not (exists and is_dir and writable):
+            unwritable_names.append(p.as_posix())
+        elif c_free_gb is None:
+            try:
+                du = usage_fn(p)
+                c_free_gb = round(float(du.free) / float(GIB), 2)
+                c_total_gb = round(float(du.total) / float(GIB), 2)
+            except OSError:
+                pass
+
+    below_floor = c_free_gb is not None and c_free_gb < float(cfg.c_min_free_gb)
+    if unwritable_names:
+        mounts_status = "fail"
+        mounts_summary = f"Hot C: staging mount(s) missing or unwritable: {', '.join(unwritable_names)}."
+        mounts_rem = (
+            "Mount /staging (C:/Temp/media-medic), /remux-work (C:/Jellyserve/RemuxWork), "
+            "and /remux-out (C:/Jellyserve/RemuxOut) read-write into media-medic."
+        )
+    elif below_floor:
+        mounts_status = "warn"
+        mounts_summary = (
+            f"Hot C: staging free space is {c_free_gb:.2f} GB, below C_MIN_FREE_GB ({cfg.c_min_free_gb:.1f} GB)."
+        )
+        mounts_rem = "Wipe staging backups and orphaned /remux-work folders to reclaim C: SSD headroom."
+    else:
+        mounts_status = "pass"
+        free_txt = f" ({c_free_gb:.2f} GB free >= {cfg.c_min_free_gb:.1f} GB floor)" if c_free_gb is not None else ""
+        mounts_summary = f"Hot C: staging mounts (/staging, /remux-work, /remux-out) are writable{free_txt}."
+        mounts_rem = None
+
+    mounts_details = {
+        "mounts": mount_states,
+        "c_free_gb": c_free_gb,
+        "c_total_gb": c_total_gb,
+        "c_min_free_gb": float(cfg.c_min_free_gb),
+        "below_floor": below_floor,
+    }
+    checks.append(
+        _make_check(
+            check_id="staging_topology_mounts_space",
+            category="staging_topology",
+            service="staging",
+            status=mounts_status,
+            summary=mounts_summary,
+            remediation=mounts_rem,
+            details=mounts_details,
+        )
+    )
+
+    # 3. Orphaned /staging + /remux-work bytes > 1 GiB
+    orphan_scan = scan_remux_work_orphans(
+        db_path=db_path,
+        settings=cfg,
+        auto_sweep=False,
+        record_as_startup=False,
+    )
+    stray_staging_metrics = _scan_directory_metrics(
+        cfg.staging_root, exclude_top_subdirs=PROTECTED_STAGING_SUBDIRS
+    )
+    remux_orphan_bytes = int(orphan_scan.get("orphan_bytes", 0))
+    stray_staging_bytes = int(stray_staging_metrics.get("size_bytes", 0))
+    total_orphaned_bytes = remux_orphan_bytes + stray_staging_bytes
+    total_orphaned_gb = round(total_orphaned_bytes / float(GIB), 2)
+    orphan_over_threshold = total_orphaned_bytes > ORPHANED_STAGING_WARN_BYTES
+
+    orphan_details = {
+        "orphaned_bytes": total_orphaned_bytes,
+        "orphaned_gb": total_orphaned_gb,
+        "remux_work_orphan_bytes": remux_orphan_bytes,
+        "remux_work_orphan_count": int(orphan_scan.get("orphan_count", 0)),
+        "stray_staging_bytes": stray_staging_bytes,
+        "threshold_bytes": ORPHANED_STAGING_WARN_BYTES,
+        "threshold_gb": 1.0,
+        "action": "wipe_staging_and_remux_work" if orphan_over_threshold else None,
+        "endpoint": "DELETE /api/video/backups/purge?include_remux_work=true",
+    }
+    checks.append(
+        _make_check(
+            check_id="staging_topology_orphaned_space",
+            category="staging_topology",
+            service="staging",
+            status="warn" if orphan_over_threshold else "pass",
+            summary=(
+                f"Orphaned staging and /remux-work leftovers total {total_orphaned_gb:.2f} GB (> 1.0 GB threshold)."
+                if orphan_over_threshold
+                else f"Orphaned staging and /remux-work leftovers are clean ({total_orphaned_gb:.2f} GB)."
+            ),
+            remediation=(
+                "Click 'Wipe Staging & Orphaned RemuxWork' or call "
+                "DELETE /api/video/backups/purge?include_remux_work=true."
+            ),
+            details=orphan_details,
+        )
+    )
+
+    # 4. Recent SABnzbd / RdtClient hook payloads reporting /data/Downloads instead of /staging/*
+    init_db(db_path)
+    drifted_downloads: list[dict[str, Any]] = []
+    inspected_download_count = 0
+    seen_drift_paths: set[str] = set()
+
+    with db_session(db_path) as conn:
+        try:
+            trace_rows = conn.execute(
+                """
+                SELECT id, title, source_client, download_path, updated_at
+                FROM pipeline_traces
+                WHERE download_path IS NOT NULL AND TRIM(download_path) != ''
+                ORDER BY id DESC
+                LIMIT 50
+                """
+            ).fetchall()
+            for r in trace_rows:
+                inspected_download_count += 1
+                dp = str(r["download_path"] or "").strip()
+                if _is_legacy_d_downloads_path(dp) and dp not in seen_drift_paths:
+                    seen_drift_paths.add(dp)
+                    drifted_downloads.append(
+                        {
+                            "source": "pipeline_traces",
+                            "client": r["source_client"],
+                            "title": r["title"],
+                            "path": dp,
+                            "updated_at": r["updated_at"],
+                        }
+                    )
+        except sqlite3.OperationalError:
+            pass
+
+        try:
+            bridge_rows = conn.execute(
+                """
+                SELECT client_type, title, download_path, updated_at
+                FROM download_bridge_seen
+                WHERE download_path IS NOT NULL AND TRIM(download_path) != ''
+                ORDER BY updated_at DESC
+                LIMIT 50
+                """
+            ).fetchall()
+            for r in bridge_rows:
+                inspected_download_count += 1
+                dp = str(r["download_path"] or "").strip()
+                if _is_legacy_d_downloads_path(dp) and dp not in seen_drift_paths:
+                    seen_drift_paths.add(dp)
+                    drifted_downloads.append(
+                        {
+                            "source": "download_bridge_seen",
+                            "client": r["client_type"],
+                            "title": r["title"],
+                            "path": dp,
+                            "updated_at": r["updated_at"],
+                        }
+                    )
+        except sqlite3.OperationalError:
+            pass
+
+    drift_detected = len(drifted_downloads) > 0
+    checks.append(
+        _make_check(
+            check_id="staging_topology_downloader_paths",
+            category="staging_topology",
+            service="downloaders",
+            status="warn" if drift_detected else "pass",
+            summary=(
+                f"Detected {len(drifted_downloads)} recent download completion path(s) on legacy "
+                "/data/Downloads instead of canonical C: /staging/*."
+                if drift_detected
+                else "Recent downloader completion paths conform to canonical /staging/* topology."
+            ),
+            remediation=(
+                "Configure SABnzbd folders to /staging/sabnzbd/incomplete and /staging/sabnzbd/complete, "
+                "and RdtClient to /staging/rdtclient so active downloads stay on the C: SSD."
+            ),
+            details={
+                "inspected_count": inspected_download_count,
+                "drifted_count": len(drifted_downloads),
+                "drifted_paths": drifted_downloads[:10],
+                "expected_prefixes": [
+                    cfg.sabnzbd_complete_dir.as_posix(),
+                    cfg.sabnzbd_incomplete_dir.as_posix(),
+                    cfg.rdtclient_staging_dir.as_posix(),
+                ],
+            },
+        )
+    )
+
+    # 5. Sonarr / Radarr remote path mappings referencing stale D:\Jellymedia\Downloads or /data/Downloads
+    stale_mappings: list[dict[str, Any]] = []
+    for arr_name, mappings in (
+        ("sonarr", sonarr_remote_mappings),
+        ("radarr", radarr_remote_mappings),
+    ):
+        for m in mappings:
+            remote_p = str(m.get("remotePath") or "").strip()
+            local_p = str(m.get("localPath") or "").strip()
+            if _is_legacy_d_downloads_path(remote_p) or _is_legacy_d_downloads_path(local_p):
+                stale_mappings.append(
+                    {
+                        "service": arr_name,
+                        "id": m.get("id"),
+                        "host": m.get("host"),
+                        "remotePath": remote_p,
+                        "localPath": local_p,
+                    }
+                )
+
+    stale_map_found = len(stale_mappings) > 0
+    checks.append(
+        _make_check(
+            check_id="staging_topology_arr_remote_path_mappings",
+            category="staging_topology",
+            service="arr_mappings",
+            status="warn" if stale_map_found else "pass",
+            summary=(
+                f"Found {len(stale_mappings)} stale Arr Remote Path Mapping(s) pointing to "
+                "D:\\Jellymedia\\Downloads or /data/Downloads."
+                if stale_map_found
+                else "No stale D:\\Jellymedia\\Downloads remote path mappings detected in Sonarr/Radarr."
+            ),
+            remediation=(
+                "Update Sonarr/Radarr Settings -> Download Clients -> Remote Path Mappings to "
+                "use /staging/rdtclient and /staging/sabnzbd/complete instead of /data/Downloads."
+            ),
+            details={
+                "checked_sonarr_mappings": len(sonarr_remote_mappings),
+                "checked_radarr_mappings": len(radarr_remote_mappings),
+                "stale_count": len(stale_mappings),
+                "stale_mappings": stale_mappings,
+            },
+        )
+    )
+
+    topo_status = "pass"
+    if any(c["status"] == "fail" for c in checks):
+        topo_status = "fail"
+    elif any(c["status"] == "warn" for c in checks):
+        topo_status = "warn"
+
+    summary_obj = {
+        "status": topo_status,
+        "always_use_staging": always_use_ok,
+        "c_free_gb": c_free_gb,
+        "c_min_free_gb": float(cfg.c_min_free_gb),
+        "orphaned_bytes": total_orphaned_bytes,
+        "orphaned_gb": total_orphaned_gb,
+        "orphan_warning": orphan_over_threshold,
+        "downloader_path_drift_count": len(drifted_downloads),
+        "stale_remote_path_mapping_count": len(stale_mappings),
+        "mounts": mount_states,
+    }
+    return checks, summary_obj
+
+
 def run_pipeline_doctor(
     *,
     settings: Optional[RuntimeSettings] = None,
@@ -961,37 +1629,96 @@ def run_pipeline_doctor(
     http_client: Any = None,
     timeout: float = 5.0,
     mount_paths: Optional[Sequence[tuple[str, Path]]] = None,
+    disk_usage_fn: Optional[Callable[[Any], Any]] = None,
 ) -> dict[str, Any]:
     """
-    Execute the Pass 13 Pipeline Doctor audit covering:
-      1. Sonarr & Radarr connectivity + API key validation
-      2. Sonarr & Radarr webhook parity + zero-duplicate enforcement
-      3. Jellyfin reachability + API key validation
-      4. Downloader hook heartbeats (sabnzbd, rdtclient) + auth posture
-      5. Mount existence & real writability across staging, remux, and media roots
-      6. Optional MM_WEBHOOK_SECRET hardening posture
+    Execute the Pipeline Doctor audit aligned with the 10-step service detection order:
+      - Step 2: Prowlarr (optional)
+      - Steps 3-4: Downloader heartbeats (SABnzbd, RdtClient)
+      - Steps 5-6: Sonarr & Radarr connectivity, Media Medic webhook parity (`onRename=False`),
+                   and Jellyfin Gatekeeper (`onDownload=False`, `onUpgrade=False`)
+      - Step 7: Canonical `C:` SSD `staging_topology` group (ALWAYS_USE_STAGING, mounts/space,
+                >1 GiB orphan alert, `/data/Downloads` hook drift, stale Arr Remote Path Mappings)
+      - Step 8: Jellyfin reachability + API key validation
+      - Step 9: Bazarr reachability (optional)
+      - Mount writability & optional MM_WEBHOOK_SECRET auth posture
     """
     cfg = settings or get_settings()
     target_db = Path(db_path) if db_path is not None else get_db_path()
 
-    sonarr_conn, sonarr_hook, sonarr_svc, sonarr_wh = _check_arr_and_webhooks(
+    prowlarr_check, prowlarr_svc = _check_optional_companion_service(
+        service_key="prowlarr",
+        label="Prowlarr",
+        raw_url=cfg.prowlarr_url,
+        api_key=cfg.prowlarr_api_key,
+        status_path="/api/v1/system/status",
+        header_name="X-Api-Key",
+        env_url_var="PROWLARR_URL",
+        env_key_var="PROWLARR_API_KEY",
+        cfg=cfg,
+        http_client=http_client,
+        timeout=timeout,
+    )
+    hb_checks, heartbeats = _check_downloader_heartbeats(cfg, target_db)
+    (
+        sonarr_conn,
+        sonarr_hook,
+        sonarr_svc,
+        sonarr_wh,
+        sonarr_gk_check,
+        sonarr_gk_summary,
+        sonarr_remote_mappings,
+    ) = _check_arr_and_webhooks(
         "sonarr", cfg.sonarr_url, cfg.sonarr_api_key, cfg, http_client=http_client, timeout=timeout
     )
-    radarr_conn, radarr_hook, radarr_svc, radarr_wh = _check_arr_and_webhooks(
+    (
+        radarr_conn,
+        radarr_hook,
+        radarr_svc,
+        radarr_wh,
+        radarr_gk_check,
+        radarr_gk_summary,
+        radarr_remote_mappings,
+    ) = _check_arr_and_webhooks(
         "radarr", cfg.radarr_url, cfg.radarr_api_key, cfg, http_client=http_client, timeout=timeout
     )
+    staging_topo_checks, staging_topo_summary = _check_staging_topology(
+        cfg,
+        target_db,
+        sonarr_remote_mappings=sonarr_remote_mappings,
+        radarr_remote_mappings=radarr_remote_mappings,
+        disk_usage_fn=disk_usage_fn,
+    )
     jf_check, jf_svc = _check_jellyfin(cfg, http_client=http_client, timeout=timeout)
-    hb_checks, heartbeats = _check_downloader_heartbeats(cfg, target_db)
+    bazarr_check, bazarr_svc = _check_optional_companion_service(
+        service_key="bazarr",
+        label="Bazarr",
+        raw_url=cfg.bazarr_url,
+        api_key=cfg.bazarr_api_key,
+        status_path="/api/system/status",
+        header_name="X-API-KEY",
+        env_url_var="BAZARR_URL",
+        env_key_var="BAZARR_API_KEY",
+        cfg=cfg,
+        http_client=http_client,
+        timeout=timeout,
+    )
     mount_checks, mounts_map = _check_mounts(cfg, mount_paths=mount_paths)
     secret_check, auth_summary = _check_webhook_secret(cfg)
 
+    gk_checks = [c for c in (sonarr_gk_check, radarr_gk_check) if c is not None]
+
     checks = [
+        prowlarr_check,
+        *hb_checks,
         sonarr_conn,
         radarr_conn,
         sonarr_hook,
         radarr_hook,
+        *gk_checks,
+        *staging_topo_checks,
         jf_check,
-        *hb_checks,
+        bazarr_check,
         *mount_checks,
         secret_check,
     ]
@@ -1021,14 +1748,21 @@ def run_pipeline_doctor(
         },
         "checks": checks,
         "services": {
+            "prowlarr": prowlarr_svc,
             "sonarr": sonarr_svc,
             "radarr": radarr_svc,
             "jellyfin": jf_svc,
+            "bazarr": bazarr_svc,
         },
         "webhooks": {
             "sonarr": sonarr_wh,
             "radarr": radarr_wh,
         },
+        "jellyfin_gatekeeper": {
+            "sonarr": sonarr_gk_summary,
+            "radarr": radarr_gk_summary,
+        },
+        "staging_topology": staging_topo_summary,
         "heartbeats": heartbeats,
         "mounts": mounts_map,
         "auth": auth_summary,
@@ -1042,6 +1776,7 @@ def _sync_single_arr_webhooks(
     cfg: RuntimeSettings,
     *,
     dry_run: bool,
+    fix_jellyfin_gatekeeper: bool = False,
     http_client: Any = None,
     timeout: float = 8.0,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
@@ -1151,6 +1886,7 @@ def _sync_single_arr_webhooks(
     primary, duplicates = _select_primary_media_medic_webhook(mm_hooks)
     effective_secret = cfg.effective_webhook_secret
     required_triggers = REQUIRED_TRIGGERS_BY_SERVICE[service_key]
+    forbidden_triggers = FORBIDDEN_TRIGGERS_BY_SERVICE[service_key]
 
     action_name = "unchanged"
     primary_diff: dict[str, Any] = {}
@@ -1174,6 +1910,7 @@ def _sync_single_arr_webhooks(
             "url": {"from": None, "to": expected_url},
             "method": {"from": None, "to": 1},
             **{t: {"from": None, "to": True} for t in required_triggers},
+            **{t: {"from": None, "to": False} for t in forbidden_triggers},
             "secret_header_configured": {"from": False, "to": bool(effective_secret)},
             "seeded_from_schema": schema_template is not None,
         }
@@ -1225,6 +1962,10 @@ def _sync_single_arr_webhooks(
             cur_val = bool(primary.get(trigger))
             if not cur_val:
                 primary_diff[trigger] = {"from": cur_val, "to": True}
+        for trigger in forbidden_triggers:
+            cur_val = bool(primary.get(trigger))
+            if cur_val:
+                primary_diff[trigger] = {"from": cur_val, "to": False}
         if effective_secret and not _webhook_has_canonical_secret_header(primary, effective_secret):
             primary_diff["secret_header_configured"] = {"from": False, "to": True}
 
@@ -1310,6 +2051,61 @@ def _sync_single_arr_webhooks(
         deleted_duplicates.append(dup_rec)
         changes.append(dup_rec)
 
+    # Optional opt-in Jellyfin Gatekeeper repair (ONLY when fix_jellyfin_gatekeeper=True)
+    gatekeeper_fixes: list[dict[str, Any]] = []
+    if fix_jellyfin_gatekeeper:
+        for entry in preserved:
+            if not _is_jellyfin_mediabrowser_connect(entry):
+                continue
+            gk_diff: dict[str, Any] = {}
+            if bool(entry.get("onDownload")):
+                gk_diff["onDownload"] = {"from": True, "to": False}
+            if bool(entry.get("onUpgrade")):
+                gk_diff["onUpgrade"] = {"from": True, "to": False}
+            if not bool(entry.get("onRename")):
+                gk_diff["onRename"] = {"from": False, "to": True}
+            if not gk_diff:
+                continue
+            gk_id = entry.get("id")
+            gk_name = str(entry.get("name") or "Jellyfin")
+            gk_rec: dict[str, Any] = {
+                "service": service_key,
+                "action": "fix_jellyfin_gatekeeper",
+                "resource_id": gk_id,
+                "target": gk_name,
+                "diff": gk_diff,
+                "applied": False,
+                "status": "planned",
+            }
+            if not dry_run:
+                gk_payload = copy.deepcopy(entry)
+                gk_payload["onDownload"] = False
+                gk_payload["onUpgrade"] = False
+                gk_payload["onRename"] = True
+                put_url = (
+                    f"{base}/api/v3/notification/{gk_id}"
+                    if gk_id is not None
+                    else f"{base}/api/v3/notification"
+                )
+                put_resp = _http_request(
+                    "PUT",
+                    put_url,
+                    headers=json_headers,
+                    json_payload=gk_payload,
+                    timeout=timeout,
+                    http_client=http_client,
+                )
+                if put_resp.status_code in {200, 202, 204}:
+                    gk_rec["applied"] = True
+                    gk_rec["status"] = "applied"
+                else:
+                    err = f"{label} PUT {put_url} (Jellyfin Gatekeeper) failed (HTTP {put_resp.status_code})"
+                    gk_rec["status"] = "error"
+                    gk_rec["error"] = err
+                    errors.append(err)
+            gatekeeper_fixes.append(gk_rec)
+            changes.append(gk_rec)
+
     # Verification test ping
     if dry_run:
         test_ping: dict[str, Any] = {"attempted": False, "skipped": True, "reason": "dry_run"}
@@ -1353,6 +2149,7 @@ def _sync_single_arr_webhooks(
         "expected_url": expected_url,
         "diff": primary_diff,
         "deleted_duplicates": deleted_duplicates,
+        "gatekeeper_fixes": gatekeeper_fixes,
         "preserved_connections": preserved_summary,
         "test_ping": test_ping,
     }
@@ -1362,6 +2159,7 @@ def _sync_single_arr_webhooks(
 def sync_arr_webhooks(
     *,
     dry_run: bool = False,
+    fix_jellyfin_gatekeeper: bool = False,
     settings: Optional[RuntimeSettings] = None,
     db_path: Optional[Path] = None,
     http_client: Any = None,
@@ -1370,7 +2168,9 @@ def sync_arr_webhooks(
     """
     Idempotently synchronize `Media Medic` webhooks on both Sonarr and Radarr:
       - Updates existing `Media Medic` webhook or creates it from `/api/v3/notification/schema`
+        with `onDownload=True`, `onUpgrade=True`, `onRename=False` (and `onImportComplete=True` on Sonarr)
       - Removes any duplicate `*media-medic*` webhooks while leaving `Jellyfin` & others untouched
+        unless `fix_jellyfin_gatekeeper=True` is explicitly passed
       - Fires a verification test ping on both apps (skipped when `dry_run=True`)
       - Returns a structured JSON diff of all planned or applied changes
     """
@@ -1391,6 +2191,7 @@ def sync_arr_webhooks(
             api_key,
             cfg,
             dry_run=dry_run,
+            fix_jellyfin_gatekeeper=fix_jellyfin_gatekeeper,
             http_client=http_client,
             timeout=timeout,
         )
@@ -1401,6 +2202,7 @@ def sync_arr_webhooks(
     return {
         "ok": len(all_errors) == 0,
         "dry_run": bool(dry_run),
+        "fix_jellyfin_gatekeeper": bool(fix_jellyfin_gatekeeper),
         "changed": len(all_changes) > 0,
         "synced_at": _utc_now_iso(),
         "secret_configured": bool(cfg.effective_webhook_secret),
@@ -1412,7 +2214,9 @@ def sync_arr_webhooks(
 
 __all__ = [
     "CANONICAL_SECRET_HEADER",
+    "FORBIDDEN_TRIGGERS_BY_SERVICE",
     "LEGACY_SECRET_HEADER",
+    "ORPHANED_STAGING_WARN_BYTES",
     "REQUIRED_TRIGGERS_BY_SERVICE",
     "run_pipeline_doctor",
     "sync_arr_webhooks",

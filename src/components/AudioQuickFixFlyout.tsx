@@ -17,7 +17,9 @@ import {
   type IntakeAudioTags,
   type IntakeInspectResponse,
 } from '../lib/api';
-import {FluentStatusBadge, FluentToggleSwitch} from './FluentControls';
+import {motion} from 'motion/react';
+import {backdropVariants, glassModalVariants} from '../lib/motion';
+import {ArenaBadge, ArenaSwitch} from './ArenaControls';
 
 export interface AudioQuickFixFlyoutProps {
   item: IntakeInspectResponse;
@@ -130,18 +132,26 @@ export function AudioQuickFixFlyout({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/55 backdrop-blur-xs">
-      <div
+    <motion.div
+      variants={backdropVariants}
+      initial="hidden"
+      animate="visible"
+      className="fixed inset-0 z-50 flex justify-end bg-black/55"
+    >
+      <motion.div
         role="dialog"
         aria-modal="true"
         aria-label="Quick Audio Tag and Fix"
-        className="fluent-acrylic w-full max-w-[540px] h-full flex flex-col rounded-l-[12px] overflow-hidden"
+        variants={glassModalVariants}
+        initial="hidden"
+        animate="visible"
+        className="arena-panel w-full max-w-[540px] h-full flex flex-col border-l border-[var(--arena-border)] overflow-hidden"
       >
         {/* Header + Multi-File Batch Switcher */}
         <div className="px-5 py-4 border-b border-border space-y-3 shrink-0">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="h-8 w-8 rounded-[6px] bg-[var(--fluent-success-surface)] text-[var(--fluent-success)] flex items-center justify-center shrink-0">
+              <div className="h-8 w-8 rounded-[3px] border border-[var(--arena-green-2)] bg-[var(--arena-green-1)] text-[var(--arena-green-3)] flex items-center justify-center shrink-0">
                 <Music2 className="h-4 w-4" aria-hidden="true" />
               </div>
               <div className="min-w-0">
@@ -157,17 +167,17 @@ export function AudioQuickFixFlyout({
               type="button"
               onClick={onClose}
               aria-label="Close drawer"
-              className="fluent-btn-secondary h-8 w-8 inline-flex items-center justify-center shrink-0 cursor-pointer"
+              className="arena-btn-secondary h-8 w-8 inline-flex items-center justify-center shrink-0 cursor-pointer"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
 
           {batchCount > 1 && (
-            <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-[6px] bg-[var(--fluent-layer-1)] border border-border text-[12px]">
+            <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-[3px] bg-[var(--arena-surface)] border border-border text-[12px]">
               <span className="text-muted-foreground">
                 Intake Batch{' '}
-                <strong className="fluent-tabular text-foreground">
+                <strong className="arena-tabular text-foreground">
                   {batchIndex + 1} / {batchCount}
                 </strong>
               </span>
@@ -176,7 +186,7 @@ export function AudioQuickFixFlyout({
                   type="button"
                   disabled={batchIndex <= 0}
                   onClick={() => onSelectBatchIndex(batchIndex - 1)}
-                  className="fluent-btn-secondary h-6 w-6 inline-flex items-center justify-center cursor-pointer disabled:opacity-40"
+                  className="arena-btn-secondary h-6 w-6 inline-flex items-center justify-center cursor-pointer disabled:opacity-40"
                   aria-label="Previous intake file"
                 >
                   <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
@@ -185,7 +195,7 @@ export function AudioQuickFixFlyout({
                   type="button"
                   disabled={batchIndex >= batchCount - 1}
                   onClick={() => onSelectBatchIndex(batchIndex + 1)}
-                  className="fluent-btn-secondary h-6 w-6 inline-flex items-center justify-center cursor-pointer disabled:opacity-40"
+                  className="arena-btn-secondary h-6 w-6 inline-flex items-center justify-center cursor-pointer disabled:opacity-40"
                   aria-label="Next intake file"
                 >
                   <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -199,7 +209,7 @@ export function AudioQuickFixFlyout({
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
           {/* Format & Status Strip */}
           <div className="flex flex-wrap items-center gap-2 text-[12px]">
-            <FluentStatusBadge tone={item.audio?.format_mismatch ? 'danger' : 'success'}>
+            <ArenaBadge tone={item.audio?.format_mismatch ? 'danger' : 'success'}>
               {item.audio?.format_mismatch ? (
                 <AlertTriangle className="h-3 w-3" aria-hidden="true" />
               ) : (
@@ -208,8 +218,8 @@ export function AudioQuickFixFlyout({
               <span>
                 Magic: {(item.audio?.format_detected || item.intake.format_detected || 'audio').toUpperCase()}
               </span>
-            </FluentStatusBadge>
-            <span className="fluent-tabular text-muted-foreground">
+            </ArenaBadge>
+            <span className="arena-tabular text-muted-foreground">
               {formatBytes(item.intake.size_bytes)}
             </span>
             <span aria-hidden="true" className="text-muted-foreground">
@@ -228,10 +238,10 @@ export function AudioQuickFixFlyout({
                 {anomalies.map((a, idx) => (
                   <div
                     key={`${a.code}-${idx}`}
-                    className="fluent-card px-3 py-2 text-[12px] flex items-start gap-2"
+                    className="arena-card px-3 py-2 text-[12px] flex items-start gap-2"
                   >
                     <AlertTriangle
-                      className="h-3.5 w-3.5 text-[var(--fluent-warning)] shrink-0 mt-0.5"
+                      className="h-3.5 w-3.5 text-[var(--arena-alert)] shrink-0 mt-0.5"
                       aria-hidden="true"
                     />
                     <span className="text-foreground-secondary">{a.summary}</span>
@@ -251,7 +261,7 @@ export function AudioQuickFixFlyout({
                   type="text"
                   value={albumArtist}
                   onChange={(e) => setAlbumArtist(e.target.value)}
-                  className="fluent-input w-full h-[34px] px-2.5 text-[13px]"
+                  className="arena-input w-full h-[34px] px-2.5 text-[13px]"
                 />
               </label>
               <label className="space-y-1 block">
@@ -260,7 +270,7 @@ export function AudioQuickFixFlyout({
                   type="text"
                   value={artist}
                   onChange={(e) => setArtist(e.target.value)}
-                  className="fluent-input w-full h-[34px] px-2.5 text-[13px]"
+                  className="arena-input w-full h-[34px] px-2.5 text-[13px]"
                 />
               </label>
               <label className="space-y-1 block sm:col-span-2">
@@ -269,7 +279,7 @@ export function AudioQuickFixFlyout({
                   type="text"
                   value={album}
                   onChange={(e) => setAlbum(e.target.value)}
-                  className="fluent-input w-full h-[34px] px-2.5 text-[13px]"
+                  className="arena-input w-full h-[34px] px-2.5 text-[13px]"
                 />
               </label>
               <label className="space-y-1 block sm:col-span-2">
@@ -278,7 +288,7 @@ export function AudioQuickFixFlyout({
                   type="text"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  className="fluent-input w-full h-[34px] px-2.5 text-[13px]"
+                  className="arena-input w-full h-[34px] px-2.5 text-[13px]"
                 />
               </label>
               <label className="space-y-1 block">
@@ -287,7 +297,7 @@ export function AudioQuickFixFlyout({
                   type="number"
                   value={year}
                   onChange={(e) => setYear(e.target.value)}
-                  className="fluent-input fluent-tabular w-full h-[34px] px-2.5 text-[13px]"
+                  className="arena-input arena-tabular w-full h-[34px] px-2.5 text-[13px]"
                 />
               </label>
               <div className="grid grid-cols-2 gap-2">
@@ -298,7 +308,7 @@ export function AudioQuickFixFlyout({
                     min={1}
                     value={discNo}
                     onChange={(e) => setDiscNo(e.target.value)}
-                    className="fluent-input fluent-tabular w-full h-[34px] px-2.5 text-[13px]"
+                    className="arena-input arena-tabular w-full h-[34px] px-2.5 text-[13px]"
                   />
                 </label>
                 <label className="space-y-1 block">
@@ -308,7 +318,7 @@ export function AudioQuickFixFlyout({
                     min={1}
                     value={trackNo}
                     onChange={(e) => setTrackNo(e.target.value)}
-                    className="fluent-input fluent-tabular w-full h-[34px] px-2.5 text-[13px]"
+                    className="arena-input arena-tabular w-full h-[34px] px-2.5 text-[13px]"
                   />
                 </label>
               </div>
@@ -316,15 +326,15 @@ export function AudioQuickFixFlyout({
           </div>
 
           {/* Writer Options */}
-          <div className="fluent-card p-3.5 space-y-3">
-            <FluentToggleSwitch
+          <div className="arena-card p-3.5 space-y-3">
+            <ArenaSwitch
               checked={id3v23}
               onChange={setId3v23}
               label="Save MP3 as ID3v2.3"
               description="Ensures Control4 SMB and hardware players read tags reliably."
             />
             <div className="border-t border-border pt-3">
-              <FluentToggleSwitch
+              <ArenaSwitch
                 checked={stripMbIds}
                 onChange={setStripMbIds}
                 label="Strip Stale MusicBrainz IDs"
@@ -345,14 +355,14 @@ export function AudioQuickFixFlyout({
                   value={subfolder}
                   onChange={(e) => setSubfolder(e.target.value)}
                   placeholder="Artist/Album"
-                  className="fluent-input w-full h-[34px] px-2.5 text-[13px]"
+                  className="arena-input w-full h-[34px] px-2.5 text-[13px]"
                 />
               </label>
             </div>
           )}
 
           {item.intake.committed_path && (
-            <div className="fluent-card px-3.5 py-2.5 text-[12px] text-[var(--fluent-success)] flex items-center gap-2">
+            <div className="arena-card px-3.5 py-2.5 text-[12px] text-[var(--arena-green-3)] flex items-center gap-2">
               <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span className="truncate">Committed to {item.intake.committed_path}</span>
             </div>
@@ -360,12 +370,12 @@ export function AudioQuickFixFlyout({
         </div>
 
         {/* Footer Actions */}
-        <div className="px-5 py-3.5 border-t border-border flex flex-wrap items-center justify-between gap-2 shrink-0 bg-[var(--fluent-canvas)]/45">
+        <div className="px-5 py-3.5 border-t border-border flex flex-wrap items-center justify-between gap-2 shrink-0 bg-[var(--arena-surface)]">
           <div className="flex items-center gap-2">
             <a
               href={getIntakeDownloadUrl(item.intake.intake_id)}
               download={item.intake.filename}
-              className="fluent-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
+              className="arena-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
             >
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Download</span>
@@ -375,7 +385,7 @@ export function AudioQuickFixFlyout({
                 type="button"
                 disabled={committing}
                 onClick={() => void handleMoveToMusic()}
-                className="fluent-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                className="arena-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
               >
                 <FolderInput className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{committing ? 'Moving…' : 'Move to Music'}</span>
@@ -387,13 +397,13 @@ export function AudioQuickFixFlyout({
             type="button"
             disabled={saving}
             onClick={() => void handleApplyFix()}
-            className="fluent-btn-primary h-[34px] px-4 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+            className="arena-btn-primary h-[34px] px-4 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
           >
             <Save className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{saving ? 'Applying…' : 'Apply Fix'}</span>
           </button>
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }

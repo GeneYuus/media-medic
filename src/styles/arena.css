@@ -965,6 +965,185 @@
     background-color: var(--arena-border-strong);
     opacity: 0.7;
   }
+
+  /* Flat monochrome Media Medic Are.na control primitives (Pass 18) */
+  .arena-canvas {
+    background-color: var(--arena-bg);
+    color: var(--arena-fg);
+  }
+
+  .arena-card {
+    background-color: var(--arena-surface);
+    border: 1px solid var(--arena-border);
+    border-radius: var(--arena-radius-1, 3px);
+    box-shadow: none;
+  }
+
+  .arena-panel {
+    background-color: var(--arena-bg);
+    border: 1px solid var(--arena-border);
+    border-radius: var(--arena-radius-1, 3px);
+    box-shadow: none;
+  }
+
+  .arena-topbar {
+    background-color: var(--arena-bg);
+    border-bottom: 1px solid var(--arena-border);
+  }
+
+  .arena-mobile-bar {
+    background-color: var(--arena-bg);
+    border-top: 1px solid var(--arena-border);
+  }
+
+  .arena-btn-primary {
+    background-color: var(--arena-fg);
+    color: var(--arena-bg);
+    border: 1px solid var(--arena-fg);
+    border-radius: var(--arena-radius-1, 3px);
+    font-weight: 500;
+    transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .arena-btn-primary:hover:not(:disabled) {
+    opacity: 0.85;
+  }
+
+  .arena-btn-secondary {
+    background-color: transparent;
+    color: var(--arena-fg);
+    border: 1px solid var(--arena-border);
+    border-radius: var(--arena-radius-1, 3px);
+    font-weight: 500;
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease,
+      color 140ms ease;
+  }
+
+  .arena-btn-secondary:hover:not(:disabled) {
+    background-color: var(--arena-surface-hover);
+    border-color: var(--arena-border-strong);
+  }
+
+  .arena-btn-ghost {
+    background-color: transparent;
+    color: var(--arena-fg-secondary);
+    border: 1px solid transparent;
+    border-radius: var(--arena-radius-1, 3px);
+    font-weight: 500;
+    transition:
+      background-color 140ms ease,
+      color 140ms ease;
+  }
+
+  .arena-btn-ghost:hover:not(:disabled) {
+    background-color: var(--arena-surface-hover);
+    color: var(--arena-fg);
+  }
+
+  .arena-btn-danger {
+    background-color: var(--arena-red-1);
+    color: var(--arena-red-3);
+    border: 1px solid var(--arena-red-2);
+    border-radius: var(--arena-radius-1, 3px);
+    font-weight: 500;
+    transition: opacity 140ms ease, border-color 140ms ease;
+  }
+
+  .arena-btn-danger:hover:not(:disabled) {
+    border-color: var(--arena-red-3);
+  }
+
+  .arena-input {
+    background-color: var(--arena-bg);
+    color: var(--arena-fg);
+    border: 1px solid var(--arena-border);
+    border-radius: var(--arena-radius-1, 3px);
+    transition: border-color 140ms ease, background-color 140ms ease;
+  }
+
+  .arena-input::placeholder {
+    color: var(--arena-fg-subtle);
+  }
+
+  .arena-input:focus {
+    outline: none;
+    border-color: var(--arena-border-strong);
+  }
+
+  .arena-checkbox {
+    accent-color: var(--arena-fg);
+    border-radius: 2px;
+  }
+
+  .arena-switch {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    width: 36px;
+    height: 20px;
+    padding: 2px;
+    border-radius: 9999px;
+    background-color: var(--arena-surface-subtle);
+    border: 1px solid var(--arena-border-strong);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 140ms ease, border-color 140ms ease;
+  }
+
+  .arena-switch:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .arena-switch[aria-checked="true"] {
+    background-color: var(--arena-fg);
+    border-color: var(--arena-fg);
+  }
+
+  .arena-switch-thumb {
+    width: 14px;
+    height: 14px;
+    border-radius: 9999px;
+    background-color: var(--arena-fg-muted);
+    transform: translateX(0);
+    transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), background-color 140ms ease;
+  }
+
+  .arena-switch[aria-checked="true"] .arena-switch-thumb {
+    background-color: var(--arena-bg);
+    transform: translateX(16px);
+  }
+
+  .arena-status-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    height: 30px;
+    padding-inline: 0.55rem;
+    border: 1px solid var(--arena-border);
+    border-radius: var(--arena-radius-1, 3px);
+    background-color: transparent;
+    color: var(--arena-fg-secondary);
+    font-size: 12px;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  }
+
+  .arena-status-trigger:hover,
+  .arena-status-trigger[data-open="true"] {
+    background-color: var(--arena-surface);
+    border-color: var(--arena-border-strong);
+    color: var(--arena-fg);
+  }
+
+  .arena-tabular {
+    font-variant-numeric: tabular-nums;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

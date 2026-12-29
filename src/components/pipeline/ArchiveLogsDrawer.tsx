@@ -2,9 +2,9 @@ import {Archive, ChevronDown, ChevronUp, Download, Eye, FileJson, RefreshCw} fro
 import {AnimatePresence, motion} from 'motion/react';
 import {useCallback, useEffect, useState} from 'react';
 import {
-  backdropScrimVariants,
-  disclosureFadeVariants,
+  backdropVariants,
   glassModalVariants,
+  settingsPanelVariants,
 } from '../../lib/motion';
 import {
   fetchArchiveLogDetail,
@@ -60,46 +60,46 @@ export function ArchiveConfirmModal({
           aria-modal="true"
           aria-labelledby="mm-archive-confirm-title"
           aria-describedby="mm-archive-confirm-desc"
-          variants={backdropScrimVariants}
-          initial="initial"
-          animate="animate"
+          variants={backdropVariants}
+          initial="hidden"
+          animate="visible"
           exit="exit"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-[2px]"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50"
           onClick={() => {
             if (!busy) onCancel();
           }}
         >
           <motion.div
             variants={glassModalVariants}
-            initial="initial"
-            animate="animate"
+            initial="hidden"
+            animate="visible"
             exit="exit"
             onClick={(e) => e.stopPropagation()}
-            className="fluent-acrylic w-full max-w-md rounded-[12px] p-5 space-y-4 border border-[var(--fluent-border-strong)]"
+            className="arena-panel w-full max-w-md rounded-[3px] p-5 space-y-4 border border-[var(--arena-border-strong)]"
           >
             <div className="space-y-1.5">
               <h3
                 id="mm-archive-confirm-title"
-                className="text-[16px] font-semibold text-foreground leading-snug"
+                className="text-[15px] font-semibold text-foreground leading-snug"
               >
                 {title}
               </h3>
               <p
                 id="mm-archive-confirm-desc"
-                className="text-[13px] text-muted-foreground leading-relaxed"
+                className="text-[12.5px] text-muted-foreground leading-relaxed"
               >
                 {description}
               </p>
             </div>
 
             {includeQueuedOption && (
-              <label className="flex items-start gap-2.5 p-2.5 rounded-[8px] border border-border bg-[var(--fluent-layer-1)] cursor-pointer text-[12px] text-foreground">
+              <label className="flex items-start gap-2.5 p-2.5 rounded-[3px] border border-[var(--arena-border)] bg-[var(--arena-surface)] cursor-pointer text-[12px] text-foreground">
                 <input
                   type="checkbox"
                   checked={includeQueuedOption.checked}
                   disabled={busy}
                   onChange={(e) => includeQueuedOption.onChange(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 accent-[var(--fluent-accent)]"
+                  className="arena-checkbox mt-0.5"
                 />
                 <span>{includeQueuedOption.label}</span>
               </label>
@@ -110,7 +110,7 @@ export function ArchiveConfirmModal({
                 type="button"
                 disabled={busy}
                 onClick={onCancel}
-                className="fluent-btn-secondary min-h-[40px] px-4 text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                className="arena-btn-secondary min-h-[36px] px-4 text-[12px] font-medium cursor-pointer disabled:opacity-50"
               >
                 Cancel
               </button>
@@ -119,10 +119,8 @@ export function ArchiveConfirmModal({
                 disabled={busy}
                 onClick={onConfirm}
                 className={cn(
-                  'min-h-[40px] px-4 text-[12px] font-semibold rounded-[7px] transition-opacity cursor-pointer disabled:opacity-50 whitespace-nowrap',
-                  confirmTone === 'danger'
-                    ? 'bg-[var(--fluent-danger)] text-[var(--mc-danger-fg)] hover:opacity-90'
-                    : 'fluent-btn-primary',
+                  'min-h-[36px] px-4 text-[12px] font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap',
+                  confirmTone === 'danger' ? 'arena-btn-danger' : 'arena-btn-primary',
                 )}
               >
                 {confirmLabel}
@@ -213,12 +211,12 @@ export function ArchiveLogsDrawer({
   };
 
   return (
-    <div className="fluent-card overflow-hidden">
+    <div className="arena-card overflow-hidden">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className="w-full min-h-[44px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--fluent-layer-1-hover)] transition-colors cursor-pointer"
+        className="w-full min-h-[44px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--arena-surface-hover)] arena-transition cursor-pointer"
       >
         <div className="flex items-center gap-2.5 min-w-0">
           <Archive className="h-4 w-4 text-muted-foreground shrink-0" aria-hidden="true" />
@@ -229,8 +227,12 @@ export function ArchiveLogsDrawer({
             </div>
           </div>
         </div>
-        <div className="flex items-center gap-2 shrink-0 text-[12px] text-muted-foreground tabular-nums">
-          {items.length > 0 && <span>{items.length} file{items.length === 1 ? '' : 's'}</span>}
+        <div className="flex items-center gap-2 shrink-0 text-[12px] text-muted-foreground arena-tabular">
+          {items.length > 0 && (
+            <span>
+              {items.length} file{items.length === 1 ? '' : 's'}
+            </span>
+          )}
           {open ? (
             <ChevronUp className="h-4 w-4" aria-hidden="true" />
           ) : (
@@ -242,11 +244,11 @@ export function ArchiveLogsDrawer({
       <AnimatePresence initial={false}>
         {open && (
           <motion.div
-            variants={disclosureFadeVariants}
-            initial="initial"
-            animate="animate"
+            variants={settingsPanelVariants}
+            initial="hidden"
+            animate="visible"
             exit="exit"
-            className="border-t border-border p-4 space-y-3"
+            className="border-t border-[var(--arena-border)] p-4 space-y-3 bg-[var(--arena-bg)]"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[12px] text-muted-foreground">
@@ -256,7 +258,7 @@ export function ArchiveLogsDrawer({
                 type="button"
                 disabled={loading}
                 onClick={() => void loadArchives()}
-                className="fluent-btn-secondary min-h-[36px] px-3 text-[12px] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                className="arena-btn-secondary min-h-[32px] px-3 text-[12px] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw
                   className={cn('h-3.5 w-3.5', loading && 'animate-spin')}
@@ -267,7 +269,7 @@ export function ArchiveLogsDrawer({
             </div>
 
             {error && (
-              <p role="alert" className="text-[12px] text-[var(--fluent-danger)]">
+              <p role="alert" className="text-[12px] text-[var(--arena-red-3)]">
                 {error}
               </p>
             )}
@@ -275,15 +277,18 @@ export function ArchiveLogsDrawer({
             {loading && items.length === 0 ? (
               <div className="text-[12px] text-muted-foreground py-3">Loading saved logs…</div>
             ) : items.length === 0 ? (
-              <div className="text-[12px] text-muted-foreground py-4 text-center border border-dashed border-border rounded-[8px]">
+              <div className="text-[12px] text-muted-foreground py-4 text-center border border-dashed border-[var(--arena-border)] rounded-[3px]">
                 No cleared queue snapshots archived yet.
               </div>
             ) : (
-              <div className="divide-y divide-border border border-border rounded-[8px] overflow-hidden">
+              <div className="divide-y divide-[var(--arena-border)] border border-[var(--arena-border)] rounded-[3px] overflow-hidden">
                 {items.map((item) => {
                   const inspecting = inspectFilename === item.filename;
                   return (
-                    <div key={item.filename} className="p-3 space-y-2.5 bg-[var(--fluent-layer-1)]">
+                    <div
+                      key={item.filename}
+                      className="p-3 space-y-2.5 bg-[var(--arena-surface)]"
+                    >
                       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                         <div className="min-w-0 space-y-0.5">
                           <div className="flex items-center gap-2 min-w-0">
@@ -295,10 +300,12 @@ export function ArchiveLogsDrawer({
                               {item.filename}
                             </span>
                           </div>
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground arena-tabular">
                             <span>{item.scope.replace(/_/g, ' ')}</span>
                             <span aria-hidden="true">·</span>
-                            <span>{item.record_count} record{item.record_count === 1 ? '' : 's'}</span>
+                            <span>
+                              {item.record_count} record{item.record_count === 1 ? '' : 's'}
+                            </span>
                             <span aria-hidden="true">·</span>
                             <span>{formatBytes(item.size_bytes)}</span>
                             <span aria-hidden="true">·</span>
@@ -310,7 +317,7 @@ export function ArchiveLogsDrawer({
                           <button
                             type="button"
                             onClick={() => void handleInspect(item.filename)}
-                            className="fluent-btn-secondary min-h-[36px] px-2.5 text-[12px] inline-flex items-center gap-1.5 cursor-pointer"
+                            className="arena-btn-secondary min-h-[32px] px-2.5 text-[12px] inline-flex items-center gap-1.5 cursor-pointer"
                           >
                             <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                             <span>{inspecting ? 'Hide' : 'Preview'}</span>
@@ -318,7 +325,7 @@ export function ArchiveLogsDrawer({
                           <a
                             href={getArchiveLogDownloadUrl(item.filename)}
                             download={item.filename}
-                            className="fluent-btn-secondary min-h-[36px] px-2.5 text-[12px] inline-flex items-center gap-1.5 cursor-pointer"
+                            className="arena-btn-secondary min-h-[32px] px-2.5 text-[12px] inline-flex items-center gap-1.5 cursor-pointer"
                           >
                             <Download className="h-3.5 w-3.5" aria-hidden="true" />
                             <span>JSON</span>
@@ -327,11 +334,11 @@ export function ArchiveLogsDrawer({
                       </div>
 
                       {inspecting && (
-                        <div className="pt-2 border-t border-border">
+                        <div className="pt-2 border-t border-[var(--arena-border)]">
                           {loadingDetail ? (
                             <p className="text-[11px] text-muted-foreground">Loading snapshot…</p>
                           ) : inspectDetail ? (
-                            <pre className="text-[11px] font-mono tabular-nums text-foreground-secondary bg-[var(--fluent-canvas)] border border-border rounded-[6px] p-3 overflow-x-auto max-h-[260px]">
+                            <pre className="text-[11px] font-mono arena-tabular text-foreground bg-[var(--arena-bg)] border border-[var(--arena-border)] rounded-[3px] p-3 overflow-x-auto max-h-[260px]">
                               {JSON.stringify(inspectDetail.content, null, 2)}
                             </pre>
                           ) : null}

@@ -20,7 +20,7 @@
       (function () {
         try {
           var valid = { light: 1, dark: 1, dawn: 1, dusk: 1, system: 1, twilight: 1 };
-          var stored = localStorage.getItem('mm-theme') || localStorage.getItem('mm-fluent-theme');
+          var stored = localStorage.getItem('mm-theme');
           var mode = stored && valid[stored] ? stored : 'dark';
           var resolved = mode;
           if (mode === 'system') {

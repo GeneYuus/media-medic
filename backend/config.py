@@ -69,6 +69,15 @@ JELLYFIN_MUSIC_ROOT: Path = Path(os.getenv("JELLYFIN_MUSIC_ROOT", "/music/jellyf
 MOVIES_ROOT: Path = Path(os.getenv("MOVIES_ROOT", "/media/movies"))
 TV_ROOT: Path = Path(os.getenv("TV_ROOT", "/media/tv"))
 STAGING_ROOT: Path = Path(os.getenv("STAGING_ROOT", "/staging"))
+SABNZBD_INCOMPLETE_DIR: Path = Path(
+    os.getenv("SABNZBD_INCOMPLETE_DIR", str(STAGING_ROOT / "sabnzbd" / "incomplete"))
+)
+SABNZBD_COMPLETE_DIR: Path = Path(
+    os.getenv("SABNZBD_COMPLETE_DIR", str(STAGING_ROOT / "sabnzbd" / "complete"))
+)
+RDTCLIENT_STAGING_DIR: Path = Path(
+    os.getenv("RDTCLIENT_STAGING_DIR", str(STAGING_ROOT / "rdtclient"))
+)
 REMUX_WORK_ROOT: Path = Path(os.getenv("REMUX_WORK_ROOT", "/remux-work"))
 REMUX_OUT_ROOT: Path = Path(os.getenv("REMUX_OUT_ROOT", "/remux-out"))
 DB_PATH: Path = resolve_db_path()
@@ -87,6 +96,8 @@ SONARR_API_KEY: str = os.getenv("SONARR_API_KEY", "")
 # Pass 9 portable connector defaults (blank URLs remain unconfigured until explicitly set)
 PROWLARR_URL: str = os.getenv("PROWLARR_URL", "")
 PROWLARR_API_KEY: str = os.getenv("PROWLARR_API_KEY", "")
+BAZARR_URL: str = os.getenv("BAZARR_URL", "")
+BAZARR_API_KEY: str = os.getenv("BAZARR_API_KEY", "")
 SABNZBD_URL: str = os.getenv("SABNZBD_URL", "")
 SABNZBD_API_KEY: str = os.getenv("SABNZBD_API_KEY", "")
 QBIT_URL: str = os.getenv("QBIT_URL", "")
@@ -333,6 +344,9 @@ C_PREFLIGHT_MULTIPLIER: float = _env_clamped_float(
 STAGING_ORPHAN_HOURS: float = _env_clamped_float(
     "STAGING_ORPHAN_HOURS", 24.0, min_value=0.0, max_value=8760.0
 )
+# Pass 17 End-to-End C: Staging Enforcement & RemuxWork Cleanup defaults
+KEEP_FAILED_REMUX_WORK: bool = _env_bool("KEEP_FAILED_REMUX_WORK", False)
+STAGING_AUTO_SWEEP_ON_STARTUP: bool = _env_bool("STAGING_AUTO_SWEEP_ON_STARTUP", False)
 
 _SECRET_URL_RE = re.compile(
     r"(https?://[^/\s:@]+:)([^@\s]+)(@)",
@@ -379,6 +393,7 @@ def scrub_secrets(
     candidates: list[str] = [
         cfg.telegram_bot_token,
         cfg.telegram_chat_id,
+        cfg.telegram_webhook_secret,
         cfg.ntfy_token,
         cfg.ntfy_topic,
         cfg.discord_webhook_url,
@@ -389,15 +404,18 @@ def scrub_secrets(
         cfg.radarr_api_key,
         cfg.sonarr_api_key,
         cfg.prowlarr_api_key,
+        cfg.bazarr_api_key,
         cfg.sabnzbd_api_key,
         cfg.qbit_password,
         os.getenv("TELEGRAM_BOT_TOKEN", ""),
         os.getenv("TELEGRAM_CHAT_ID", ""),
+        os.getenv("TELEGRAM_WEBHOOK_SECRET", ""),
         os.getenv("NTFY_TOKEN", ""),
         os.getenv("DISCORD_WEBHOOK_URL", ""),
         os.getenv("MM_STATUS_WEBHOOK_URL", ""),
         os.getenv("MM_WEBHOOK_SECRET", ""),
         os.getenv("ARR_WEBHOOK_SECRET", ""),
+        os.getenv("BAZARR_API_KEY", ""),
     ]
     candidates.extend(str(s or "") for s in extra_secrets)
 
@@ -555,11 +573,23 @@ class RuntimeSettings:
     mm_webhook_secret: str = ""
     remux_work_root: Path = Path("/remux-work")
     remux_out_root: Path = Path("/remux-out")
+    sabnzbd_incomplete_dir: Path = Path("/staging/sabnzbd/incomplete")
+    sabnzbd_complete_dir: Path = Path("/staging/sabnzbd/complete")
+    rdtclient_staging_dir: Path = Path("/staging/rdtclient")
     jellyfin_music_root: Path = Path("/music/jellyfin")
     c_min_free_gb: float = 25.0
     d_min_free_gb: float = 50.0
     c_preflight_multiplier: float = 1.2
     staging_orphan_hours: float = 24.0
+    keep_failed_remux_work: bool = False
+    staging_auto_sweep_on_startup: bool = False
+    bazarr_url: str = ""
+    bazarr_api_key: str = ""
+    telegram_webhook_secret: str = ""
+    ssh_host: str = "host.docker.internal"
+    ssh_port: int = 22
+    ssh_bridge_dir: Optional[Path] = None
+    ssh_host_helper_url: str = ""
 
     @property
     def effective_webhook_secret(self) -> str:
@@ -587,7 +617,7 @@ def get_settings() -> RuntimeSettings:
         music_root=resolve_music_root(),
         movies_root=Path(os.getenv("MOVIES_ROOT", "/media/movies")),
         tv_root=Path(os.getenv("TV_ROOT", "/media/tv")),
-        staging_root=Path(os.getenv("STAGING_ROOT", "/staging")),
+        staging_root=(staging_root := Path(os.getenv("STAGING_ROOT", "/staging"))),
         db_path=resolve_db_path(),
         jellyfin_url=os.getenv("JELLYFIN_URL", "http://jellyfin:8096").strip(),
         jellyfin_api_key=os.getenv("JELLYFIN_API_KEY", "").strip(),
@@ -687,6 +717,18 @@ def get_settings() -> RuntimeSettings:
         mm_webhook_secret=os.getenv("MM_WEBHOOK_SECRET", "").strip(),
         remux_work_root=Path(os.getenv("REMUX_WORK_ROOT", "/remux-work")),
         remux_out_root=Path(os.getenv("REMUX_OUT_ROOT", "/remux-out")),
+        sabnzbd_incomplete_dir=Path(
+            os.getenv("SABNZBD_INCOMPLETE_DIR", "").strip()
+            or str(staging_root / "sabnzbd" / "incomplete")
+        ),
+        sabnzbd_complete_dir=Path(
+            os.getenv("SABNZBD_COMPLETE_DIR", "").strip()
+            or str(staging_root / "sabnzbd" / "complete")
+        ),
+        rdtclient_staging_dir=Path(
+            os.getenv("RDTCLIENT_STAGING_DIR", "").strip()
+            or str(staging_root / "rdtclient")
+        ),
         jellyfin_music_root=Path(os.getenv("JELLYFIN_MUSIC_ROOT", "/music/jellyfin")),
         c_min_free_gb=_env_clamped_float("C_MIN_FREE_GB", 25.0, min_value=0.0, max_value=100000.0),
         d_min_free_gb=_env_clamped_float("D_MIN_FREE_GB", 50.0, min_value=0.0, max_value=100000.0),
@@ -696,6 +738,19 @@ def get_settings() -> RuntimeSettings:
         staging_orphan_hours=_env_clamped_float(
             "STAGING_ORPHAN_HOURS", 24.0, min_value=0.0, max_value=8760.0
         ),
+        keep_failed_remux_work=_env_bool("KEEP_FAILED_REMUX_WORK", False),
+        staging_auto_sweep_on_startup=_env_bool("STAGING_AUTO_SWEEP_ON_STARTUP", False),
+        bazarr_url=os.getenv("BAZARR_URL", "").strip(),
+        bazarr_api_key=os.getenv("BAZARR_API_KEY", "").strip(),
+        telegram_webhook_secret=os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip(),
+        ssh_host=(os.getenv("MM_SSH_HOST", "host.docker.internal").strip() or "host.docker.internal"),
+        ssh_port=_env_int("MM_SSH_PORT", 22, min_value=1),
+        ssh_bridge_dir=(
+            Path(raw_bridge)
+            if (raw_bridge := os.getenv("MM_SSH_BRIDGE_DIR", "").strip())
+            else None
+        ),
+        ssh_host_helper_url=os.getenv("MM_SSH_HOST_HELPER_URL", "").strip(),
     )
 
 
@@ -798,6 +853,17 @@ def redact_settings_for_api(settings: Optional[RuntimeSettings] = None) -> dict[
         "prowlarr_url": sanitize_url_for_display(cfg.prowlarr_url),
         "prowlarr_api_key_configured": bool(cfg.prowlarr_api_key),
         "prowlarr_api_key_hint": mask_secret(cfg.prowlarr_api_key),
+        "bazarr_url": sanitize_url_for_display(cfg.bazarr_url),
+        "bazarr_api_key_configured": bool(cfg.bazarr_api_key),
+        "bazarr_api_key_hint": mask_secret(cfg.bazarr_api_key),
+        "staging_root": cfg.staging_root.as_posix(),
+        "sabnzbd_incomplete_dir": cfg.sabnzbd_incomplete_dir.as_posix(),
+        "sabnzbd_complete_dir": cfg.sabnzbd_complete_dir.as_posix(),
+        "rdtclient_staging_dir": cfg.rdtclient_staging_dir.as_posix(),
+        "remux_work_root": cfg.remux_work_root.as_posix(),
+        "remux_out_root": cfg.remux_out_root.as_posix(),
+        "keep_failed_remux_work": bool(cfg.keep_failed_remux_work),
+        "staging_auto_sweep_on_startup": bool(cfg.staging_auto_sweep_on_startup),
         "prowlarr_watchdog_enabled": cfg.prowlarr_watchdog_enabled,
         "prowlarr_watchdog_interval_minutes": cfg.prowlarr_watchdog_interval_minutes,
         "prowlarr_watchdog_timeout_seconds": cfg.prowlarr_watchdog_timeout_seconds,

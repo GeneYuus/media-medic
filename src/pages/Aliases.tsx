@@ -9,7 +9,7 @@ import {
   type ArtistAliasEntry,
   type CanonicalArtistLedgerRow,
 } from '../lib/api';
-import {fadeVariants} from '../lib/motion';
+import {viewCrossfadeVariants} from '../lib/motion';
 
 export function Aliases() {
   const [rows, setRows] = useState<CanonicalArtistLedgerRow[]>([]);
@@ -281,9 +281,9 @@ export function Aliases() {
       ) : (
         <motion.div
           key={`aliases-${debouncedQuery}`}
-          variants={fadeVariants}
-          initial="initial"
-          animate="animate"
+          variants={viewCrossfadeVariants}
+          initial="hidden"
+          animate="visible"
           className="archival-card bg-background divide-y divide-border-side"
         >
           {/* Column Header */}

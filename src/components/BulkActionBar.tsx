@@ -1,8 +1,10 @@
 import {Check, Minus, X} from 'lucide-react';
+import {AnimatePresence, motion} from 'motion/react';
 import {useEffect, type ReactNode} from 'react';
+import {backdropVariants, glassModalVariants} from '../lib/motion';
 import {cn} from '../lib/utils';
 
-export interface FluentCheckboxProps {
+export interface ArenaCheckboxProps {
   checked: boolean;
   indeterminate?: boolean;
   disabled?: boolean;
@@ -12,7 +14,7 @@ export interface FluentCheckboxProps {
   className?: string;
 }
 
-export function FluentCheckbox({
+export function ArenaCheckbox({
   checked,
   indeterminate = false,
   disabled = false,
@@ -20,7 +22,7 @@ export function FluentCheckbox({
   title,
   onToggle,
   className,
-}: FluentCheckboxProps) {
+}: ArenaCheckboxProps) {
   const ariaChecked: boolean | 'mixed' = indeterminate ? 'mixed' : checked;
 
   return (
@@ -36,7 +38,7 @@ export function FluentCheckbox({
         if (!disabled) onToggle(e.shiftKey);
       }}
       className={cn(
-        'fluent-checkbox h-5 w-5 rounded-[5px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fluent-accent)]',
+        'arena-checkbox h-5 w-5 rounded-[3px] focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-[var(--arena-focus)]',
         disabled && 'opacity-40 cursor-not-allowed',
         className,
       )}
@@ -75,16 +77,16 @@ export function BulkActionBar({
       aria-label="Bulk selection actions"
       className="fixed bottom-[70px] md:bottom-5 left-1/2 -translate-x-1/2 z-40 max-w-[calc(100vw-2rem)]"
     >
-      <div className="fluent-acrylic rounded-[10px] px-3.5 py-2 flex flex-wrap items-center gap-2.5 border border-[var(--fluent-border-strong)]">
+      <div className="arena-panel rounded-[3px] px-3.5 py-2 flex flex-wrap items-center gap-2.5 border border-[var(--arena-border-strong)]">
         <div className="flex items-center gap-2 pr-1">
-          <span className="fluent-tabular text-[12px] font-semibold text-foreground whitespace-nowrap">
+          <span className="arena-tabular text-[12px] font-semibold text-foreground whitespace-nowrap">
             {selectedCount} selected
           </span>
           {canSelectMore && (
             <button
               type="button"
               onClick={onSelectAll}
-              className="fluent-tabular text-[12px] font-medium text-[var(--fluent-accent)] hover:underline whitespace-nowrap cursor-pointer"
+              className="arena-tabular text-[12px] font-medium text-[var(--arena-fg)] underline underline-offset-2 hover:opacity-80 whitespace-nowrap cursor-pointer"
             >
               Select all ({totalSelectableCount})
             </button>
@@ -100,7 +102,7 @@ export function BulkActionBar({
           onClick={onClear}
           aria-label="Clear selection"
           title="Clear selection (Esc)"
-          className="ml-0.5 h-[28px] px-2 rounded-[6px] text-[12px] text-muted-foreground hover:text-foreground hover:bg-[var(--fluent-layer-1-hover)] inline-flex items-center gap-1 transition-colors cursor-pointer"
+          className="ml-0.5 h-[28px] px-2 rounded-[3px] text-[12px] text-muted-foreground hover:text-foreground hover:bg-[var(--arena-surface-hover)] inline-flex items-center gap-1 arena-transition cursor-pointer"
         >
           <X className="h-3.5 w-3.5" aria-hidden="true" />
           <span className="hidden sm:inline">Clear</span>
@@ -142,64 +144,72 @@ export function FrostedConfirmDialog({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, busy, onCancel]);
 
-  if (!open) return null;
-
   return (
-    <div
-      role="alertdialog"
-      aria-modal="true"
-      aria-labelledby="frosted-confirm-title"
-      aria-describedby="frosted-confirm-desc"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55"
-      onClick={() => {
-        if (!busy) onCancel();
-      }}
-    >
-      <div
-        className="fluent-acrylic w-full max-w-md rounded-[12px] p-5 space-y-4 border border-[var(--fluent-border-strong)]"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="space-y-1.5">
-          <h3
-            id="frosted-confirm-title"
-            className="text-[16px] font-semibold text-foreground leading-snug"
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          variants={backdropVariants}
+          initial="hidden"
+          animate="visible"
+          exit="exit"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="frosted-confirm-title"
+          aria-describedby="frosted-confirm-desc"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55"
+          onClick={() => {
+            if (!busy) onCancel();
+          }}
+        >
+          <motion.div
+            variants={glassModalVariants}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            className="arena-panel w-full max-w-md rounded-[3px] p-5 space-y-4 border border-[var(--arena-border-strong)]"
+            onClick={(e) => e.stopPropagation()}
           >
-            {title}
-          </h3>
-          <p
-            id="frosted-confirm-desc"
-            className="text-[13px] text-muted-foreground leading-relaxed"
-          >
-            {description}
-          </p>
-        </div>
+            <div className="space-y-1.5">
+              <h3
+                id="frosted-confirm-title"
+                className="text-[16px] font-semibold text-foreground leading-snug"
+              >
+                {title}
+              </h3>
+              <p
+                id="frosted-confirm-desc"
+                className="text-[13px] text-muted-foreground leading-relaxed"
+              >
+                {description}
+              </p>
+            </div>
 
-        {children}
+            {children}
 
-        <div className="flex items-center justify-end gap-2 pt-1">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={onCancel}
-            className="fluent-btn-secondary h-[32px] px-3.5 text-[12px] font-medium cursor-pointer disabled:opacity-50"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={onConfirm}
-            className={cn(
-              'h-[32px] px-3.5 text-[12px] font-semibold rounded-[7px] transition-opacity cursor-pointer disabled:opacity-50',
-              confirmTone === 'danger'
-                ? 'bg-[var(--fluent-danger)] text-[var(--mc-danger-fg)] hover:opacity-90'
-                : 'fluent-btn-primary',
-            )}
-          >
-            {confirmLabel}
-          </button>
-        </div>
-      </div>
-    </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onCancel}
+                className="arena-btn-secondary h-[32px] px-3.5 text-[12px] font-medium cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onConfirm}
+                className={cn(
+                  'h-[32px] px-3.5 text-[12px] font-semibold rounded-[3px] cursor-pointer disabled:opacity-50',
+                  confirmTone === 'danger' ? 'arena-btn-danger' : 'arena-btn-primary',
+                )}
+              >
+                {confirmLabel}
+              </button>
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

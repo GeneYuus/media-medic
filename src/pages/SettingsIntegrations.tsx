@@ -18,10 +18,10 @@ import {
   type SystemInfoResponse,
 } from '../lib/api';
 import {
-  FluentExpander,
-  FluentStatusBadge,
-  FluentToggleSwitch,
-} from '../components/FluentControls';
+  ArenaBadge,
+  ArenaDisclosure,
+  ArenaSwitch,
+} from '../components/ArenaControls';
 
 export interface SettingsIntegrationsProps {
   systemInfo: SystemInfoResponse | null;
@@ -143,30 +143,30 @@ export function SettingsIntegrations({
             onRefreshSystemInfo();
             void loadC4BuildStatus();
           }}
-          className="fluent-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+          className="arena-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
         >
           <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
           <span>Recheck Services</span>
         </button>
       </div>
 
-      {/* Radarr Expander */}
-      <FluentExpander
+      {/* Radarr Disclosure */}
+      <ArenaDisclosure
         title="Radarr (Movies)"
         subtitle={radarr?.url_host || 'http://radarr:7878'}
         icon={Webhook}
         defaultOpen={radarr?.status !== 'connected'}
         badge={
-          <FluentStatusBadge tone={integrationTone(radarr?.status)}>
+          <ArenaBadge tone={integrationTone(radarr?.status)}>
             {radarr?.status || 'unconfigured'}
-          </FluentStatusBadge>
+          </ArenaBadge>
         }
       >
         <div className="space-y-4">
           <div className="space-y-1.5">
             <div className="text-[12px] text-muted-foreground">Import Webhook URL</div>
             <div className="flex items-center gap-2">
-              <code className="fluent-input flex-1 px-2.5 py-1.5 text-[12px] font-mono truncate">
+              <code className="arena-input flex-1 px-2.5 py-1.5 text-[12px] font-mono truncate">
                 http://media-medic:3090/api/webhooks/radarr
               </code>
               <button
@@ -174,10 +174,10 @@ export function SettingsIntegrations({
                 onClick={() =>
                   void copyUrl('radarr', 'http://media-medic:3090/api/webhooks/radarr')
                 }
-                className="fluent-btn-secondary h-[32px] px-3 text-[12px] inline-flex items-center gap-1.5 cursor-pointer"
+                className="arena-btn-secondary h-[32px] px-3 text-[12px] inline-flex items-center gap-1.5 cursor-pointer"
               >
                 {copiedKey === 'radarr' ? (
-                  <Check className="h-3.5 w-3.5 text-[var(--fluent-success)]" aria-hidden="true" />
+                  <Check className="h-3.5 w-3.5 text-[var(--arena-green-3)]" aria-hidden="true" />
                 ) : (
                   <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
@@ -186,7 +186,7 @@ export function SettingsIntegrations({
             </div>
           </div>
 
-          <FluentToggleSwitch
+          <ArenaSwitch
             checked={Boolean(runtimeSettings?.arr_auto_remux_on_import)}
             disabled={savingKey === 'arr_auto_remux_on_import'}
             onChange={(next) =>
@@ -200,31 +200,31 @@ export function SettingsIntegrations({
             <button
               type="button"
               onClick={onSyncArr}
-              className="fluent-btn-secondary h-[32px] px-3 text-[12px] font-medium cursor-pointer"
+              className="arena-btn-secondary h-[32px] px-3 text-[12px] font-medium cursor-pointer"
             >
               Sync Radarr &amp; Sonarr Now
             </button>
           </div>
         </div>
-      </FluentExpander>
+      </ArenaDisclosure>
 
-      {/* Sonarr Expander */}
-      <FluentExpander
+      {/* Sonarr Disclosure */}
+      <ArenaDisclosure
         title="Sonarr (TV Series)"
         subtitle={sonarr?.url_host || 'http://sonarr:8989'}
         icon={Webhook}
         defaultOpen={false}
         badge={
-          <FluentStatusBadge tone={integrationTone(sonarr?.status)}>
+          <ArenaBadge tone={integrationTone(sonarr?.status)}>
             {sonarr?.status || 'unconfigured'}
-          </FluentStatusBadge>
+          </ArenaBadge>
         }
       >
         <div className="space-y-3">
           <div className="space-y-1.5">
             <div className="text-[12px] text-muted-foreground">Import Webhook URL</div>
             <div className="flex items-center gap-2">
-              <code className="fluent-input flex-1 px-2.5 py-1.5 text-[12px] font-mono truncate">
+              <code className="arena-input flex-1 px-2.5 py-1.5 text-[12px] font-mono truncate">
                 http://media-medic:3090/api/webhooks/sonarr
               </code>
               <button
@@ -232,10 +232,10 @@ export function SettingsIntegrations({
                 onClick={() =>
                   void copyUrl('sonarr', 'http://media-medic:3090/api/webhooks/sonarr')
                 }
-                className="fluent-btn-secondary h-[32px] px-3 text-[12px] inline-flex items-center gap-1.5 cursor-pointer"
+                className="arena-btn-secondary h-[32px] px-3 text-[12px] inline-flex items-center gap-1.5 cursor-pointer"
               >
                 {copiedKey === 'sonarr' ? (
-                  <Check className="h-3.5 w-3.5 text-[var(--fluent-success)]" aria-hidden="true" />
+                  <Check className="h-3.5 w-3.5 text-[var(--arena-green-3)]" aria-hidden="true" />
                 ) : (
                   <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
@@ -247,31 +247,31 @@ export function SettingsIntegrations({
             Authoritative series origin language and TVDB identifiers protect foreign-language episodes automatically.
           </p>
         </div>
-      </FluentExpander>
+      </ArenaDisclosure>
 
-      {/* Jellyfin Expander */}
-      <FluentExpander
+      {/* Jellyfin Disclosure */}
+      <ArenaDisclosure
         title="Jellyfin Media Server"
         subtitle={jellyfin?.url_host || 'http://jellyfin:8096'}
         icon={Server}
         defaultOpen={false}
         badge={
-          <FluentStatusBadge tone={integrationTone(jellyfin?.status)}>
+          <ArenaBadge tone={integrationTone(jellyfin?.status)}>
             {jellyfin?.status || 'unconfigured'}
-          </FluentStatusBadge>
+          </ArenaBadge>
         }
       >
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
             <span className="text-muted-foreground">Music Library ID</span>
-            <code className="fluent-tabular text-foreground">
+            <code className="arena-tabular text-foreground">
               {jellyfin?.music_library_id || 'Configured via JELLYFIN_MUSIC_LIB_ID'}
             </code>
           </div>
           {syncStatus?.jellyfin_error && (
             <p
               role="alert"
-              className="text-[12px] text-[var(--fluent-danger)] leading-snug"
+              className="text-[12px] text-[var(--arena-red-3)] leading-snug"
             >
               {syncStatus.jellyfin_error}
             </p>
@@ -280,29 +280,29 @@ export function SettingsIntegrations({
             <button
               type="button"
               onClick={() => onRefreshJellyfin('music')}
-              className="fluent-btn-secondary h-[32px] px-3 text-[12px] font-medium cursor-pointer"
+              className="arena-btn-secondary h-[32px] px-3 text-[12px] font-medium cursor-pointer"
             >
               Refresh Music Library
             </button>
             <button
               type="button"
               onClick={() => onRefreshJellyfin('video')}
-              className="fluent-btn-secondary h-[32px] px-3 text-[12px] font-medium cursor-pointer"
+              className="arena-btn-secondary h-[32px] px-3 text-[12px] font-medium cursor-pointer"
             >
               Refresh Movies &amp; TV
             </button>
           </div>
         </div>
-      </FluentExpander>
+      </ArenaDisclosure>
 
-      {/* Control4 SMB Expander */}
-      <FluentExpander
+      {/* Control4 SMB Disclosure */}
+      <ArenaDisclosure
         title="Control4 SMB Music Share"
         subtitle="Native MM_Clean_Music.c4p database builder & sync lifecycle"
         icon={Radio}
         defaultOpen={Boolean(syncStatus?.control4_dirty) || c4Build?.status === 'failed'}
         badge={
-          <FluentStatusBadge
+          <ArenaBadge
             tone={
               c4Build?.status === 'failed'
                 ? 'danger'
@@ -318,7 +318,7 @@ export function SettingsIntegrations({
                 : syncStatus?.control4_dirty
                   ? `${syncStatus.control4_dirty_count || 1} pending`
                   : 'Synced'}
-          </FluentStatusBadge>
+          </ArenaBadge>
         }
       >
         <div className="space-y-3">
@@ -332,7 +332,7 @@ export function SettingsIntegrations({
               type="button"
               disabled={c4Build?.status === 'running'}
               onClick={onMarkControl4Scanned}
-              className="fluent-btn-primary h-[32px] px-3.5 text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+              className="arena-btn-primary h-[32px] px-3.5 text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
             >
               {c4Build?.status === 'running'
                 ? `Rebuilding (${Math.round(c4Build.progress_pct ?? 0)}%)`
@@ -353,18 +353,18 @@ export function SettingsIntegrations({
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
                   <span>
                     Last rebuilt{' '}
-                    <span className="font-mono fluent-tabular text-foreground">
+                    <span className="font-mono arena-tabular text-foreground">
                       {formatBuildTimestamp(c4Build.completed_at)}
                     </span>
                   </span>
                   <span aria-hidden="true">·</span>
-                  <span className="font-mono fluent-tabular text-foreground">
+                  <span className="font-mono arena-tabular text-foreground">
                     {c4Build.albums ?? '—'} albums / {c4Build.songs ?? '—'} songs /{' '}
                     {c4Build.art_kept ?? c4Build.covers ?? '—'} art kept / {c4Build.dups ?? '—'}{' '}
                     dups
                   </span>
                 </div>
-                <div className="font-mono fluent-tabular text-foreground shrink-0">
+                <div className="font-mono arena-tabular text-foreground shrink-0">
                   {c4Build.size_mb !== null && c4Build.size_mb !== undefined
                     ? `${c4Build.size_mb.toFixed(2)} MB`
                     : '— MB'}
@@ -376,29 +376,29 @@ export function SettingsIntegrations({
           {c4Build?.status === 'failed' && (c4Build.error || c4Build.message) && (
             <p
               role="alert"
-              className="text-[12px] text-[var(--fluent-danger)] leading-snug break-words"
+              className="text-[12px] text-[var(--arena-red-3)] leading-snug break-words"
             >
               {c4Build.error || c4Build.message}
             </p>
           )}
         </div>
-      </FluentExpander>
+      </ArenaDisclosure>
 
-      {/* Staging & Transcode Policy Expander */}
-      <FluentExpander
+      {/* Staging & Transcode Policy Disclosure */}
+      <ArenaDisclosure
         title="Staging, HTPC Lossless & Metadata Policy"
         subtitle="Disk headroom guardrails, default audio preferences, and external lookup toggles"
         icon={Sliders}
         defaultOpen={true}
         badge={
-          <FluentStatusBadge tone="info">
+          <ArenaBadge tone="info">
             <HardDrive className="h-3 w-3" aria-hidden="true" />
             <span>{runtimeSettings?.always_use_staging === false ? 'In-Place' : '/staging'}</span>
-          </FluentStatusBadge>
+          </ArenaBadge>
         }
       >
         <div className="space-y-4">
-          <FluentToggleSwitch
+          <ArenaSwitch
             checked={runtimeSettings?.always_use_staging !== false}
             disabled={savingKey === 'always_use_staging'}
             onChange={(next) =>
@@ -408,7 +408,7 @@ export function SettingsIntegrations({
             description="Writes temp outputs and .orig backups to /staging before atomic swap into /media."
           />
           <div className="border-t border-border pt-3">
-            <FluentToggleSwitch
+            <ArenaSwitch
               checked={Boolean(runtimeSettings?.keep_lossless_audio_default)}
               disabled={savingKey === 'keep_lossless_audio_default'}
               onChange={(next) =>
@@ -421,7 +421,7 @@ export function SettingsIntegrations({
             />
           </div>
           <div className="border-t border-border pt-3">
-            <FluentToggleSwitch
+            <ArenaSwitch
               checked={(runtimeSettings?.foreign_default_audio ?? 'original') === 'original'}
               disabled={savingKey === 'foreign_default_audio'}
               onChange={(next) =>
@@ -434,7 +434,7 @@ export function SettingsIntegrations({
             />
           </div>
           <div className="border-t border-border pt-3">
-            <FluentToggleSwitch
+            <ArenaSwitch
               checked={Boolean(runtimeSettings?.external_enrichment_default)}
               disabled={savingKey === 'external_enrichment_default'}
               onChange={(next) =>
@@ -447,7 +447,7 @@ export function SettingsIntegrations({
             />
           </div>
         </div>
-      </FluentExpander>
+      </ArenaDisclosure>
     </section>
   );
 }

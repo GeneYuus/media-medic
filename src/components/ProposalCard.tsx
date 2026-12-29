@@ -1,14 +1,16 @@
 import {cva} from 'class-variance-authority';
 import {Check, ChevronDown, ChevronRight, Pencil, RotateCcw, X} from 'lucide-react';
+import {AnimatePresence, motion} from 'motion/react';
 import {useEffect, useRef, useState} from 'react';
 import type {ProposalPatchPayload, ProposalRecord} from '../lib/api';
+import {settingsPanelVariants} from '../lib/motion';
 import {cn} from '../lib/utils';
-import {FluentCheckbox} from './BulkActionBar';
-import {FluentToggleSwitch} from './FluentControls';
+import {ArenaSwitch} from './ArenaControls';
+import {ArenaCheckbox} from './BulkActionBar';
 import {TagDiffTable} from './TagDiffTable';
 
 const actionButtonVariants = cva(
-  'archival-tab-transition inline-flex items-center gap-1.5 border rounded-[7px] px-3 py-1.5 text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed',
+  'arena-transition inline-flex items-center gap-1.5 border rounded-[3px] px-3 py-1.5 text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed',
   {
     variants: {
       intent: {
@@ -176,8 +178,8 @@ export function ProposalCard({
       data-focused={focused ? 'true' : 'false'}
       data-stagger-slot={staggerSlot}
       className={cn(
-        'archival-list-item archival-card archival-tab-transition',
-        selected && 'bg-[var(--fluent-accent-surface)]/45 border-[var(--fluent-accent-border)]',
+        'archival-list-item archival-card arena-transition',
+        selected && 'bg-[var(--arena-surface-subtle)] border-[var(--arena-border-strong)]',
         focused
           ? 'border-focus ring-1 ring-focus'
           : expanded || editing
@@ -191,7 +193,7 @@ export function ProposalCard({
           <div className="flex items-start gap-3 min-w-0 flex-1">
             {onToggleSelect && (
               <div className="pt-0.5">
-                <FluentCheckbox
+                <ArenaCheckbox
                   checked={selected}
                   disabled={busy}
                   title="Click to select · Shift+Click for range"
@@ -377,135 +379,141 @@ export function ProposalCard({
           </div>
         </div>
 
-        {/* Inline In-Place Editor (Smooth Layer 1 -> Layer 2 Height Reveal) */}
-        <div
-          className="archival-disclosure"
-          data-open={editing ? 'true' : 'false'}
-          aria-hidden={!editing}
-        >
-          <div className="archival-disclosure-inner">
-            <form
-              onSubmit={(e) => void handleSubmitEdit(e)}
-              onClick={(e) => e.stopPropagation()}
-              className="border-t border-border pt-4 space-y-4"
+        {/* Inline In-Place Editor (Stationary Opacity Disclosure) */}
+        <AnimatePresence initial={false}>
+          {editing && (
+            <motion.div
+              variants={settingsPanelVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
             >
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
-                <label className="md:col-span-5 block space-y-1">
-                  <span className="text-[12px] font-medium text-muted-foreground">
-                    Target Album Artist
-                  </span>
-                  <input
-                    ref={artistInputRef}
-                    type="text"
-                    value={editArtist}
-                    onChange={(e) => setEditArtist(e.target.value)}
-                    placeholder="Canonical Album Artist"
-                    className="w-full border border-border bg-background px-3 py-2 text-[13px] text-foreground focus:border-border-strong"
-                  />
-                </label>
-
-                {proposal.kind === 'album_consolidation' && (
+              <form
+                onSubmit={(e) => void handleSubmitEdit(e)}
+                onClick={(e) => e.stopPropagation()}
+                className="border-t border-border pt-4 space-y-4"
+              >
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
                   <label className="md:col-span-5 block space-y-1">
                     <span className="text-[12px] font-medium text-muted-foreground">
-                      Target Album Title
+                      Target Album Artist
+                    </span>
+                    <input
+                      ref={artistInputRef}
+                      type="text"
+                      value={editArtist}
+                      onChange={(e) => setEditArtist(e.target.value)}
+                      placeholder="Canonical Album Artist"
+                      className="arena-input w-full px-3 py-2 text-[13px]"
+                    />
+                  </label>
+
+                  {proposal.kind === 'album_consolidation' && (
+                    <label className="md:col-span-5 block space-y-1">
+                      <span className="text-[12px] font-medium text-muted-foreground">
+                        Target Album Title
+                      </span>
+                      <input
+                        type="text"
+                        value={editAlbum}
+                        onChange={(e) => setEditAlbum(e.target.value)}
+                        placeholder="Canonical Album Title"
+                        className="arena-input w-full px-3 py-2 text-[13px]"
+                      />
+                    </label>
+                  )}
+
+                  <label
+                    className={cn(
+                      'block space-y-1',
+                      proposal.kind === 'album_consolidation'
+                        ? 'md:col-span-2'
+                        : 'md:col-span-3',
+                    )}
+                  >
+                    <span className="text-[12px] font-medium text-muted-foreground">
+                      Release Year
                     </span>
                     <input
                       type="text"
-                      value={editAlbum}
-                      onChange={(e) => setEditAlbum(e.target.value)}
-                      placeholder="Canonical Album Title"
-                      className="w-full border border-border bg-background px-3 py-2 text-[13px] text-foreground focus:border-border-strong"
+                      inputMode="numeric"
+                      value={editYear}
+                      onChange={(e) => setEditYear(e.target.value)}
+                      placeholder="YYYY"
+                      className="arena-input w-full px-3 py-2 font-mono text-[13px] tabular-nums"
                     />
                   </label>
+                </div>
+
+                {editError && (
+                  <p role="alert" className="text-[12px] text-danger">
+                    {editError}
+                  </p>
                 )}
 
-                <label
-                  className={cn(
-                    'block space-y-1',
-                    proposal.kind === 'album_consolidation'
-                      ? 'md:col-span-2'
-                      : 'md:col-span-3',
-                  )}
-                >
-                  <span className="text-[12px] font-medium text-muted-foreground">
-                    Release Year
-                  </span>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={editYear}
-                    onChange={(e) => setEditYear(e.target.value)}
-                    placeholder="YYYY"
-                    className="w-full border border-border bg-background px-3 py-2 font-mono text-[13px] tabular-nums text-foreground focus:border-border-strong"
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <ArenaSwitch
+                    checked={saveAlias}
+                    onChange={setSaveAlias}
+                    label="Save observed variants to Canonical Aliases"
+                    className="gap-3"
                   />
-                </label>
-              </div>
 
-              {editError && (
-                <p role="alert" className="text-[12px] text-danger">
-                  {editError}
-                </p>
-              )}
-
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <FluentToggleSwitch
-                  checked={saveAlias}
-                  onChange={setSaveAlias}
-                  label="Save observed variants to Canonical Aliases"
-                  className="gap-3"
-                />
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    aria-label={`Cancel editing proposal: ${proposal.summary}`}
-                    onClick={() => onToggleEdit(false)}
-                    className={actionButtonVariants({intent: 'skip'})}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    aria-label={`Save and approve edits for proposal: ${proposal.summary}`}
-                    className={actionButtonVariants({intent: 'approve'})}
-                  >
-                    Save & Approve Edit
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={`Cancel editing proposal: ${proposal.summary}`}
+                      onClick={() => onToggleEdit(false)}
+                      className={actionButtonVariants({intent: 'skip'})}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      aria-label={`Save and approve edits for proposal: ${proposal.summary}`}
+                      className={actionButtonVariants({intent: 'approve'})}
+                    >
+                      Save & Approve Edit
+                    </button>
+                  </div>
                 </div>
-              </div>
-            </form>
-          </div>
-        </div>
+              </form>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
       {/* Layer 2: In-Place Track Diff Table & Proposed Target Path */}
-      <div
-        className="archival-disclosure"
-        data-open={expanded ? 'true' : 'false'}
-        aria-hidden={!expanded}
-      >
-        <div className="archival-disclosure-inner">
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="border-t border-border-side bg-background px-4 py-3.5 sm:px-5 sm:py-4 space-y-3"
+      <AnimatePresence initial={false}>
+        {expanded && (
+          <motion.div
+            variants={settingsPanelVariants}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
           >
-            {proposal.source_variants.length > 0 && (
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[12px] border-b border-border-side pb-2.5">
-                <span className="font-medium text-muted-foreground">
-                  Observed Variants
-                </span>
-                <span className="font-mono tabular-nums text-foreground-secondary">
-                  {proposal.source_variants.join(' · ')}
-                </span>
-              </div>
-            )}
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="border-t border-border-side bg-background px-4 py-3.5 sm:px-5 sm:py-4 space-y-3"
+            >
+              {proposal.source_variants.length > 0 && (
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[12px] border-b border-border-side pb-2.5">
+                  <span className="font-medium text-muted-foreground">
+                    Observed Variants
+                  </span>
+                  <span className="font-mono tabular-nums text-foreground-secondary">
+                    {proposal.source_variants.join(' · ')}
+                  </span>
+                </div>
+              )}
 
-            <TagDiffTable items={proposal.items} />
-          </div>
-        </div>
-      </div>
+              <TagDiffTable items={proposal.items} />
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </article>
   );
 }

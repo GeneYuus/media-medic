@@ -1,0 +1,5 @@
+{
+  "tests/test_mm_pass9.py::test_arr_path_mapping": true,
+  "tests/test_proposals.py::test_pass2_proposals_lifecycle_aliases_and_strict_readonly": true,
+  "tests/test_writer_rollback.py::test_e2e_scan_propose_approve_execute_verify_rollback": true
+}

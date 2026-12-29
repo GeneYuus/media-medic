@@ -1451,14 +1451,28 @@ export interface StagingPathError {
   error: string;
 }
 
+export interface StagingWipeRootBucket {
+  deleted_files: number;
+  deleted_dirs: number;
+  freed_bytes: number;
+  skipped_active: string[];
+  errors: StagingPathError[];
+}
+
 export interface VideoBackupsPurgeResponse {
   ok?: boolean;
   deleted_files?: number;
   deleted_dirs?: number;
   freed_bytes?: number;
+  total_freed_bytes?: number;
+  staging?: StagingWipeRootBucket;
+  remux_work?: StagingWipeRootBucket;
+  remux_out?: StagingWipeRootBucket;
   skipped_active?: string[];
   errors?: StagingPathError[];
   include_remux_work?: boolean;
+  include_remux_out?: boolean;
+  include_downloader_temp?: boolean;
   preserved_dirs?: string[];
   purged_count: number;
   reclaimed_bytes: number;
@@ -1518,6 +1532,15 @@ export interface StagingDirectoryStatus {
   disk_used_pct: number | null;
 }
 
+export interface RemuxWorkOrphanEntry {
+  name: string;
+  path: string;
+  size_bytes: number;
+  file_count: number;
+  age_hours: number;
+  eligible_for_auto_sweep?: boolean;
+}
+
 export interface StagingStatusResponse {
   checked_at: string;
   always_use_staging: boolean;
@@ -1535,6 +1558,10 @@ export interface StagingStatusResponse {
   paused_low_disk_jobs: number;
   active_jobs: number;
   directories: StagingDirectoryStatus[];
+  orphaned_remux_work?: RemuxWorkOrphanEntry[];
+  orphaned_remux_work_count?: number;
+  orphaned_remux_work_bytes?: number;
+  orphaned_remux_work_gb?: number;
 }
 
 export interface StagingCleanupCandidate {
@@ -1582,11 +1609,90 @@ export function fetchStagingBackupsUsage(): Promise<StagingBackupsUsage> {
 
 export function purgeAllVideoBackups(options?: {
   includeRemuxWork?: boolean;
+  includeRemuxOut?: boolean;
+  includeDownloaderTemp?: boolean;
 }): Promise<VideoBackupsPurgeResponse> {
-  const qs = options?.includeRemuxWork ? '?include_remux_work=true' : '';
-  return fetchJson<VideoBackupsPurgeResponse>(`/api/video/backups/purge${qs}`, {
+  const params = new URLSearchParams();
+  params.set('include_remux_work', options?.includeRemuxWork === false ? 'false' : 'true');
+  if (options?.includeRemuxOut) {
+    params.set('include_remux_out', 'true');
+  }
+  if (options?.includeDownloaderTemp) {
+    params.set('include_downloader_temp', 'true');
+  }
+  return fetchJson<VideoBackupsPurgeResponse>(`/api/video/backups/purge?${params.toString()}`, {
     method: 'DELETE',
   });
+}
+
+export interface PipelineDoctorCheck {
+  id: string;
+  category: string;
+  service: string;
+  status: 'pass' | 'warn' | 'fail';
+  summary: string;
+  remediation: string | null;
+  details: Record<string, unknown>;
+}
+
+export interface PipelineDoctorResponse {
+  ok: boolean;
+  status: 'pass' | 'warn' | 'fail';
+  checked_at: string;
+  summary: {
+    pass: number;
+    warn: number;
+    fail: number;
+    total: number;
+  };
+  checks: PipelineDoctorCheck[];
+  services: Record<string, Record<string, unknown>>;
+  webhooks: Record<string, Record<string, unknown>>;
+  jellyfin_gatekeeper?: Record<string, Record<string, unknown> | null>;
+  staging_topology?: {
+    status: 'pass' | 'warn' | 'fail';
+    always_use_staging: boolean;
+    c_free_gb: number | null;
+    c_min_free_gb: number;
+    orphaned_bytes: number;
+    orphaned_gb: number;
+    orphan_warning: boolean;
+    downloader_path_drift_count: number;
+    stale_remote_path_mapping_count: number;
+  };
+  heartbeats: Record<string, Record<string, unknown>>;
+  mounts: Record<string, Record<string, unknown>>;
+  auth: Record<string, unknown>;
+}
+
+export interface DoctorSyncArrWebhooksResponse {
+  ok: boolean;
+  dry_run: boolean;
+  fix_jellyfin_gatekeeper?: boolean;
+  changed: boolean;
+  synced_at: string;
+  secret_configured: boolean;
+  services: Record<string, Record<string, unknown>>;
+  changes: Array<Record<string, unknown>>;
+  errors: string[];
+}
+
+export function fetchPipelineDoctor(): Promise<PipelineDoctorResponse> {
+  return fetchJson<PipelineDoctorResponse>('/api/doctor', {cache: 'no-store'});
+}
+
+export function syncDoctorArrWebhooks(options?: {
+  dryRun?: boolean;
+  fixJellyfinGatekeeper?: boolean;
+}): Promise<DoctorSyncArrWebhooksResponse> {
+  const params = new URLSearchParams();
+  if (options?.dryRun) params.set('dry_run', 'true');
+  if (options?.fixJellyfinGatekeeper) params.set('fix_jellyfin_gatekeeper', 'true');
+  const qs = params.toString();
+  return fetchJson<DoctorSyncArrWebhooksResponse>(
+    qs ? `/api/doctor/sync-arr-webhooks?${qs}` : '/api/doctor/sync-arr-webhooks',
+    {method: 'POST'},
+  );
 }
 
 export function fetchStagingStatus(): Promise<StagingStatusResponse> {
@@ -1784,6 +1890,89 @@ export function patchRuntimeSettings(
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify(patch),
   });
+}
+
+// ---------------------------------------------------------------------------
+// Windows Host SSH Recovery API
+// ---------------------------------------------------------------------------
+
+export interface SshProbeResult {
+  reachable: boolean;
+  ssh_banner_valid: boolean;
+  banner: string | null;
+  latency_ms: number | null;
+  host: string;
+  port: number;
+  checked_at: string;
+  error: string | null;
+}
+
+export interface SshRecoveryStatusResponse {
+  ok: boolean;
+  status: 'online' | 'offline';
+  host: string;
+  port: number;
+  reachable: boolean;
+  ssh_banner_valid: boolean;
+  banner: string | null;
+  latency_ms: number | null;
+  error: string | null;
+  checked_at: string;
+  bridge_dir: string;
+  watchdog_active: boolean;
+  watchdog_last_seen: string | null;
+  watchdog_sshd_status: string | null;
+  pending_request: Record<string, unknown> | null;
+  last_result: Record<string, unknown> | null;
+  host_helper_configured: boolean;
+  powershell_oneline: string;
+}
+
+export interface SshReenableResponse {
+  ok: boolean;
+  action: 'already_online' | 'recovered' | 'triggered_watchdog' | 'needs_powershell_fallback';
+  message: string;
+  request_id: string | null;
+  trigger_written: boolean;
+  trigger_error?: string | null;
+  helper_notified: boolean;
+  helper_error?: string | null;
+  watchdog_active?: boolean;
+  probe: SshProbeResult;
+  powershell_oneline: string;
+  bridge_dir: string;
+}
+
+export function fetchSshStatus(options?: {
+  host?: string;
+  port?: number;
+}): Promise<SshRecoveryStatusResponse> {
+  const params = new URLSearchParams();
+  if (options?.host) params.set('host', options.host);
+  if (options?.port !== undefined) params.set('port', String(options.port));
+  const qs = params.toString() ? `?${params.toString()}` : '';
+  return fetchJson<SshRecoveryStatusResponse>(`/api/system/ssh/status${qs}`, {cache: 'no-store'});
+}
+
+export function triggerSshReenable(payload?: {
+  host?: string;
+  port?: number;
+  wait_seconds?: number;
+}): Promise<SshReenableResponse> {
+  return fetchJson<SshReenableResponse>('/api/system/ssh/reenable', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload ?? {}),
+  });
+}
+
+export function getSshHostScriptUrl(
+  mode: 'fix' | 'install-watchdog' = 'fix',
+  port?: number,
+): string {
+  const params = new URLSearchParams({mode});
+  if (port !== undefined) params.set('port', String(port));
+  return `/api/system/ssh/host-script?${params.toString()}`;
 }
 
 

@@ -15,6 +15,7 @@ import {
   RotateCw,
   ShieldAlert,
   ShieldCheck,
+  Subtitles,
   Tv,
   Wifi,
   WifiOff,
@@ -23,7 +24,7 @@ import {AnimatePresence, motion} from 'motion/react';
 import {useMemo, useState} from 'react';
 import type {PipelineStreamState} from '../../hooks/usePipelineStream';
 import {reprobeVideoFiles} from '../../lib/api';
-import {disclosureFadeVariants} from '../../lib/motion';
+import {settingsPanelVariants} from '../../lib/motion';
 import {
   archiveAndClearQueue,
   archivePipelineTrace,
@@ -38,7 +39,7 @@ import {
   type PipelineTraceRecord,
 } from '../../lib/pipelineApi';
 import {cn} from '../../lib/utils';
-import {FluentProgressBar, FluentStatusBadge} from '../FluentControls';
+import {ArenaBadge, ArenaProgressBar} from '../ArenaControls';
 import {ArchiveConfirmModal, ArchiveLogsDrawer} from './ArchiveLogsDrawer';
 
 export interface PipelineLiveViewProps {
@@ -50,28 +51,49 @@ export interface PipelineLiveViewProps {
 type TraceFilter = 'all' | 'active' | 'stalled' | 'ready' | 'failed';
 type MediaFilter = 'all' | 'tv' | 'movie' | 'music';
 
-const STAGE_STEPS = [
+const TEN_STEP_FLOW = [
+  {id: 'seerr', label: 'Seerr'},
+  {id: 'prowlarr', label: 'Prowlarr'},
   {id: 'grab', label: 'Grab'},
   {id: 'download', label: 'Download'},
   {id: 'import', label: 'Import'},
+  {id: 'probe', label: 'Probe'},
   {id: 'remux', label: 'Remux'},
+  {id: 'swap', label: 'Swap'},
   {id: 'jellyfin', label: 'Jellyfin'},
+  {id: 'bazarr', label: 'Bazarr'},
 ] as const;
 
-type StageStepId = (typeof STAGE_STEPS)[number]['id'];
+type TenStepId = (typeof TEN_STEP_FLOW)[number]['id'];
 
-function resolveStepIndex(stage?: string | null, canonical?: CanonicalPipelineStage | null): number {
+function resolveTenStepIndex(
+  stage?: string | null,
+  canonical?: CanonicalPipelineStage | null,
+  jellyfinRefreshed?: boolean,
+): number {
+  const raw = (stage || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
   const s = canonical || normalizePipelineStage(stage);
-  if (s === 'complete' || s === 'indexed') return 4;
-  if (s === 'remuxing') return 3;
-  if (s === 'importing' || s === 'imported') return 2;
-  if (s === 'downloading' || s === 'downloaded') return 1;
+  if (raw.includes('bazarr') || raw.includes('subtitle')) return 9;
+  if (s === 'complete') return 9;
+  if (s === 'indexed' || jellyfinRefreshed || raw.includes('jellyfin')) return 8;
+  if (raw.includes('swap') || raw.includes('backup') || raw.includes('write') || raw.includes('verify')) {
+    return 7;
+  }
+  if (s === 'remuxing' || raw.includes('remux') || raw.includes('transcod')) return 6;
+  if (raw.includes('probe') || raw.includes('inspect') || s === 'imported') return 5;
+  if (s === 'importing' || raw.includes('import') || raw.includes('arr_refresh')) return 4;
+  if (s === 'downloading' || s === 'downloaded' || raw.includes('download')) return 3;
+  if (s === 'grabbed' || raw.includes('grab') || raw.includes('queue')) return 2;
+  if (raw.includes('prowlarr') || raw.includes('index_search')) return 1;
   return 0;
 }
 
-function mapStageToStepId(stage?: string | null, canonical?: CanonicalPipelineStage | null): StageStepId {
-  const idx = resolveStepIndex(stage, canonical);
-  return STAGE_STEPS[idx].id;
+function mapStageToStepId(
+  stage?: string | null,
+  canonical?: CanonicalPipelineStage | null,
+): TenStepId {
+  const idx = resolveTenStepIndex(stage, canonical, false);
+  return TEN_STEP_FLOW[idx].id;
 }
 
 function formatStageLabel(stage?: string | null, canonical?: CanonicalPipelineStage | null): string {
@@ -140,17 +162,19 @@ function formatBytes(bytes?: number | null): string | null {
 function computeStepDurations(
   history: PipelineStageEntry[],
   updatedAt?: string | null,
-): Partial<Record<StageStepId, number>> {
-  const totals: Partial<Record<StageStepId, number>> = {};
+): Partial<Record<TenStepId, number>> {
+  const totals: Partial<Record<TenStepId, number>> = {};
   if (!history || history.length === 0) return totals;
 
   for (let i = 0; i < history.length; i += 1) {
     const entry = history[i];
     const stepId = mapStageToStepId(entry.stage, entry.canonical_stage);
-    let dur = typeof entry.duration_sec === 'number' && entry.duration_sec >= 0 ? entry.duration_sec : null;
+    let dur =
+      typeof entry.duration_sec === 'number' && entry.duration_sec >= 0 ? entry.duration_sec : null;
     if (dur == null && entry.at) {
       const startMs = Date.parse(entry.at);
-      const nextIso = history[i + 1]?.at || entry.completed_at || (i === history.length - 1 ? updatedAt : null);
+      const nextIso =
+        history[i + 1]?.at || entry.completed_at || (i === history.length - 1 ? updatedAt : null);
       const endMs = nextIso ? Date.parse(nextIso) : NaN;
       if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) {
         dur = (endMs - startMs) / 1000;
@@ -181,6 +205,78 @@ function rokuTone(status?: string | null): 'success' | 'warning' | 'danger' | 'i
   if (status === 'REVIEW_REQUIRED' || status === 'VIDEO_TRANSCODE_NEEDED') return 'warning';
   if (status === 'CORRUPT_FILE') return 'danger';
   return 'neutral';
+}
+
+function extractSwapTelemetry(
+  trace: PipelineTraceRecord,
+  detail?: PipelineTraceDetailResponse,
+): {phase: string; pct: number | null; throughputLabel: string | null} | null {
+  const job = detail?.remux_job;
+  if (job) {
+    const rawStage = String(job.stage || job.status || '').toLowerCase();
+    const isSwap =
+      rawStage.includes('swap') ||
+      rawStage.includes('backup') ||
+      rawStage.includes('write') ||
+      rawStage.includes('copy');
+    const swapPct =
+      typeof job.swap_progress_pct === 'number'
+        ? job.swap_progress_pct
+        : typeof job.progress_pct === 'number' && isSwap
+          ? job.progress_pct
+          : null;
+    const speedMb =
+      typeof job.swap_mb_s === 'number'
+        ? `${job.swap_mb_s.toFixed(0)} MB/s`
+        : typeof job.speed === 'string' && job.speed.trim()
+          ? job.speed.trim()
+          : null;
+    if (isSwap || swapPct !== null) {
+      return {
+        phase: rawStage.includes('backup')
+          ? 'Backup -> C:/staging'
+          : rawStage.includes('write') || rawStage.includes('swap')
+            ? 'Atomic Write -> D:'
+            : String(job.stage || 'Swapping'),
+        pct: swapPct,
+        throughputLabel: speedMb,
+      };
+    }
+  }
+  const latestSwap = [...(trace.stage_history || [])]
+    .reverse()
+    .find((entry) => {
+      const s = (entry.stage || '').toLowerCase();
+      return s.includes('swap') || s.includes('backup') || (entry.detail || '').toLowerCase().includes('mb/s');
+    });
+  if (latestSwap) {
+    return {
+      phase: formatStageLabel(latestSwap.stage, latestSwap.canonical_stage),
+      pct: typeof latestSwap.progress_pct === 'number' ? latestSwap.progress_pct : null,
+      throughputLabel: latestSwap.detail || null,
+    };
+  }
+  return null;
+}
+
+function extractBazarrSummary(
+  trace: PipelineTraceRecord,
+  detail?: PipelineTraceDetailResponse,
+): string | null {
+  const subEntry = [...(trace.stage_history || [])]
+    .reverse()
+    .find((entry) => {
+      const text = `${entry.stage || ''} ${entry.detail || ''}`.toLowerCase();
+      return text.includes('bazarr') || text.includes('subtitle');
+    });
+  if (subEntry) {
+    return subEntry.detail || 'Bazarr subtitle sync triggered';
+  }
+  const raw = trace.raw_hook_payload || detail?.raw_payloads;
+  if (raw && typeof raw === 'object' && 'bazarr' in raw && raw.bazarr) {
+    return typeof raw.bazarr === 'string' ? raw.bazarr : 'Bazarr subtitle hook recorded';
+  }
+  return null;
 }
 
 export function PipelineLiveView({
@@ -221,6 +317,7 @@ export function PipelineLiveView({
   const gatekeeperViolations = stream.stackAudit?.gatekeeper_violations ?? [];
   const watchdogIndexers = stream.watchdogStatus?.indexers ?? [];
   const suspendedIndexersCount = watchdogIndexers.filter((i) => i.watchdog_suspended).length;
+  const bazarrAudit = stream.stackAudit?.services?.bazarr;
 
   const finishedTracesCount = useMemo(
     () => (stream.traces ?? []).filter((t) => t.status !== 'active' && t.status !== 'stalled').length,
@@ -319,10 +416,7 @@ export function PipelineLiveView({
     setBusyActionKey(key);
     try {
       const res = await triggerTraceJellyfinScan(trace.id);
-      onNotify(
-        `Triggered Jellyfin ${res.scope} scan for ${trace.title}`,
-        'success',
-      );
+      onNotify(`Triggered Jellyfin ${res.scope} scan for ${trace.title}`, 'success');
       await stream.refreshNow();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Jellyfin scan failed', 'danger');
@@ -412,12 +506,12 @@ export function PipelineLiveView({
         : 'Fallback';
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {/* Top Monochrome Status Rail */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
-        <div className="fluent-card p-3 space-y-1">
+        <div className="arena-card p-3 space-y-1">
           <div className="text-[11px] text-muted-foreground">Active Downloads</div>
-          <div className="text-[20px] font-semibold text-foreground tabular-nums leading-tight">
+          <div className="text-[20px] font-semibold text-foreground arena-tabular leading-tight">
             {activeDownloads.length}
           </div>
           <div className="text-[11px] text-muted-foreground truncate">
@@ -425,12 +519,12 @@ export function PipelineLiveView({
           </div>
         </div>
 
-        <div className="fluent-card p-3 space-y-1">
+        <div className="arena-card p-3 space-y-1">
           <div className="text-[11px] text-muted-foreground">Remux Queue</div>
-          <div className="text-[20px] font-semibold text-foreground tabular-nums leading-tight">
+          <div className="text-[20px] font-semibold text-foreground arena-tabular leading-tight">
             {activeRemuxCount}
           </div>
-          <div className="text-[11px] text-muted-foreground truncate tabular-nums">
+          <div className="text-[11px] text-muted-foreground truncate arena-tabular">
             {stream.traceCounts.active} active trace{stream.traceCounts.active === 1 ? '' : 's'}
           </div>
         </div>
@@ -438,55 +532,58 @@ export function PipelineLiveView({
         <button
           type="button"
           onClick={onOpenSetup}
-          className="fluent-card p-3 space-y-1 text-left hover:bg-[var(--fluent-layer-1-hover)] transition-colors cursor-pointer"
+          className="arena-card p-3 space-y-1 text-left hover:bg-[var(--arena-surface-hover)] arena-transition cursor-pointer"
         >
           <div className="text-[11px] text-muted-foreground">Gatekeeper Status</div>
           <div className="flex items-center gap-1.5 text-[14px] font-semibold leading-tight pt-0.5">
             {gatekeeperCompliant ? (
               <>
-                <ShieldCheck className="h-4 w-4 text-[var(--fluent-success)] shrink-0" aria-hidden="true" />
-                <span className="text-[var(--fluent-success)] truncate">Protected</span>
+                <ShieldCheck className="h-4 w-4 text-[var(--arena-green-3)] shrink-0" aria-hidden="true" />
+                <span className="text-[var(--arena-green-3)] truncate">Protected</span>
               </>
             ) : (
               <>
-                <ShieldAlert className="h-4 w-4 text-[var(--fluent-warning)] shrink-0" aria-hidden="true" />
-                <span className="text-[var(--fluent-warning)] truncate">Drift Detected</span>
+                <ShieldAlert className="h-4 w-4 text-[var(--arena-alert)] shrink-0" aria-hidden="true" />
+                <span className="text-[var(--arena-alert)] truncate">Drift Detected</span>
               </>
             )}
           </div>
-          <div className="text-[11px] text-muted-foreground truncate tabular-nums">
+          <div className="text-[11px] text-muted-foreground truncate arena-tabular">
             {gatekeeperCompliant
               ? 'Jellyfin onDownload off'
-              : `${gatekeeperViolations.length} violation${gatekeeperViolations.length === 1 ? '' : 's'} — Fix`}
+              : `${gatekeeperViolations.length} violation${gatekeeperViolations.length === 1 ? '' : 's'} — Open Doctor`}
           </div>
         </button>
 
-        <div className="fluent-card p-3 space-y-1">
-          <div className="text-[11px] text-muted-foreground">Watchdog Health</div>
-          <div className="text-[14px] font-semibold text-foreground tabular-nums leading-tight pt-0.5">
+        <div className="arena-card p-3 space-y-1">
+          <div className="text-[11px] text-muted-foreground">Watchdog &amp; Subtitles</div>
+          <div className="text-[14px] font-semibold text-foreground arena-tabular leading-tight pt-0.5">
             {stream.watchdogStatus?.configured === false
               ? 'Unconfigured'
               : suspendedIndexersCount > 0
                 ? `${suspendedIndexersCount} Suspended`
                 : 'Nominal'}
           </div>
-          <div className="text-[11px] text-muted-foreground truncate tabular-nums">
-            {watchdogIndexers.length} indexer{watchdogIndexers.length === 1 ? '' : 's'} tracked
+          <div className="text-[11px] text-muted-foreground truncate arena-tabular">
+            {watchdogIndexers.length} indexer{watchdogIndexers.length === 1 ? '' : 's'}
+            {bazarrAudit?.configured
+              ? ` · Bazarr ${bazarrAudit.reachable ? 'ok' : 'down'}`
+              : ''}
           </div>
         </div>
 
-        <div className="fluent-card p-3 space-y-1 col-span-2 sm:col-span-1">
+        <div className="arena-card p-3 space-y-1 col-span-2 sm:col-span-1">
           <div className="text-[11px] text-muted-foreground">Pipeline Stream</div>
           <div className="flex items-center gap-1.5 text-[14px] font-semibold leading-tight pt-0.5">
             {stream.connectionState === 'live' ? (
-              <Wifi className="h-4 w-4 text-[var(--fluent-success)] shrink-0" aria-hidden="true" />
+              <Wifi className="h-4 w-4 text-[var(--arena-green-3)] shrink-0" aria-hidden="true" />
             ) : (
               <WifiOff
                 className={cn(
                   'h-4 w-4 shrink-0',
                   stream.connectionState === 'reconnecting'
-                    ? 'text-[var(--fluent-warning)]'
-                    : 'text-[var(--fluent-danger)]',
+                    ? 'text-[var(--arena-alert)]'
+                    : 'text-[var(--arena-red-3)]',
                 )}
                 aria-hidden="true"
               />
@@ -494,16 +591,16 @@ export function PipelineLiveView({
             <span
               className={cn(
                 stream.connectionState === 'live'
-                  ? 'text-[var(--fluent-success)]'
+                  ? 'text-[var(--arena-green-3)]'
                   : stream.connectionState === 'reconnecting'
-                    ? 'text-[var(--fluent-warning)]'
-                    : 'text-[var(--fluent-danger)]',
+                    ? 'text-[var(--arena-alert)]'
+                    : 'text-[var(--arena-red-3)]',
               )}
             >
               {sseLabel}
             </span>
           </div>
-          <div className="text-[11px] text-muted-foreground truncate tabular-nums">
+          <div className="text-[11px] text-muted-foreground truncate arena-tabular">
             {stream.transportMode === 'polling'
               ? '10s polling fallback'
               : stream.lastEventAt
@@ -513,19 +610,45 @@ export function PipelineLiveView({
         </div>
       </div>
 
-      {/* Active Downloads Strip (only rendered when download clients report active items) */}
+      {/* 10-Step Service Detection Flow Legend */}
+      <div className="arena-card px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-muted-foreground">
+          <span className="font-mono uppercase tracking-[0.04em] text-foreground mr-1">
+            10-Step Flow
+          </span>
+          {TEN_STEP_FLOW.map((step, idx) => (
+            <span key={step.id} className="inline-flex items-center gap-1.5">
+              <span className="text-foreground/85">{step.label}</span>
+              {idx < TEN_STEP_FLOW.length - 1 && (
+                <span aria-hidden="true" className="text-[var(--arena-border-strong)]">
+                  →
+                </span>
+              )}
+            </span>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={onOpenSetup}
+          className="text-[11px] text-muted-foreground hover:text-foreground underline underline-offset-2 cursor-pointer"
+        >
+          Audit in Doctor
+        </button>
+      </div>
+
+      {/* Active Downloads Strip */}
       {activeDownloads.length > 0 && (
-        <div className="fluent-card overflow-hidden">
-          <div className="px-4 py-2.5 border-b border-border flex items-center justify-between gap-2">
+        <div className="arena-card overflow-hidden">
+          <div className="px-4 py-2.5 border-b border-[var(--arena-border)] flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-[13px] font-semibold text-foreground">
-              <Download className="h-4 w-4 text-[var(--fluent-accent)]" aria-hidden="true" />
+              <Download className="h-4 w-4 text-foreground" aria-hidden="true" />
               <span>Active Downloads</span>
             </div>
-            <span className="text-[11px] text-muted-foreground tabular-nums">
+            <span className="text-[11px] text-muted-foreground arena-tabular">
               {activeDownloads.length} in flight
             </span>
           </div>
-          <div className="divide-y divide-border">
+          <div className="divide-y divide-[var(--arena-border)]">
             {activeDownloads.map((dl) => (
               <div key={`${dl.client}-${dl.external_id}`} className="p-3.5 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -544,22 +667,22 @@ export function PipelineLiveView({
                       {dl.speed_label && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="tabular-nums">{dl.speed_label}</span>
+                          <span className="arena-tabular">{dl.speed_label}</span>
                         </>
                       )}
                       {dl.eta_label && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="tabular-nums">ETA {dl.eta_label}</span>
+                          <span className="arena-tabular">ETA {dl.eta_label}</span>
                         </>
                       )}
                     </div>
                   </div>
-                  <span className="font-mono text-[12px] font-semibold text-foreground tabular-nums">
+                  <span className="font-mono text-[12px] font-semibold text-foreground arena-tabular">
                     {Math.round(dl.progress_pct)}%
                   </span>
                 </div>
-                <FluentProgressBar value={dl.progress_pct} tone="info" />
+                <ArenaProgressBar value={dl.progress_pct} tone="info" />
               </div>
             ))}
           </div>
@@ -574,7 +697,7 @@ export function PipelineLiveView({
             <div
               role="group"
               aria-label="Filter by pipeline status"
-              className="flex items-center gap-1 p-1 rounded-[8px] border border-border bg-[var(--fluent-layer-1)] overflow-x-auto max-w-full"
+              className="flex items-center gap-1 p-1 rounded-[3px] border border-[var(--arena-border)] bg-[var(--arena-surface)] overflow-x-auto max-w-full"
             >
               {(
                 [
@@ -592,14 +715,14 @@ export function PipelineLiveView({
                     type="button"
                     onClick={() => setFilter(tab.id)}
                     className={cn(
-                      'min-h-[34px] px-2.5 rounded-[6px] text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors inline-flex items-center gap-1.5',
+                      'min-h-[30px] px-2.5 rounded-[3px] text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer arena-transition inline-flex items-center gap-1.5',
                       active
-                        ? 'bg-[var(--fluent-layer-1-hover)] text-foreground border border-[var(--fluent-border-strong)]'
-                        : 'text-muted-foreground hover:text-foreground border border-transparent',
+                        ? 'bg-[var(--arena-fg)] text-[var(--arena-bg)]'
+                        : 'text-muted-foreground hover:text-foreground hover:bg-[var(--arena-surface-hover)]',
                     )}
                   >
                     <span>{tab.label}</span>
-                    <span className="tabular-nums text-[11px] opacity-75">{tab.count}</span>
+                    <span className="arena-tabular text-[11px] opacity-75">{tab.count}</span>
                   </button>
                 );
               })}
@@ -609,7 +732,7 @@ export function PipelineLiveView({
             <div
               role="group"
               aria-label="Filter by media type"
-              className="flex items-center gap-1 p-1 rounded-[8px] border border-border bg-[var(--fluent-layer-1)] overflow-x-auto max-w-full"
+              className="flex items-center gap-1 p-1 rounded-[3px] border border-[var(--arena-border)] bg-[var(--arena-surface)] overflow-x-auto max-w-full"
             >
               {(
                 [
@@ -626,14 +749,14 @@ export function PipelineLiveView({
                     type="button"
                     onClick={() => setMediaFilter(tab.id)}
                     className={cn(
-                      'min-h-[34px] px-2.5 rounded-[6px] text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors inline-flex items-center gap-1.5',
+                      'min-h-[30px] px-2.5 rounded-[3px] text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer arena-transition inline-flex items-center gap-1.5',
                       active
-                        ? 'bg-[var(--fluent-layer-1-hover)] text-foreground border border-[var(--fluent-border-strong)]'
-                        : 'text-muted-foreground hover:text-foreground border border-transparent',
+                        ? 'bg-[var(--arena-fg)] text-[var(--arena-bg)]'
+                        : 'text-muted-foreground hover:text-foreground hover:bg-[var(--arena-surface-hover)]',
                     )}
                   >
                     <span>{tab.label}</span>
-                    <span className="tabular-nums text-[11px] opacity-75">{tab.count}</span>
+                    <span className="arena-tabular text-[11px] opacity-75">{tab.count}</span>
                   </button>
                 );
               })}
@@ -647,13 +770,13 @@ export function PipelineLiveView({
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Filter traces…"
               aria-label="Filter pipeline traces"
-              className="fluent-input min-h-[38px] px-3 text-[12px] flex-1 sm:w-[180px]"
+              className="arena-input min-h-[34px] px-2.5 text-[12px] flex-1 sm:w-[180px]"
             />
             <button
               type="button"
               disabled={reconciling}
               onClick={() => void handleReconcileStale()}
-              className="fluent-btn-secondary min-h-[38px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
+              className="arena-btn-secondary min-h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
             >
               <RotateCw
                 className={cn('h-3.5 w-3.5', reconciling && 'animate-spin')}
@@ -665,15 +788,15 @@ export function PipelineLiveView({
               type="button"
               disabled={finishedTracesCount === 0 || clearing}
               onClick={() => setConfirmClearOpen(true)}
-              className="fluent-btn-secondary min-h-[38px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
+              className="arena-btn-secondary min-h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
             >
               <Archive className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Archive &amp; Clear ({finishedTracesCount})</span>
+              <span className="arena-tabular">Archive &amp; Clear ({finishedTracesCount})</span>
             </button>
             <button
               type="button"
               onClick={() => void stream.refreshNow()}
-              className="fluent-btn-secondary min-h-[38px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              className="arena-btn-secondary min-h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             >
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Refresh</span>
@@ -684,11 +807,11 @@ export function PipelineLiveView({
 
       {/* Unified Trace Cards (Layer 1 + Inline Actions + Collapsible Raw Payloads + Layer 2 Inspector) */}
       {stream.loading && stream.traces.length === 0 ? (
-        <div className="fluent-card p-6 text-[13px] text-muted-foreground">
+        <div className="arena-card p-6 text-[13px] text-muted-foreground">
           Connecting to live pipeline stream…
         </div>
       ) : filteredTraces.length === 0 ? (
-        <div className="fluent-card p-8 text-center space-y-2">
+        <div className="arena-card p-8 text-center space-y-2">
           <p className="text-[14px] font-medium text-foreground">No pipeline traces in this view</p>
           <p className="text-[12px] text-muted-foreground max-w-md mx-auto">
             Incoming downloads from SABnzbd/RdtClient and imports from Sonarr/Radarr appear here in real time.
@@ -702,7 +825,11 @@ export function PipelineLiveView({
             const detail = detailById[trace.id];
             const canonicalStage =
               trace.canonical_stage || normalizePipelineStage(trace.stage, trace.status);
-            const activeStepIdx = resolveStepIndex(trace.stage, canonicalStage);
+            const activeStepIdx = resolveTenStepIndex(
+              trace.stage,
+              canonicalStage,
+              trace.jellyfin_refreshed,
+            );
             const isFailed = trace.status === 'failed' || canonicalStage === 'failed';
             const isStalled = trace.status === 'stalled' || canonicalStage === 'stalled';
             const isReady = trace.status === 'ready' || canonicalStage === 'complete';
@@ -714,6 +841,8 @@ export function PipelineLiveView({
             const sourceClientLabel = formatClientLabel(
               trace.downloader_client || trace.source_client,
             );
+            const swapTelemetry = extractSwapTelemetry(trace, detail);
+            const bazarrSummary = extractBazarrSummary(trace, detail);
             const arrBusy = busyActionKey === `arr:${trace.id}`;
             const jfBusy = busyActionKey === `jf:${trace.id}`;
             const archiveBusy = busyActionKey === `archive:${trace.id}`;
@@ -736,18 +865,21 @@ export function PipelineLiveView({
             const rawPayloadJson = rawOpen ? JSON.stringify(rawPayloadDocument, null, 2) : '';
 
             return (
-              <div key={trace.id} className="fluent-card overflow-hidden">
+              <div key={trace.id} className="arena-card overflow-hidden">
                 {/* Layer 1 Summary Row */}
                 <button
                   type="button"
                   onClick={() => void toggleExpand(trace)}
                   aria-expanded={expanded}
-                  className="w-full p-4 text-left hover:bg-[var(--fluent-layer-1-hover)] transition-colors cursor-pointer space-y-3"
+                  className="w-full p-4 text-left hover:bg-[var(--arena-surface-hover)] arena-transition cursor-pointer space-y-3"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <MediaIcon className="h-4 w-4 text-muted-foreground shrink-0" aria-hidden="true" />
+                        <MediaIcon
+                          className="h-4 w-4 text-muted-foreground shrink-0"
+                          aria-hidden="true"
+                        />
                         <span className="text-[14px] font-semibold text-foreground break-words">
                           {trace.title}
                         </span>
@@ -755,25 +887,27 @@ export function PipelineLiveView({
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
                         <span>{formatMediaLabel(trace.media_type)}</span>
                         <span aria-hidden="true">·</span>
-                        <span className="font-medium text-foreground/85">{sourceClientLabel}</span>
+                        <span className="font-medium text-foreground">{sourceClientLabel}</span>
                         {sizeLabel && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="font-mono tabular-nums">{sizeLabel}</span>
+                            <span className="font-mono arena-tabular">{sizeLabel}</span>
                           </>
                         )}
                         {totalElapsedLabel && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="font-mono tabular-nums">Elapsed {totalElapsedLabel}</span>
+                            <span className="font-mono arena-tabular">
+                              Elapsed {totalElapsedLabel}
+                            </span>
                           </>
                         )}
                         <span aria-hidden="true">·</span>
-                        <span className="tabular-nums">Updated {formatTime(trace.updated_at)}</span>
+                        <span className="arena-tabular">Updated {formatTime(trace.updated_at)}</span>
                         {trace.jellyfin_status_code && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="tabular-nums text-[var(--fluent-success)]">
+                            <span className="arena-tabular text-[var(--arena-green-3)]">
                               Jellyfin HTTP {trace.jellyfin_status_code}
                             </span>
                           </>
@@ -782,17 +916,15 @@ export function PipelineLiveView({
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
-                      {isStalled && (
-                        <FluentStatusBadge tone="warning">Stalled</FluentStatusBadge>
-                      )}
+                      {isStalled && <ArenaBadge tone="warning">Stalled</ArenaBadge>}
                       {trace.roku_status && (
-                        <FluentStatusBadge tone={rokuTone(trace.roku_status)}>
+                        <ArenaBadge tone={rokuTone(trace.roku_status)}>
                           {trace.roku_status === 'DIRECT_PLAY_READY'
                             ? 'Direct Play'
                             : trace.roku_status === 'REMUX_AUDIO_ONLY'
                               ? 'Audio Remux'
                               : trace.roku_status.replace(/_/g, ' ')}
-                        </FluentStatusBadge>
+                        </ArenaBadge>
                       )}
                       {expanded ? (
                         <ChevronUp className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
@@ -802,9 +934,9 @@ export function PipelineLiveView({
                     </div>
                   </div>
 
-                  {/* Horizontal Stage Progression with Per-Stage Elapsed Durations */}
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
-                    {STAGE_STEPS.map((step, idx) => {
+                  {/* 10-Step Horizontal Service Progression */}
+                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px]">
+                    {TEN_STEP_FLOW.map((step, idx) => {
                       const done = isReady || idx < activeStepIdx;
                       const current = !isReady && !isFailed && !isStalled && idx === activeStepIdx;
                       const durLabel = formatDuration(stepDurations[step.id]);
@@ -814,13 +946,13 @@ export function PipelineLiveView({
                           className={cn(
                             'inline-flex items-center gap-1',
                             isFailed && idx === activeStepIdx
-                              ? 'text-[var(--fluent-danger)] font-semibold'
+                              ? 'text-[var(--arena-red-3)] font-semibold'
                               : isStalled && idx === activeStepIdx
-                                ? 'text-[var(--fluent-warning)] font-semibold'
+                                ? 'text-[var(--arena-alert)] font-semibold'
                                 : current
-                                  ? 'text-[var(--fluent-accent)] font-semibold'
+                                  ? 'text-foreground font-semibold'
                                   : done
-                                    ? 'text-[var(--fluent-success)]'
+                                    ? 'text-[var(--arena-green-3)]'
                                     : 'text-muted-foreground',
                           )}
                         >
@@ -831,12 +963,15 @@ export function PipelineLiveView({
                           ) : null}
                           <span>{step.label}</span>
                           {durLabel && (done || current) && (
-                            <span className="font-mono text-[10px] opacity-75 tabular-nums">
+                            <span className="font-mono text-[10px] opacity-75 arena-tabular">
                               {durLabel}
                             </span>
                           )}
-                          {idx < STAGE_STEPS.length - 1 && (
-                            <span aria-hidden="true" className="text-border-strong pl-0.5">
+                          {idx < TEN_STEP_FLOW.length - 1 && (
+                            <span
+                              aria-hidden="true"
+                              className="text-[var(--arena-border-strong)] pl-0.5"
+                            >
                               →
                             </span>
                           )}
@@ -845,12 +980,39 @@ export function PipelineLiveView({
                     })}
                   </div>
 
+                  {/* Live Swap Telemetry & Bazarr Subtitle Line (when present) */}
+                  {(swapTelemetry || bazarrSummary) && (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono arena-tabular text-muted-foreground">
+                      {swapTelemetry && (
+                        <span className="inline-flex items-center gap-1.5 text-foreground">
+                          <span>{swapTelemetry.phase}</span>
+                          {swapTelemetry.pct !== null && (
+                            <span>{Math.round(swapTelemetry.pct)}%</span>
+                          )}
+                          {swapTelemetry.throughputLabel && (
+                            <span className="text-muted-foreground">
+                              ({swapTelemetry.throughputLabel})
+                            </span>
+                          )}
+                        </span>
+                      )}
+                      {bazarrSummary && (
+                        <span className="inline-flex items-center gap-1 text-[var(--arena-green-3)]">
+                          <Subtitles className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          <span>{bazarrSummary}</span>
+                        </span>
+                      )}
+                    </div>
+                  )}
+
                   <div className="space-y-1">
-                    <FluentProgressBar
+                    <ArenaProgressBar
                       value={isReady ? 100 : trace.progress_pct}
-                      tone={isFailed ? 'danger' : isStalled ? 'warning' : isReady ? 'success' : 'info'}
+                      tone={
+                        isFailed ? 'danger' : isStalled ? 'warning' : isReady ? 'success' : 'info'
+                      }
                     />
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground arena-tabular">
                       <span className="truncate">
                         <span className="capitalize">
                           {formatStageLabel(trace.stage, canonicalStage)}
@@ -865,7 +1027,7 @@ export function PipelineLiveView({
                 </button>
 
                 {/* Inline Operator Action Strip */}
-                <div className="px-4 py-2 border-t border-border bg-[var(--fluent-canvas)]/25 flex flex-wrap items-center justify-between gap-2">
+                <div className="px-4 py-2 border-t border-[var(--arena-border)] bg-[var(--arena-bg)] flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
@@ -876,7 +1038,7 @@ export function PipelineLiveView({
                           ? 'Sonarr/Radarr refresh does not apply to music traces'
                           : 'Send RefreshMonitoredDownloads to Sonarr/Radarr'
                       }
-                      className="fluent-btn-secondary min-h-[30px] px-2.5 text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
+                      className="arena-btn-secondary min-h-[30px] px-2.5 text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
                     >
                       <RotateCw
                         className={cn('h-3 w-3', arrBusy && 'animate-spin')}
@@ -889,7 +1051,7 @@ export function PipelineLiveView({
                       type="button"
                       disabled={jfBusy}
                       onClick={() => void handleTriggerJellyfinScan(trace)}
-                      className="fluent-btn-secondary min-h-[30px] px-2.5 text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
+                      className="arena-btn-secondary min-h-[30px] px-2.5 text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
                     >
                       <Radio
                         className={cn('h-3 w-3', jfBusy && 'animate-pulse')}
@@ -903,8 +1065,8 @@ export function PipelineLiveView({
                       aria-expanded={rawOpen}
                       onClick={() => void handleToggleRawPayloads(trace)}
                       className={cn(
-                        'fluent-btn-secondary min-h-[30px] px-2.5 text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0',
-                        rawOpen && 'border-[var(--fluent-border-strong)] text-foreground',
+                        'arena-btn-secondary min-h-[30px] px-2.5 text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0',
+                        rawOpen && 'border-[var(--arena-border-strong)] text-foreground',
                       )}
                     >
                       <Code2 className="h-3 w-3" aria-hidden="true" />
@@ -916,7 +1078,7 @@ export function PipelineLiveView({
                     type="button"
                     disabled={archiveBusy}
                     onClick={() => void handleArchiveSingleTrace(trace)}
-                    className="fluent-btn-secondary min-h-[30px] px-2.5 text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
+                    className="arena-btn-secondary min-h-[30px] px-2.5 text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
                   >
                     <Archive className="h-3 w-3" aria-hidden="true" />
                     <span>{archiveBusy ? 'Archiving…' : 'Dismiss / Archive'}</span>
@@ -927,24 +1089,27 @@ export function PipelineLiveView({
                 <AnimatePresence initial={false}>
                   {rawOpen && (
                     <motion.div
-                      variants={disclosureFadeVariants}
-                      initial="initial"
-                      animate="animate"
+                      variants={settingsPanelVariants}
+                      initial="hidden"
+                      animate="visible"
                       exit="exit"
-                      className="border-t border-border p-4 space-y-2 bg-[var(--fluent-canvas)]/55"
+                      className="border-t border-[var(--arena-border)] p-4 space-y-2 bg-[var(--arena-bg)]"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-medium text-muted-foreground">
+                        <span className="text-[11px] font-medium text-muted-foreground arena-tabular">
                           Sanitized Webhook &amp; Hook Payloads (Trace #{trace.id})
                         </span>
                         <button
                           type="button"
                           onClick={() => void handleCopyRawPayloads(trace, rawPayloadJson)}
-                          className="fluent-btn-secondary min-h-[28px] px-2 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                          className="arena-btn-secondary min-h-[28px] px-2 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                         >
                           {copiedPayloadId === trace.id ? (
                             <>
-                              <Check className="h-3 w-3 text-[var(--fluent-success)]" aria-hidden="true" />
+                              <Check
+                                className="h-3 w-3 text-[var(--arena-green-3)]"
+                                aria-hidden="true"
+                              />
                               <span>Copied</span>
                             </>
                           ) : (
@@ -960,7 +1125,7 @@ export function PipelineLiveView({
                           Loading full trace payloads…
                         </div>
                       ) : (
-                        <pre className="font-mono text-[11px] leading-relaxed text-foreground bg-[var(--fluent-layer-1)] border border-border rounded-[6px] p-3 overflow-x-auto max-h-[320px] overflow-y-auto">
+                        <pre className="font-mono text-[11px] leading-relaxed text-foreground bg-[var(--arena-surface)] border border-[var(--arena-border)] rounded-[3px] p-3 overflow-x-auto max-h-[320px] overflow-y-auto">
                           {rawPayloadJson}
                         </pre>
                       )}
@@ -972,28 +1137,34 @@ export function PipelineLiveView({
                 <AnimatePresence initial={false}>
                   {expanded && (
                     <motion.div
-                      variants={disclosureFadeVariants}
-                      initial="initial"
-                      animate="animate"
+                      variants={settingsPanelVariants}
+                      initial="hidden"
+                      animate="visible"
                       exit="exit"
-                      className="border-t border-border p-4 space-y-4 bg-[var(--fluent-canvas)]/35"
+                      className="border-t border-[var(--arena-border)] p-4 space-y-4 bg-[var(--arena-bg)]"
                     >
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[12px]">
                         <div className="space-y-1">
-                          <div className="text-[11px] text-muted-foreground">Translated Container Path</div>
+                          <div className="text-[11px] text-muted-foreground">
+                            Translated Container Path
+                          </div>
                           <div className="font-mono text-[11.5px] text-foreground break-all">
                             {trace.file_path || trace.download_path || 'Pending *Arr import'}
                           </div>
-                          {trace.download_path && trace.file_path && trace.download_path !== trace.file_path && (
-                            <div className="font-mono text-[10.5px] text-muted-foreground break-all">
-                              Staging: {trace.download_path}
-                            </div>
-                          )}
+                          {trace.download_path &&
+                            trace.file_path &&
+                            trace.download_path !== trace.file_path && (
+                              <div className="font-mono text-[10.5px] text-muted-foreground break-all">
+                                Staging: {trace.download_path}
+                              </div>
+                            )}
                         </div>
 
                         <div className="space-y-1">
-                          <div className="text-[11px] text-muted-foreground">Verification &amp; Sync</div>
-                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 tabular-nums text-foreground">
+                          <div className="text-[11px] text-muted-foreground">
+                            Verification &amp; Sync
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 arena-tabular text-foreground">
                             <span>Trace #{trace.id}</span>
                             {trace.download_id && (
                               <>
@@ -1027,7 +1198,7 @@ export function PipelineLiveView({
                       )}
 
                       {detail?.remux_job && (
-                        <div className="text-[11.5px] text-muted-foreground border border-border rounded-[8px] p-3 flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                        <div className="text-[11.5px] text-muted-foreground border border-[var(--arena-border)] bg-[var(--arena-surface)] rounded-[3px] p-3 flex flex-wrap items-center justify-between gap-2 arena-tabular">
                           <span>
                             FFmpeg Stage:{' '}
                             <strong className="text-foreground">
@@ -1035,8 +1206,8 @@ export function PipelineLiveView({
                             </strong>
                           </span>
                           <span>
-                            Speed:{' '}
-                            <strong className="text-foreground">
+                            Speed / Throughput:{' '}
+                            <strong className="text-foreground font-mono">
                               {String(detail.remux_job.speed || '—')}
                             </strong>
                           </span>
@@ -1054,13 +1225,13 @@ export function PipelineLiveView({
                           <div className="text-[11px] font-medium text-muted-foreground">
                             Stage Timeline
                           </div>
-                          <div className="divide-y divide-border border border-border rounded-[8px] overflow-hidden">
+                          <div className="divide-y divide-[var(--arena-border)] border border-[var(--arena-border)] rounded-[3px] overflow-hidden">
                             {trace.stage_history.map((entry, idx) => {
                               const entryDur = formatDuration(entry.duration_sec);
                               return (
                                 <div
                                   key={`${trace.id}-st-${idx}`}
-                                  className="px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[11.5px] bg-[var(--fluent-layer-1)]"
+                                  className="px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[11.5px] bg-[var(--arena-surface)]"
                                 >
                                   <div className="flex flex-wrap items-center gap-2 min-w-0">
                                     <span className="font-medium text-foreground capitalize">
@@ -1072,7 +1243,7 @@ export function PipelineLiveView({
                                       </span>
                                     )}
                                   </div>
-                                  <div className="flex items-center gap-2 font-mono text-[11px] text-muted-foreground tabular-nums shrink-0">
+                                  <div className="flex items-center gap-2 font-mono text-[11px] text-muted-foreground arena-tabular shrink-0">
                                     {entryDur && <span>{entryDur}</span>}
                                     <span>{formatTime(entry.at)}</span>
                                   </div>
@@ -1084,12 +1255,12 @@ export function PipelineLiveView({
                       )}
 
                       {isStalled && trace.stage_reason && !trace.error_message && (
-                        <div className="p-3 rounded-[8px] border border-[var(--fluent-warning-border,var(--border))] bg-[var(--fluent-warning-surface,var(--fluent-layer-1))] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                          <div className="text-[12px] text-[var(--fluent-warning)] break-words">
+                        <div className="p-3 rounded-[3px] border border-[var(--arena-border-strong)] bg-[var(--arena-surface)] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="text-[12px] text-[var(--arena-alert)] break-words">
                             Stalled: {trace.stage_reason}
                           </div>
                           {trace.reconciled_at && (
-                            <span className="font-mono text-[11px] text-muted-foreground tabular-nums shrink-0">
+                            <span className="font-mono text-[11px] text-muted-foreground arena-tabular shrink-0">
                               Checked {formatTime(trace.reconciled_at)}
                             </span>
                           )}
@@ -1097,8 +1268,8 @@ export function PipelineLiveView({
                       )}
 
                       {trace.error_message && (
-                        <div className="p-3 rounded-[8px] border border-[var(--fluent-danger-border)] bg-[var(--fluent-danger-surface)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                          <div className="text-[12px] text-[var(--fluent-danger)] break-words">
+                        <div className="p-3 rounded-[3px] border border-[var(--arena-red-2)] bg-[var(--arena-red-1)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="text-[12px] text-[var(--arena-red-3)] break-words">
                             {trace.error_message}
                           </div>
                           {trace.video_file_id && (
@@ -1106,7 +1277,7 @@ export function PipelineLiveView({
                               type="button"
                               disabled={retryingId === trace.id}
                               onClick={() => void handleRetryTrace(trace)}
-                              className="fluent-btn-secondary min-h-[38px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+                              className="arena-btn-secondary min-h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
                             >
                               <RotateCw
                                 className={cn(

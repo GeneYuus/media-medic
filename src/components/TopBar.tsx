@@ -6,18 +6,27 @@ import {
   Radio,
   RefreshCw,
   Search,
+  Server,
   Sun,
   Sunrise,
   Sunset,
   X,
 } from 'lucide-react';
+import {AnimatePresence, motion} from 'motion/react';
 import {useEffect, useRef, useState, type FormEvent} from 'react';
 import type {ResolvedTheme, ThemeMode} from '../hooks/use-theme';
+import type {SseConnectionState} from '../hooks/usePipelineStream';
 import type {SyncStatusResponse, SystemInfoResponse} from '../lib/api';
+import {glassPopoverVariants} from '../lib/motion';
 import {cn} from '../lib/utils';
+import {
+  ARENA_NAV_ITEMS,
+  type HubSection,
+  type NavBadgeCounts,
+} from './ArenaShell';
 import {MmLogo} from './MmLogo';
 
-type OpenFlyout = 'jf' | 'radarr' | 'sonarr' | 'c4' | 'drives' | 'mobile' | 'theme' | null;
+type OpenFlyout = 'search' | 'status' | 'theme' | null;
 
 const THEME_CHOICES: Array<{
   id: ThemeMode;
@@ -26,9 +35,9 @@ const THEME_CHOICES: Array<{
   icon: typeof Sun;
 }> = [
   {id: 'light', label: 'Light', hint: 'Are.na crisp daylight', icon: Sun},
-  {id: 'dark', label: 'Dark', hint: 'Are.na neutral dark', icon: Moon},
+  {id: 'dark', label: 'Dark', hint: 'Are.na neutral obsidian', icon: Moon},
   {id: 'dawn', label: 'Dawn', hint: 'Warm morning paper', icon: Sunrise},
-  {id: 'dusk', label: 'Dusk', hint: 'Indigo evening studio', icon: Sunset},
+  {id: 'dusk', label: 'Dusk', hint: 'Deep twilight slate', icon: Sunset},
   {id: 'system', label: 'System', hint: 'Match OS preference', icon: Monitor},
   {id: 'twilight', label: 'Twilight', hint: 'Solar dawn/dusk cycle', icon: Sunrise},
 ];
@@ -39,6 +48,11 @@ export interface JellyfinDiagnosticNotice {
 }
 
 export interface TopBarProps {
+  activeSection: HubSection;
+  onSelectSection: (section: HubSection) => void;
+  badges: NavBadgeCounts;
+  gatekeeperDrift?: boolean;
+  sseState: SseConnectionState;
   searchQuery: string;
   onSearchChange: (next: string) => void;
   onInspectServerPath: (path: string) => Promise<void>;
@@ -66,13 +80,18 @@ function formatMicroGb(val: number | null | undefined, decimals = 1): string {
 function statusDotClass(
   state: 'connected' | 'unreachable' | 'not_configured' | 'unconfigured' | 'warning' | undefined,
 ): string {
-  if (state === 'connected') return 'bg-[var(--fluent-success)]';
-  if (state === 'warning') return 'bg-[var(--fluent-warning)]';
-  if (state === 'unreachable') return 'bg-[var(--fluent-danger)]';
-  return 'bg-muted-foreground/50';
+  if (state === 'connected') return 'bg-[var(--arena-green-3)]';
+  if (state === 'warning') return 'bg-[var(--arena-alert)]';
+  if (state === 'unreachable') return 'bg-[var(--arena-red-3)]';
+  return 'bg-[var(--arena-fg-subtle)]';
 }
 
 export function TopBar({
+  activeSection,
+  onSelectSection,
+  badges,
+  gatekeeperDrift = false,
+  sseState,
   searchQuery,
   onSearchChange,
   onInspectServerPath,
@@ -92,6 +111,13 @@ export function TopBar({
 }: TopBarProps) {
   const [openFlyout, setOpenFlyout] = useState<OpenFlyout>(null);
   const stripRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (openFlyout === 'search') {
+      window.setTimeout(() => searchInputRef.current?.focus(), 20);
+    }
+  }, [openFlyout]);
 
   useEffect(() => {
     if (!openFlyout) return;
@@ -122,7 +148,7 @@ export function TopBar({
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (looksLikeServerPath) {
-      void onInspectServerPath(trimmed);
+      void onInspectServerPath(trimmed).then(() => setOpenFlyout(null));
     }
   };
 
@@ -148,94 +174,302 @@ export function TopBar({
     (radarrStatus === 'connected' ? 1 : 0) +
     (sonarrStatus === 'connected' ? 1 : 0);
 
+  const activeNavLabel =
+    ARENA_NAV_ITEMS.find((item) => item.id === activeSection)?.label ?? 'Pipeline';
+
+  const sseDotColor =
+    sseState === 'live'
+      ? 'bg-[var(--arena-green-3)]'
+      : sseState === 'reconnecting'
+        ? 'bg-[var(--arena-alert)]'
+        : 'bg-[var(--arena-red-3)]';
+
+  const sseText =
+    sseState === 'live' ? 'Live' : sseState === 'reconnecting' ? 'Poll' : 'Off';
+
   return (
-    <header className="sticky top-0 z-30 fluent-acrylic-bar border-b border-border">
-      <div className="px-4 sm:px-6 lg:px-7 py-2 flex items-center justify-between gap-3 max-w-[1440px] mx-auto">
-        {/* Mobile Brand Lockup + Global Search / Quick Path Bar */}
-        <div className="flex items-center gap-2.5 flex-1 min-w-0 max-w-[460px]">
-          <span className="md:hidden shrink-0">
-            <MmLogo variant="mark" size={18} label="Media Medic" />
+    <header className="sticky top-0 z-30 arena-topbar">
+      <div className="w-full max-w-[1440px] mx-auto px-[var(--arena-topbar-px)] min-h-[48px] flex items-center justify-between gap-3">
+        {/* Left Zone: loc.al Monochrome Breadcrumb Navigation */}
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => onSelectSection('pipeline')}
+            className="inline-flex items-center gap-2 text-[13.5px] font-semibold tracking-tight text-[var(--arena-fg)] hover:opacity-80 arena-transition cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <MmLogo variant="mark" size={17} label="Media Medic" />
+            <span>media-medic</span>
+          </button>
+
+          <span className="text-[var(--arena-fg-subtle)] select-none shrink-0" aria-hidden="true">
+            /
           </span>
 
-          <form onSubmit={handleSubmit} className="relative flex-1 min-w-0 flex items-center">
-            <Search
-              className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-muted-foreground"
-              aria-hidden="true"
-            />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Filter library or paste /media/... path"
-              aria-label="Filter library or inspect server path"
-              className="fluent-input w-full h-[32px] pl-8 pr-18 text-[12.5px] placeholder:text-muted-foreground"
-            />
-            {searchQuery && (
-              <div className="absolute right-1.5 flex items-center gap-1">
-                {looksLikeServerPath && (
+          {/* Desktop & Tablet Breadcrumb Links (> 520px) */}
+          <nav
+            aria-label="Primary navigation"
+            className="hidden min-[521px]:flex items-center gap-1 overflow-x-auto"
+          >
+            {ARENA_NAV_ITEMS.map((item, idx) => {
+              const active = activeSection === item.id;
+              const count = item.badgeKey ? badges[item.badgeKey] : undefined;
+              const showDrift = item.id === 'doctor' && gatekeeperDrift;
+              return (
+                <div key={item.id} className="inline-flex items-center gap-1 shrink-0">
+                  {idx > 0 && (
+                    <span
+                      className="text-[var(--arena-border-strong)] select-none text-[12px] px-0.5"
+                      aria-hidden="true"
+                    >
+                      –
+                    </span>
+                  )}
                   <button
-                    type="submit"
-                    disabled={inspectingPath}
-                    className="fluent-btn-primary px-2 py-0.5 text-[11px] whitespace-nowrap cursor-pointer disabled:opacity-50"
+                    type="button"
+                    aria-current={active ? 'page' : undefined}
+                    onClick={() => onSelectSection(item.id)}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 px-1.5 py-1 rounded-[3px] text-[13px] whitespace-nowrap shrink-0 cursor-pointer arena-transition border-b',
+                      active
+                        ? 'text-[var(--arena-fg)] font-semibold border-[var(--arena-fg)] rounded-b-none'
+                        : 'text-[var(--arena-fg-muted)] hover:text-[var(--arena-fg)] border-transparent',
+                    )}
                   >
-                    {inspectingPath ? 'Probing…' : 'Inspect'}
+                    <span>{item.label}</span>
+                    {showDrift && (
+                      <span
+                        title="Gatekeeper drift detected"
+                        className="h-1.5 w-1.5 rounded-full bg-[var(--arena-alert)] shrink-0"
+                        aria-label="Gatekeeper drift"
+                      />
+                    )}
+                    {typeof count === 'number' && count > 0 && (
+                      <span className="arena-tabular text-[11px] text-[var(--arena-fg-muted)]">
+                        {count}
+                      </span>
+                    )}
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onSearchChange('')}
-                  aria-label="Clear search"
-                  className="p-1 text-muted-foreground hover:text-foreground rounded cursor-pointer"
-                >
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              </div>
-            )}
-          </form>
+                </div>
+              );
+            })}
+          </nav>
+
+          {/* Compact Mobile Active Section Breadcrumb (<= 520px) */}
+          <span className="min-[521px]:hidden text-[13px] font-medium text-[var(--arena-fg)] truncate">
+            {activeNavLabel}
+          </span>
         </div>
 
-        {/* Compact Single-Line Status Micro-Pills + Theme Toggle */}
+        {/* Right Zone: SSE Live Dot + Collapsible Search + Status Drawer + 4-Theme Switcher */}
         <div ref={stripRef} className="flex items-center gap-1.5 shrink-0">
-          {/* Desktop / Tablet Micro-Pills */}
-          <div className="hidden md:flex items-center gap-1.5">
-            {/* Jellyfin Pill */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => toggleFlyout('jf')}
-                aria-expanded={openFlyout === 'jf'}
-                data-open={openFlyout === 'jf' ? 'true' : 'false'}
-                title="Jellyfin status & quick refresh"
-                className="fluent-status-pill cursor-pointer"
-              >
+          {/* Live SSE Connection Indicator */}
+          <button
+            type="button"
+            onClick={() => onSelectSection('pipeline')}
+            title={`Pipeline SSE stream: ${sseText}`}
+            className="arena-status-trigger"
+          >
+            <span className={cn('h-[6px] w-[6px] rounded-full shrink-0', sseDotColor)} aria-hidden="true" />
+            <span className="hidden sm:inline">{sseText}</span>
+          </button>
+
+          {/* Collapsible Search & Path Inspector Trigger */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => toggleFlyout('search')}
+              aria-expanded={openFlyout === 'search'}
+              data-open={openFlyout === 'search' ? 'true' : 'false'}
+              aria-label="Filter library or inspect server path"
+              title="Filter library or inspect /media/... path"
+              className="arena-status-trigger px-2"
+            >
+              <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {searchQuery && (
+                <span className="hidden md:inline max-w-[96px] truncate text-[var(--arena-fg)]">
+                  {searchQuery}
+                </span>
+              )}
+            </button>
+
+            <AnimatePresence>
+              {openFlyout === 'search' && (
+                <motion.div
+                  variants={glassPopoverVariants}
+                  initial="hidden"
+                  animate="visible"
+                  exit="exit"
+                  role="dialog"
+                  aria-label="Library search and path inspector"
+                  className="arena-panel absolute right-0 mt-1.5 w-[310px] max-w-[calc(100vw-24px)] p-2.5 z-50 space-y-2"
+                >
+                  <div className="flex items-center justify-between text-[11px] text-[var(--arena-fg-muted)] border-b border-[var(--arena-border)] pb-1.5">
+                    <span className="font-semibold text-[var(--arena-fg)]">Filter &amp; Path Probe</span>
+                    <span>/media/ or /staging/</span>
+                  </div>
+                  <form onSubmit={handleSubmit} className="space-y-2">
+                    <div className="relative flex items-center">
+                      <Search
+                        className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--arena-fg-muted)]"
+                        aria-hidden="true"
+                      />
+                      <input
+                        ref={searchInputRef}
+                        type="text"
+                        value={searchQuery}
+                        onChange={(e) => onSearchChange(e.target.value)}
+                        placeholder="Filter library or paste /media/... path"
+                        aria-label="Filter library or inspect server path"
+                        className="arena-input w-full h-[34px] pl-8 pr-7 text-[12px]"
+                      />
+                      {searchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => onSearchChange('')}
+                          aria-label="Clear search"
+                          className="absolute right-1.5 p-1 text-[var(--arena-fg-muted)] hover:text-[var(--arena-fg)] cursor-pointer"
+                        >
+                          <X className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                    {looksLikeServerPath && (
+                      <button
+                        type="submit"
+                        disabled={inspectingPath}
+                        className="arena-btn-primary w-full min-h-[32px] px-3 text-[12px] cursor-pointer disabled:opacity-50"
+                      >
+                        {inspectingPath ? 'Probing Server Path…' : 'Inspect Server Path'}
+                      </button>
+                    )}
+                  </form>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+
+          {/* Consolidated Services & Storage Status Drawer Trigger */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => toggleFlyout('status')}
+              aria-expanded={openFlyout === 'status'}
+              data-open={openFlyout === 'status' ? 'true' : 'false'}
+              aria-label="Service status, drives, and quick actions"
+              title="Jellyfin, Radarr, Sonarr, Control4, and storage headroom"
+              className="arena-status-trigger"
+            >
+              <Server className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="arena-tabular">
+                {connectedCount}/3
+                <span className="hidden lg:inline text-[var(--arena-fg-muted)]">
+                  {' '}· D:{formatMicroGb(dDriveFree, 0)} · C:{formatMicroGb(cDriveFree, 0)}
+                </span>
+              </span>
+              {(c4Dirty || drivesWarning || jfScanning) && (
                 <span
                   className={cn(
                     'h-[6px] w-[6px] rounded-full shrink-0',
-                    statusDotClass(jfStatus),
+                    c4Dirty || drivesWarning
+                      ? 'bg-[var(--arena-alert)]'
+                      : 'bg-[var(--arena-green-3)]',
                   )}
                   aria-hidden="true"
                 />
-                <span>{jfScanning ? 'JF · Scan' : 'JF'}</span>
-              </button>
+              )}
+            </button>
 
-              {openFlyout === 'jf' && (
-                <div
+            <AnimatePresence>
+              {openFlyout === 'status' && (
+                <motion.div
+                  variants={glassPopoverVariants}
+                  initial="hidden"
+                  animate="visible"
+                  exit="exit"
                   role="dialog"
-                  aria-label="Jellyfin status and actions"
-                  className="fluent-acrylic fluent-flyout-in absolute right-0 mt-1.5 w-[248px] rounded-[11px] p-2 z-50 space-y-1.5"
+                  aria-label="Service status and quick actions"
+                  className="arena-panel absolute right-0 mt-1.5 w-[280px] max-w-[calc(100vw-24px)] p-3 z-50 space-y-2.5 text-[12px]"
                 >
-                  <div className="px-2 py-1 border-b border-border flex items-center justify-between text-[11px]">
-                    <span className="font-semibold text-foreground">Jellyfin</span>
-                    <span className="text-muted-foreground capitalize fluent-tabular">
-                      {jfScanning
-                        ? syncStatus?.jellyfin_scan_progress_pct != null
-                          ? `Scanning ${syncStatus.jellyfin_scan_progress_pct.toFixed(0)}%`
-                          : 'Scanning'
-                        : syncStatus?.jellyfin_scan_state === 'Unauthorized'
-                          ? 'Auth Error'
-                          : jfStatus || 'unknown'}
+                  <div className="flex items-center justify-between border-b border-[var(--arena-border)] pb-1.5">
+                    <span className="font-semibold text-[var(--arena-fg)]">Stack &amp; Storage</span>
+                    <span className="text-[11px] text-[var(--arena-fg-muted)] arena-tabular">
+                      {connectedCount}/3 online
                     </span>
                   </div>
+
+                  {/* Service Matrix */}
+                  <div className="grid grid-cols-2 gap-1.5 text-[11.5px]">
+                    <div className="flex items-center justify-between px-2 py-1 rounded-[3px] bg-[var(--arena-surface)] border border-[var(--arena-border)]">
+                      <span className="flex items-center gap-1.5 text-[var(--arena-fg)]">
+                        <span className={cn('h-1.5 w-1.5 rounded-full', statusDotClass(jfStatus))} />
+                        Jellyfin
+                      </span>
+                      <span className="text-[10.5px] text-[var(--arena-fg-muted)] arena-tabular">
+                        {jfScanning
+                          ? syncStatus?.jellyfin_scan_progress_pct != null
+                            ? `${syncStatus.jellyfin_scan_progress_pct.toFixed(0)}%`
+                            : 'Scan'
+                          : jfStatus === 'connected'
+                            ? 'OK'
+                            : jfStatus || '—'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between px-2 py-1 rounded-[3px] bg-[var(--arena-surface)] border border-[var(--arena-border)]">
+                      <span className="flex items-center gap-1.5 text-[var(--arena-fg)]">
+                        <span className={cn('h-1.5 w-1.5 rounded-full', statusDotClass(radarrStatus))} />
+                        Radarr
+                      </span>
+                      <span className="text-[10.5px] text-[var(--arena-fg-muted)]">
+                        {radarrStatus === 'connected' ? 'OK' : radarrStatus || '—'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between px-2 py-1 rounded-[3px] bg-[var(--arena-surface)] border border-[var(--arena-border)]">
+                      <span className="flex items-center gap-1.5 text-[var(--arena-fg)]">
+                        <span className={cn('h-1.5 w-1.5 rounded-full', statusDotClass(sonarrStatus))} />
+                        Sonarr
+                      </span>
+                      <span className="text-[10.5px] text-[var(--arena-fg-muted)]">
+                        {sonarrStatus === 'connected' ? 'OK' : sonarrStatus || '—'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between px-2 py-1 rounded-[3px] bg-[var(--arena-surface)] border border-[var(--arena-border)]">
+                      <span className="flex items-center gap-1.5 text-[var(--arena-fg)]">
+                        <span
+                          className={cn(
+                            'h-1.5 w-1.5 rounded-full',
+                            statusDotClass(c4Dirty ? 'warning' : 'connected'),
+                          )}
+                        />
+                        Control4
+                      </span>
+                      <span
+                        className={cn(
+                          'text-[10.5px] arena-tabular',
+                          c4Dirty ? 'text-[var(--arena-alert)] font-medium' : 'text-[var(--arena-fg-muted)]',
+                        )}
+                      >
+                        {c4Dirty ? `${c4Pending || 1} dirty` : 'Synced'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Drive Headroom */}
+                  <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-[3px] bg-[var(--arena-surface)] border border-[var(--arena-border)] text-[11px] arena-tabular">
+                    <span className="inline-flex items-center gap-1.5 text-[var(--arena-fg-muted)]">
+                      <HardDrive className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>/media</span>
+                      <strong className={cn('font-semibold', dLow ? 'text-[var(--arena-alert)]' : 'text-[var(--arena-fg)]')}>
+                        {dDriveFree != null ? `${dDriveFree.toFixed(1)} GB` : '—'}
+                      </strong>
+                    </span>
+                    <span className="text-[var(--arena-fg-muted)]">
+                      /staging{' '}
+                      <strong className={cn('font-semibold', cLow ? 'text-[var(--arena-alert)]' : 'text-[var(--arena-fg)]')}>
+                        {cDriveFree != null ? `${cDriveFree.toFixed(1)} GB` : '—'}
+                      </strong>
+                    </span>
+                  </div>
+
                   {(jellyfinDiagnostic || syncStatus?.jellyfin_error) && (
                     <p
                       role={
@@ -245,468 +479,161 @@ export function TopBar({
                           : 'status'
                       }
                       className={cn(
-                        'px-2 py-1 text-[11px] leading-snug rounded-[6px] break-words',
+                        'px-2 py-1.5 text-[11px] leading-snug rounded-[3px] border break-words',
                         jellyfinDiagnostic
                           ? jellyfinDiagnostic.tone === 'danger'
-                            ? 'text-[var(--fluent-danger)] bg-[var(--fluent-danger)]/10'
+                            ? 'text-[var(--arena-red-3)] bg-[var(--arena-red-1)] border-[var(--arena-red-2)]'
                             : jellyfinDiagnostic.tone === 'success'
-                              ? 'text-[var(--fluent-success)] bg-[var(--fluent-success)]/10'
-                              : 'text-muted-foreground bg-[var(--fluent-layer-1-hover)]'
-                          : 'text-[var(--fluent-danger)] bg-[var(--fluent-danger)]/10',
+                              ? 'text-[var(--arena-green-3)] bg-[var(--arena-green-1)] border-[var(--arena-green-2)]'
+                              : 'text-[var(--arena-fg-muted)] bg-[var(--arena-surface)] border-[var(--arena-border)]'
+                          : 'text-[var(--arena-red-3)] bg-[var(--arena-red-1)] border-[var(--arena-red-2)]',
                       )}
                     >
                       {jellyfinDiagnostic?.text || syncStatus?.jellyfin_error}
                     </p>
                   )}
-                  <button
-                    type="button"
-                    disabled={refreshingJellyfin}
-                    onClick={() => onRefreshJellyfin('music')}
-                    className="w-full text-left px-2.5 py-1.5 text-[12px] rounded-[6px] text-foreground hover:bg-[var(--fluent-layer-1-hover)] cursor-pointer flex items-center justify-between disabled:opacity-50"
-                  >
-                    <span>Refresh Music</span>
-                    <RefreshCw
-                      className={cn(
-                        'h-3 w-3 text-muted-foreground',
-                        refreshingJellyfin && 'animate-spin',
-                      )}
-                      aria-hidden="true"
-                    />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={refreshingJellyfin}
-                    onClick={() => onRefreshJellyfin('video')}
-                    className="w-full text-left px-2.5 py-1.5 text-[12px] rounded-[6px] text-foreground hover:bg-[var(--fluent-layer-1-hover)] cursor-pointer flex items-center justify-between disabled:opacity-50"
-                  >
-                    <span>Refresh Movies &amp; TV</span>
-                    <RefreshCw
-                      className={cn(
-                        'h-3 w-3 text-muted-foreground',
-                        refreshingJellyfin && 'animate-spin',
-                      )}
-                      aria-hidden="true"
-                    />
-                  </button>
-                </div>
-              )}
-            </div>
 
-            {/* Radarr Pill */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => toggleFlyout('radarr')}
-                aria-expanded={openFlyout === 'radarr'}
-                data-open={openFlyout === 'radarr' ? 'true' : 'false'}
-                title="Radarr status & sync"
-                className="fluent-status-pill cursor-pointer"
-              >
-                <span
-                  className={cn(
-                    'h-[6px] w-[6px] rounded-full shrink-0',
-                    statusDotClass(radarrStatus),
-                  )}
-                  aria-hidden="true"
-                />
-                <span>Radarr</span>
-              </button>
-
-              {openFlyout === 'radarr' && (
-                <div
-                  role="dialog"
-                  aria-label="Radarr status and sync"
-                  className="fluent-acrylic fluent-flyout-in absolute right-0 mt-1.5 w-[216px] rounded-[11px] p-2 z-50 space-y-1.5"
-                >
-                  <div className="px-2 py-1 border-b border-border flex items-center justify-between text-[11px]">
-                    <span className="font-semibold text-foreground">Radarr</span>
-                    <span className="text-muted-foreground capitalize">
-                      {radarrStatus || 'unknown'}
-                    </span>
-                  </div>
-                  {systemInfo?.integrations.radarr.detail && (
-                    <p className="px-2 text-[11px] text-muted-foreground leading-snug">
-                      {systemInfo.integrations.radarr.detail}
-                    </p>
-                  )}
-                  <button
-                    type="button"
-                    disabled={syncingArr}
-                    onClick={() => {
-                      setOpenFlyout(null);
-                      onSyncArr();
-                    }}
-                    className="w-full text-left px-2.5 py-1.5 text-[12px] rounded-[6px] text-foreground hover:bg-[var(--fluent-layer-1-hover)] cursor-pointer flex items-center justify-between disabled:opacity-50"
-                  >
-                    <span>{syncingArr ? 'Syncing Arr…' : 'Sync Radarr & Sonarr'}</span>
-                    <RefreshCw
-                      className={cn('h-3 w-3 text-muted-foreground', syncingArr && 'animate-spin')}
-                      aria-hidden="true"
-                    />
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Sonarr Pill */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => toggleFlyout('sonarr')}
-                aria-expanded={openFlyout === 'sonarr'}
-                data-open={openFlyout === 'sonarr' ? 'true' : 'false'}
-                title="Sonarr status & sync"
-                className="fluent-status-pill cursor-pointer"
-              >
-                <span
-                  className={cn(
-                    'h-[6px] w-[6px] rounded-full shrink-0',
-                    statusDotClass(sonarrStatus),
-                  )}
-                  aria-hidden="true"
-                />
-                <span>Sonarr</span>
-              </button>
-
-              {openFlyout === 'sonarr' && (
-                <div
-                  role="dialog"
-                  aria-label="Sonarr status and sync"
-                  className="fluent-acrylic fluent-flyout-in absolute right-0 mt-1.5 w-[216px] rounded-[11px] p-2 z-50 space-y-1.5"
-                >
-                  <div className="px-2 py-1 border-b border-border flex items-center justify-between text-[11px]">
-                    <span className="font-semibold text-foreground">Sonarr</span>
-                    <span className="text-muted-foreground capitalize">
-                      {sonarrStatus || 'unknown'}
-                    </span>
-                  </div>
-                  {systemInfo?.integrations.sonarr.detail && (
-                    <p className="px-2 text-[11px] text-muted-foreground leading-snug">
-                      {systemInfo.integrations.sonarr.detail}
-                    </p>
-                  )}
-                  <button
-                    type="button"
-                    disabled={syncingArr}
-                    onClick={() => {
-                      setOpenFlyout(null);
-                      onSyncArr();
-                    }}
-                    className="w-full text-left px-2.5 py-1.5 text-[12px] rounded-[6px] text-foreground hover:bg-[var(--fluent-layer-1-hover)] cursor-pointer flex items-center justify-between disabled:opacity-50"
-                  >
-                    <span>{syncingArr ? 'Syncing Arr…' : 'Sync Radarr & Sonarr'}</span>
-                    <RefreshCw
-                      className={cn('h-3 w-3 text-muted-foreground', syncingArr && 'animate-spin')}
-                      aria-hidden="true"
-                    />
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Control4 Pill */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => toggleFlyout('c4')}
-                aria-expanded={openFlyout === 'c4'}
-                data-open={openFlyout === 'c4' ? 'true' : 'false'}
-                data-tone={c4Dirty ? 'warning' : undefined}
-                title="Control4 Music DB status & actions"
-                className="fluent-status-pill cursor-pointer"
-              >
-                <span
-                  className={cn(
-                    'h-[6px] w-[6px] rounded-full shrink-0',
-                    statusDotClass(c4Dirty ? 'warning' : 'connected'),
-                  )}
-                  aria-hidden="true"
-                />
-                <span className="fluent-tabular">
-                  {c4Dirty ? `C4 (${c4Pending || 1})` : 'C4'}
-                </span>
-              </button>
-
-              {openFlyout === 'c4' && (
-                <div
-                  role="dialog"
-                  aria-label="Control4 status and actions"
-                  className="fluent-acrylic fluent-flyout-in absolute right-0 mt-1.5 w-[238px] rounded-[11px] p-2 z-50 space-y-1.5"
-                >
-                  <div className="px-2 py-1 border-b border-border flex items-center justify-between text-[11px]">
-                    <span className="font-semibold text-foreground">Control4 SMB</span>
-                    <span
-                      className={cn(
-                        'fluent-tabular font-medium',
-                        c4Dirty ? 'text-[var(--fluent-warning)]' : 'text-[var(--fluent-success)]',
-                      )}
+                  {/* Quick Actions */}
+                  <div className="space-y-1 pt-1.5 border-t border-[var(--arena-border)]">
+                    <button
+                      type="button"
+                      disabled={refreshingJellyfin}
+                      onClick={() => {
+                        setOpenFlyout(null);
+                        onRefreshJellyfin('video');
+                      }}
+                      className="arena-btn-ghost w-full justify-between px-2 py-1.5 text-[12px] flex items-center cursor-pointer disabled:opacity-50"
                     >
-                      {c4Dirty ? `${c4Pending || 1} pending` : 'Synced'}
-                    </span>
+                      <span>Refresh Jellyfin Movies &amp; TV</span>
+                      <RefreshCw
+                        className={cn('h-3 w-3 text-[var(--arena-fg-muted)]', refreshingJellyfin && 'animate-spin')}
+                        aria-hidden="true"
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={refreshingJellyfin}
+                      onClick={() => {
+                        setOpenFlyout(null);
+                        onRefreshJellyfin('music');
+                      }}
+                      className="arena-btn-ghost w-full justify-between px-2 py-1.5 text-[12px] flex items-center cursor-pointer disabled:opacity-50"
+                    >
+                      <span>Refresh Jellyfin Music</span>
+                      <RefreshCw
+                        className={cn('h-3 w-3 text-[var(--arena-fg-muted)]', refreshingJellyfin && 'animate-spin')}
+                        aria-hidden="true"
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={syncingArr}
+                      onClick={() => {
+                        setOpenFlyout(null);
+                        onSyncArr();
+                      }}
+                      className="arena-btn-ghost w-full justify-between px-2 py-1.5 text-[12px] flex items-center cursor-pointer disabled:opacity-50"
+                    >
+                      <span>{syncingArr ? 'Syncing Arr…' : 'Sync Radarr & Sonarr'}</span>
+                      <RefreshCw
+                        className={cn('h-3 w-3 text-[var(--arena-fg-muted)]', syncingArr && 'animate-spin')}
+                        aria-hidden="true"
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={markingControl4}
+                      onClick={() => {
+                        setOpenFlyout(null);
+                        onRebuildControl4();
+                      }}
+                      className="arena-btn-ghost w-full justify-between px-2 py-1.5 text-[12px] flex items-center cursor-pointer disabled:opacity-50"
+                    >
+                      <span>Rebuild Control4 DB</span>
+                      <Radio className="h-3 w-3 text-[var(--arena-fg)]" aria-hidden="true" />
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    disabled={markingControl4}
-                    onClick={() => {
-                      setOpenFlyout(null);
-                      onRebuildControl4();
-                    }}
-                    className="w-full text-left px-2.5 py-1.5 text-[12px] rounded-[6px] text-foreground hover:bg-[var(--fluent-layer-1-hover)] cursor-pointer flex items-center justify-between disabled:opacity-50"
-                  >
-                    <span>Rebuild Control4 DB</span>
-                    <Radio className="h-3.5 w-3.5 text-[var(--fluent-accent)]" aria-hidden="true" />
-                  </button>
-                </div>
+                </motion.div>
               )}
-            </div>
-
-            {/* Drive Headroom Micro-Pill */}
-            <div className="relative hidden lg:block">
-              <button
-                type="button"
-                onClick={() => toggleFlyout('drives')}
-                aria-expanded={openFlyout === 'drives'}
-                data-open={openFlyout === 'drives' ? 'true' : 'false'}
-                data-tone={drivesWarning ? 'warning' : undefined}
-                title="Drive headroom breakdown"
-                className="fluent-status-pill fluent-tabular cursor-pointer"
-              >
-                <HardDrive className="h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
-                <span>
-                  /media {formatMicroGb(dDriveFree)} · /staging {formatMicroGb(cDriveFree)}
-                </span>
-              </button>
-
-              {openFlyout === 'drives' && (
-                <div
-                  role="dialog"
-                  aria-label="Storage headroom details"
-                  className="fluent-acrylic fluent-flyout-in absolute right-0 mt-1.5 w-[240px] rounded-[11px] p-2.5 z-50 space-y-2 text-[12px]"
-                >
-                  <div className="flex items-center justify-between border-b border-border pb-1.5">
-                    <span className="font-semibold text-foreground text-[11px]">Storage Headroom</span>
-                    <span className="text-[10px] text-muted-foreground">Live Free Space</span>
-                  </div>
-                  <div className="space-y-1.5 text-[12px]">
-                    <div className="flex items-center justify-between">
-                      <span className="text-muted-foreground font-mono text-[11px]">/media</span>
-                      <span
-                        className={cn(
-                          'fluent-tabular font-medium',
-                          dLow ? 'text-[var(--fluent-warning)]' : 'text-foreground',
-                        )}
-                      >
-                        {dDriveFree !== null && dDriveFree !== undefined
-                          ? `${dDriveFree.toFixed(1)} GB`
-                          : '—'}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-muted-foreground font-mono text-[11px]">/staging</span>
-                      <span
-                        className={cn(
-                          'fluent-tabular font-medium',
-                          cLow ? 'text-[var(--fluent-warning)]' : 'text-foreground',
-                        )}
-                      >
-                        {cDriveFree !== null && cDriveFree !== undefined
-                          ? `${cDriveFree.toFixed(1)} GB`
-                          : '—'}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
+            </AnimatePresence>
           </div>
 
-          {/* Mobile Consolidated Summary Pill (<= 768px) */}
-          <div className="relative md:hidden">
-            <button
-              type="button"
-              onClick={() => toggleFlyout('mobile')}
-              aria-expanded={openFlyout === 'mobile'}
-              data-open={openFlyout === 'mobile' ? 'true' : 'false'}
-              data-tone={c4Dirty || drivesWarning ? 'warning' : undefined}
-              aria-label="Service status and quick actions"
-              className="fluent-status-pill fluent-tabular cursor-pointer"
-            >
-              <span
-                className={cn(
-                  'h-[6px] w-[6px] rounded-full shrink-0',
-                  connectedCount === 3
-                    ? 'bg-[var(--fluent-success)]'
-                    : connectedCount > 0
-                      ? 'bg-[var(--fluent-warning)]'
-                      : 'bg-[var(--fluent-danger)]',
-                )}
-                aria-hidden="true"
-              />
-              <span>
-                {connectedCount}/3 · {formatMicroGb(dDriveFree, 0)}
-              </span>
-            </button>
-
-            {openFlyout === 'mobile' && (
-              <div
-                role="dialog"
-                aria-label="Service status and quick actions"
-                className="fluent-acrylic fluent-flyout-in absolute right-0 mt-1.5 w-[252px] rounded-[12px] p-2.5 z-50 space-y-2 text-[12px]"
-              >
-                <div className="grid grid-cols-2 gap-1.5 pb-2 border-b border-border text-[11px]">
-                  <div className="flex items-center gap-1.5">
-                    <span className={cn('h-1.5 w-1.5 rounded-full', statusDotClass(jfStatus))} />
-                    <span className="text-foreground">Jellyfin</span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <span className={cn('h-1.5 w-1.5 rounded-full', statusDotClass(radarrStatus))} />
-                    <span className="text-foreground">Radarr</span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <span className={cn('h-1.5 w-1.5 rounded-full', statusDotClass(sonarrStatus))} />
-                    <span className="text-foreground">Sonarr</span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <span
-                      className={cn(
-                        'h-1.5 w-1.5 rounded-full',
-                        statusDotClass(c4Dirty ? 'warning' : 'connected'),
-                      )}
-                    />
-                    <span className="text-foreground fluent-tabular">
-                      {c4Dirty ? `C4 (${c4Pending || 1})` : 'C4 Synced'}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between text-[11px] text-muted-foreground fluent-tabular px-1">
-                  <span>/media: {formatMicroGb(dDriveFree)}</span>
-                  <span>/staging: {formatMicroGb(cDriveFree)}</span>
-                </div>
-
-                <div className="space-y-1 pt-1 border-t border-border">
-                  <button
-                    type="button"
-                    disabled={refreshingJellyfin}
-                    onClick={() => {
-                      setOpenFlyout(null);
-                      onRefreshJellyfin('music');
-                    }}
-                    className="w-full text-left px-2.5 py-1.5 rounded-[6px] text-foreground hover:bg-[var(--fluent-layer-1-hover)] cursor-pointer flex items-center justify-between"
-                  >
-                    <span>Refresh Jellyfin Music</span>
-                    <RefreshCw className="h-3 w-3 text-muted-foreground" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={refreshingJellyfin}
-                    onClick={() => {
-                      setOpenFlyout(null);
-                      onRefreshJellyfin('video');
-                    }}
-                    className="w-full text-left px-2.5 py-1.5 rounded-[6px] text-foreground hover:bg-[var(--fluent-layer-1-hover)] cursor-pointer flex items-center justify-between"
-                  >
-                    <span>Refresh Jellyfin Video</span>
-                    <RefreshCw className="h-3 w-3 text-muted-foreground" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={syncingArr}
-                    onClick={() => {
-                      setOpenFlyout(null);
-                      onSyncArr();
-                    }}
-                    className="w-full text-left px-2.5 py-1.5 rounded-[6px] text-foreground hover:bg-[var(--fluent-layer-1-hover)] cursor-pointer flex items-center justify-between"
-                  >
-                    <span>Sync Radarr / Sonarr</span>
-                    <RefreshCw className="h-3 w-3 text-muted-foreground" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={markingControl4}
-                    onClick={() => {
-                      setOpenFlyout(null);
-                      onRebuildControl4();
-                    }}
-                    className="w-full text-left px-2.5 py-1.5 rounded-[6px] text-foreground hover:bg-[var(--fluent-layer-1-hover)] cursor-pointer flex items-center justify-between"
-                  >
-                    <span>Rebuild Control4 DB</span>
-                    <Radio className="h-3 w-3 text-[var(--fluent-accent)]" />
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Are.na 4-Theme + System/Twilight Switcher */}
+          {/* 4-Theme + System/Twilight Switcher (mm-theme) */}
           <div className="relative">
             <button
               type="button"
               onClick={() => toggleFlyout('theme')}
               aria-expanded={openFlyout === 'theme'}
+              data-open={openFlyout === 'theme' ? 'true' : 'false'}
               aria-label={`Theme: ${themeMode} (active ${resolvedTheme})`}
               title={`Theme: ${themeMode} (${resolvedTheme})`}
-              className="fluent-btn-secondary h-[30px] w-[30px] inline-flex items-center justify-center shrink-0 cursor-pointer"
+              className="arena-status-trigger px-2"
             >
               {resolvedTheme === 'dark' ? (
-                <Moon className="h-3.5 w-3.5 text-foreground" aria-hidden="true" />
+                <Moon className="h-3.5 w-3.5 text-[var(--arena-fg)]" aria-hidden="true" />
               ) : resolvedTheme === 'dusk' ? (
-                <Sunset className="h-3.5 w-3.5 text-foreground" aria-hidden="true" />
+                <Sunset className="h-3.5 w-3.5 text-[var(--arena-fg)]" aria-hidden="true" />
               ) : resolvedTheme === 'dawn' ? (
-                <Sunrise className="h-3.5 w-3.5 text-foreground" aria-hidden="true" />
+                <Sunrise className="h-3.5 w-3.5 text-[var(--arena-fg)]" aria-hidden="true" />
               ) : (
-                <Sun className="h-3.5 w-3.5 text-foreground" aria-hidden="true" />
+                <Sun className="h-3.5 w-3.5 text-[var(--arena-fg)]" aria-hidden="true" />
               )}
             </button>
 
-            {openFlyout === 'theme' && (
-              <div
-                role="dialog"
-                aria-label="Select theme palette"
-                className="fluent-acrylic fluent-flyout-in absolute right-0 mt-1.5 w-[216px] rounded-[11px] p-1.5 z-50 space-y-0.5"
-              >
-                <div className="px-2 py-1 border-b border-border flex items-center justify-between text-[11px]">
-                  <span className="font-semibold text-foreground">Appearance</span>
-                  <span className="text-muted-foreground capitalize">{resolvedTheme}</span>
-                </div>
-                {THEME_CHOICES.map((choice) => {
-                  const Icon = choice.icon;
-                  const selected = themeMode === choice.id;
-                  return (
-                    <button
-                      key={choice.id}
-                      type="button"
-                      onClick={() => {
-                        onSelectTheme(choice.id);
-                        setOpenFlyout(null);
-                      }}
-                      className={cn(
-                        'w-full text-left px-2 py-1.5 rounded-[6px] flex items-center justify-between gap-2 text-[12px] transition-colors cursor-pointer',
-                        selected
-                          ? 'bg-[var(--fluent-accent-surface)] text-foreground font-medium'
-                          : 'text-foreground hover:bg-[var(--fluent-layer-1-hover)]',
-                      )}
-                    >
-                      <span className="flex items-center gap-2 min-w-0">
-                        <Icon className="h-3.5 w-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
-                        <span className="min-w-0">
-                          <span className="block leading-tight">{choice.label}</span>
-                          <span className="block text-[10px] text-muted-foreground truncate">
-                            {choice.hint}
+            <AnimatePresence>
+              {openFlyout === 'theme' && (
+                <motion.div
+                  variants={glassPopoverVariants}
+                  initial="hidden"
+                  animate="visible"
+                  exit="exit"
+                  role="dialog"
+                  aria-label="Select theme palette"
+                  className="arena-panel absolute right-0 mt-1.5 w-[220px] p-1.5 z-50 space-y-0.5"
+                >
+                  <div className="px-2 py-1 border-b border-[var(--arena-border)] flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-[var(--arena-fg)]">Palette</span>
+                    <span className="text-[var(--arena-fg-muted)] capitalize">{resolvedTheme}</span>
+                  </div>
+                  {THEME_CHOICES.map((choice) => {
+                    const Icon = choice.icon;
+                    const selected = themeMode === choice.id;
+                    return (
+                      <button
+                        key={choice.id}
+                        type="button"
+                        onClick={() => {
+                          onSelectTheme(choice.id);
+                          setOpenFlyout(null);
+                        }}
+                        className={cn(
+                          'w-full text-left px-2 py-1.5 rounded-[3px] flex items-center justify-between gap-2 text-[12px] arena-transition cursor-pointer',
+                          selected
+                            ? 'bg-[var(--arena-surface-subtle)] text-[var(--arena-fg)] font-medium'
+                            : 'text-[var(--arena-fg)] hover:bg-[var(--arena-surface-hover)]',
+                        )}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <Icon
+                            className="h-3.5 w-3.5 text-[var(--arena-fg-muted)] shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span className="min-w-0">
+                            <span className="block leading-tight">{choice.label}</span>
+                            <span className="block text-[10px] text-[var(--arena-fg-muted)] truncate">
+                              {choice.hint}
+                            </span>
                           </span>
                         </span>
-                      </span>
-                      {selected && (
-                        <Check
-                          className="h-3.5 w-3.5 text-[var(--fluent-accent)] shrink-0"
-                          aria-hidden="true"
-                        />
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+                        {selected && (
+                          <Check className="h-3.5 w-3.5 text-[var(--arena-fg)] shrink-0" aria-hidden="true" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
         </div>
       </div>

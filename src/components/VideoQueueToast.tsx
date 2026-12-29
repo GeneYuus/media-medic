@@ -1,5 +1,7 @@
 import {memo, useEffect, useRef, useState} from 'react';
 import {Check, Film, Play, RefreshCw} from 'lucide-react';
+import {AnimatePresence, motion} from 'motion/react';
+import {glassToastVariants} from '../lib/motion';
 
 interface RawVideoJob {
   id: number;
@@ -35,7 +37,6 @@ interface QueuedGroup {
 const BASE_POLL_MS = 3000;
 const MAX_BACKOFF_MS = 30000;
 const COMPLETE_PILL_MS = 4500;
-const EXIT_MS = 160;
 const FINALIZING_STAGES = new Set(['swapping', 'backing_up', 'verifying', 'notifying', 'finalizing']);
 
 function normalizeJobs(items: RawVideoJob[]): NormalizedJob[] {
@@ -103,29 +104,6 @@ const ElapsedTimer = memo(function ElapsedTimer({startedAt}: {startedAt: number}
   }, [startedAt]);
   return <span className="tabular-nums">Elapsed {formatDuration(sec)}</span>;
 });
-
-function usePresence<T>(value: T | null, exitMs = EXIT_MS) {
-  const isPresent = value !== null;
-  const [mounted, setMounted] = useState(isPresent);
-  const lastRef = useRef<T | null>(value);
-  if (isPresent) lastRef.current = value;
-  useEffect(() => {
-    if (isPresent) {
-      setMounted(true);
-      return;
-    }
-    const reduced =
-      typeof window !== 'undefined' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reduced || exitMs <= 0) {
-      setMounted(false);
-      return;
-    }
-    const tid = setTimeout(() => setMounted(false), exitMs);
-    return () => clearTimeout(tid);
-  }, [isPresent, exitMs]);
-  return {mounted, exiting: mounted && !isPresent, display: isPresent ? value : lastRef.current};
-}
 
 export function VideoQueueToast() {
   const [activeJobs, setActiveJobs] = useState<NormalizedJob[]>([]);
@@ -256,197 +234,203 @@ export function VideoQueueToast() {
     };
   }, []);
 
-  const payload = activeJobs.length > 0 || doneBanner ? {activeJobs, doneBanner} : null;
-  const {mounted, exiting, display} = usePresence(payload, EXIT_MS);
-  if (!mounted || !display) return null;
-
-  const running = display.activeJobs.filter((j) => j.status === 'running');
-  const queued = display.activeJobs.filter((j) => j.status === 'queued');
+  const showToast = activeJobs.length > 0 || doneBanner !== null;
+  const running = activeJobs.filter((j) => j.status === 'running');
+  const queued = activeJobs.filter((j) => j.status === 'queued');
   const groups = groupQueued(queued);
   const visibleGroups = showAllQueued ? groups : groups.slice(0, 4);
   const hiddenGroups = groups.length - visibleGroups.length;
 
   return (
-    <section
-      role="region"
-      aria-label="Video remux queue"
-      onMouseEnter={() => {
-        pausedRef.current = true;
-      }}
-      onMouseLeave={() => {
-        pausedRef.current = false;
-        if (doneBanner) startDoneTimer();
-      }}
-      className={`pointer-events-auto w-full ${exiting ? 'fluent-toast-exit' : 'fluent-toast-enter'}`}
-    >
-      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
-        {announcement}
-      </div>
-
-      {display.activeJobs.length === 0 && display.doneBanner ? (
-        <div className="fluent-liquid-glass flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-foreground">
-          <div className="flex items-center gap-2 min-w-0">
-            <Check className="h-4 w-4 text-emerald-800 dark:text-emerald-400 shrink-0" />
-            <span className="text-[12px] font-medium truncate">
-              {display.doneBanner.failed > 0
-                ? `Queue finished (${display.doneBanner.done} done, ${display.doneBanner.failed} failed)`
-                : 'All remux jobs complete'}
-            </span>
+    <AnimatePresence>
+      {showToast && (
+        <motion.section
+          key="video-queue-toast"
+          role="region"
+          aria-label="Video remux queue"
+          variants={glassToastVariants}
+          initial="hidden"
+          animate="visible"
+          exit="exit"
+          onMouseEnter={() => {
+            pausedRef.current = true;
+          }}
+          onMouseLeave={() => {
+            pausedRef.current = false;
+            if (doneBanner) startDoneTimer();
+          }}
+          className="pointer-events-auto w-full"
+        >
+          <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+            {announcement}
           </div>
-          <button
-            type="button"
-            onClick={() => setDoneBanner(null)}
-            aria-label="Dismiss completion notice"
-            className="text-[11px] text-muted-foreground hover:text-foreground px-1.5 py-0.5 rounded fluent-transition"
-          >
-            Dismiss
-          </button>
-        </div>
-      ) : (
-        <div className="fluent-liquid-glass rounded-xl text-foreground overflow-hidden">
-          <button
-            type="button"
-            aria-expanded={!collapsed}
-            aria-controls="mm-video-queue-body"
-            onClick={() => setCollapsed((v) => !v)}
-            className="w-full flex items-center justify-between px-3.5 py-2.5 text-left hover:bg-[var(--fluent-layer-1-hover)] fluent-transition"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <RefreshCw className="h-3.5 w-3.5 text-[var(--fluent-accent)] animate-spin motion-reduce:animate-none shrink-0" />
-              <span className="text-[12px] font-semibold tracking-tight truncate tabular-nums">
-                {`${running.length} Running \u00b7 ${queued.length} Queued`}
-              </span>
+
+          {activeJobs.length === 0 && doneBanner ? (
+            <div className="arena-panel flex items-center justify-between gap-2 rounded-[3px] px-3.5 py-2.5 text-foreground">
+              <div className="flex items-center gap-2 min-w-0">
+                <Check className="h-4 w-4 text-[var(--arena-green-3)] shrink-0" />
+                <span className="text-[12px] font-medium truncate">
+                  {doneBanner.failed > 0
+                    ? `Queue finished (${doneBanner.done} done, ${doneBanner.failed} failed)`
+                    : 'All remux jobs complete'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDoneBanner(null)}
+                aria-label="Dismiss completion notice"
+                className="text-[11px] text-muted-foreground hover:text-foreground px-1.5 py-0.5 rounded-[3px] arena-transition cursor-pointer"
+              >
+                Dismiss
+              </button>
             </div>
-            <span className="text-[11px] text-muted-foreground shrink-0 ml-2">
-              {collapsed ? 'Show' : 'Hide'}
-            </span>
-          </button>
+          ) : (
+            <div className="arena-panel rounded-[3px] text-foreground overflow-hidden">
+              <button
+                type="button"
+                aria-expanded={!collapsed}
+                aria-controls="mm-video-queue-body"
+                onClick={() => setCollapsed((v) => !v)}
+                className="w-full flex items-center justify-between px-3.5 py-2.5 text-left hover:bg-[var(--arena-surface-hover)] arena-transition cursor-pointer"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <RefreshCw className="h-3.5 w-3.5 text-[var(--arena-fg)] animate-spin motion-reduce:animate-none shrink-0" />
+                  <span className="text-[12px] font-semibold tracking-tight truncate tabular-nums">
+                    {`${running.length} Running \u00b7 ${queued.length} Queued`}
+                  </span>
+                </div>
+                <span className="text-[11px] text-muted-foreground shrink-0 ml-2">
+                  {collapsed ? 'Show' : 'Hide'}
+                </span>
+              </button>
 
-          <div
-            id="mm-video-queue-body"
-            aria-hidden={collapsed}
-            className="fluent-accordion"
-            data-open={collapsed ? 'false' : 'true'}
-          >
-            <div className="min-h-0 overflow-hidden">
-              <div className="px-3 pb-3 pt-2.5 space-y-2 max-h-60 overflow-y-auto overscroll-contain border-t border-[var(--fluent-border)]">
-                {running.map((job) => {
-                  const hasGranularSwap =
-                    job.stage === 'swapping' && job.speed.includes('MB/s');
-                  const isSwapQueued =
-                    job.stage === 'swapping' && job.speed.toLowerCase().includes('waiting');
-                  const isFinalizing =
-                    !hasGranularSwap &&
-                    (FINALIZING_STAGES.has(job.stage) ||
-                      (job.progressPct >= 99.5 && (!job.etaSeconds || job.etaSeconds <= 0)));
-                  const sizeText = formatGb(job.totalSizeBytes);
-                  const stageStart = stageStartRef.current.get(`${job.id}:${job.stage}`) ?? Date.now();
-                  const etaText = formatDuration(job.etaSeconds);
-                  const scale = job.progressPct / 100;
+              <div
+                id="mm-video-queue-body"
+                aria-hidden={collapsed}
+                className="arena-accordion"
+                data-open={collapsed ? 'false' : 'true'}
+              >
+                <div className="min-h-0 overflow-hidden">
+                  <div className="px-3 pb-3 pt-2.5 space-y-2 max-h-60 overflow-y-auto overscroll-contain border-t border-[var(--arena-border)]">
+                    {running.map((job) => {
+                      const hasGranularSwap =
+                        job.stage === 'swapping' && job.speed.includes('MB/s');
+                      const isSwapQueued =
+                        job.stage === 'swapping' && job.speed.toLowerCase().includes('waiting');
+                      const isFinalizing =
+                        !hasGranularSwap &&
+                        (FINALIZING_STAGES.has(job.stage) ||
+                          (job.progressPct >= 99.5 && (!job.etaSeconds || job.etaSeconds <= 0)));
+                      const sizeText = formatGb(job.totalSizeBytes);
+                      const stageStart = stageStartRef.current.get(`${job.id}:${job.stage}`) ?? Date.now();
+                      const etaText = formatDuration(job.etaSeconds);
+                      const scale = job.progressPct / 100;
 
-                  return (
-                    <div
-                      key={job.id}
-                      className="rounded-lg bg-[var(--fluent-layer-1)] border border-[var(--fluent-border-strong)] p-2.5 space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <Play className="h-3 w-3 text-[var(--fluent-accent)] shrink-0" />
-                          <span
-                            title={job.videoTitle}
-                            className="text-[12px] font-medium text-foreground truncate"
-                          >
-                            #{job.id} {job.videoTitle}
-                          </span>
-                        </div>
-                        <span className="text-[11px] font-semibold text-[var(--fluent-accent)] tabular-nums shrink-0">
-                          {isSwapQueued
-                            ? 'Swap Queue'
-                            : isFinalizing
-                              ? job.stage === 'swapping'
-                                ? 'Swapping'
-                                : 'Finalizing'
-                              : `${job.progressPct.toFixed(1)}%`}
-                        </span>
-                      </div>
+                      return (
+                        <div
+                          key={job.id}
+                          className="rounded-[3px] bg-[var(--arena-surface)] border border-[var(--arena-border-strong)] p-2.5 space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <Play className="h-3 w-3 text-[var(--arena-fg)] shrink-0" />
+                              <span
+                                title={job.videoTitle}
+                                className="text-[12px] font-medium text-foreground truncate"
+                              >
+                                #{job.id} {job.videoTitle}
+                              </span>
+                            </div>
+                            <span className="text-[11px] font-semibold text-[var(--arena-fg)] tabular-nums shrink-0">
+                              {isSwapQueued
+                                ? 'Swap Queue'
+                                : isFinalizing
+                                  ? job.stage === 'swapping'
+                                    ? 'Swapping'
+                                    : 'Finalizing'
+                                  : `${job.progressPct.toFixed(1)}%`}
+                            </span>
+                          </div>
 
-                      <div
-                        role="progressbar"
-                        aria-label={`Remux progress for ${job.videoTitle}`}
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        aria-valuenow={isFinalizing ? undefined : Math.round(job.progressPct)}
-                        className="relative h-1.5 w-full rounded-full bg-[var(--fluent-border-strong)] overflow-hidden"
-                      >
-                        {isFinalizing ? (
-                          <div className="fluent-indeterminate-bar h-full w-2/5 origin-left rounded-full bg-[var(--fluent-accent)]" />
-                        ) : (
                           <div
-                            className="h-full w-full origin-left bg-[var(--fluent-accent)] transition-transform duration-300 ease-[cubic-bezier(0.1,0.9,0.2,1)]"
-                            style={{transform: `scaleX(${scale})`}}
-                          />
+                            role="progressbar"
+                            aria-label={`Remux progress for ${job.videoTitle}`}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-valuenow={isFinalizing ? undefined : Math.round(job.progressPct)}
+                            className="relative h-1.5 w-full rounded-[2px] bg-[var(--arena-surface-subtle)] overflow-hidden"
+                          >
+                            {isFinalizing ? (
+                              <div className="arena-indeterminate-bar h-full w-2/5 origin-left rounded-[2px] bg-[var(--arena-fg)]" />
+                            ) : (
+                              <div
+                                className="h-full w-full origin-left bg-[var(--arena-fg)] transition-transform duration-300 ease-[cubic-bezier(0.1,0.9,0.2,1)]"
+                                style={{transform: `scaleX(${scale})`}}
+                              />
+                            )}
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
+                            <span className="truncate">
+                              {hasGranularSwap
+                                ? job.speed
+                                : isSwapQueued
+                                  ? 'Waiting for disk swap...'
+                                  : isFinalizing
+                                    ? stageDisplayLabel(job.stage, sizeText)
+                                    : [job.stage, sizeText].filter(Boolean).join(' \u00b7 ')}
+                            </span>
+                            <span className="shrink-0">
+                              {hasGranularSwap ? (
+                                etaText ? `ETA ${etaText}` : 'Copying...'
+                              ) : isFinalizing ? (
+                                <ElapsedTimer startedAt={stageStart} />
+                              ) : (
+                                [job.speed, etaText ? `ETA ${etaText}` : ''].filter(Boolean).join(' \u00b7 ') || 'Working...'
+                              )}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {visibleGroups.length > 0 && (
+                      <div className="space-y-1">
+                        {visibleGroups.map((grp) => (
+                          <div
+                            key={`${grp.firstId}-${grp.title}`}
+                            className="flex items-center justify-between gap-2 rounded-[3px] bg-[var(--arena-surface)] border border-[var(--arena-border)] px-2.5 py-1.5"
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <Film className="h-3 w-3 text-[var(--arena-alert)] shrink-0" />
+                              <span title={grp.title} className="text-[11px] text-foreground truncate">
+                                {grp.count > 1 ? grp.title : `#${grp.firstId} ${grp.title}`}
+                              </span>
+                            </div>
+                            <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--arena-alert)] tabular-nums shrink-0">
+                              {grp.count > 1 ? `${grp.count} queued` : 'Queued'}
+                            </span>
+                          </div>
+                        ))}
+                        {groups.length > 4 && (
+                          <button
+                            type="button"
+                            tabIndex={collapsed ? -1 : undefined}
+                            onClick={() => setShowAllQueued((v) => !v)}
+                            className="w-full text-center text-[11px] text-muted-foreground hover:text-foreground py-1 arena-transition cursor-pointer"
+                          >
+                            {showAllQueued ? 'Show fewer' : `+${hiddenGroups} more queued`}
+                          </button>
                         )}
                       </div>
-
-                      <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
-                        <span className="truncate">
-                          {hasGranularSwap
-                            ? job.speed
-                            : isSwapQueued
-                              ? 'Waiting for disk swap...'
-                              : isFinalizing
-                                ? stageDisplayLabel(job.stage, sizeText)
-                                : [job.stage, sizeText].filter(Boolean).join(' \u00b7 ')}
-                        </span>
-                        <span className="shrink-0">
-                          {hasGranularSwap ? (
-                            etaText ? `ETA ${etaText}` : 'Copying...'
-                          ) : isFinalizing ? (
-                            <ElapsedTimer startedAt={stageStart} />
-                          ) : (
-                            [job.speed, etaText ? `ETA ${etaText}` : ''].filter(Boolean).join(' \u00b7 ') || 'Working...'
-                          )}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
-
-                {visibleGroups.length > 0 && (
-                  <div className="space-y-1">
-                    {visibleGroups.map((grp) => (
-                      <div
-                        key={`${grp.firstId}-${grp.title}`}
-                        className="flex items-center justify-between gap-2 rounded-lg bg-[var(--fluent-layer-1)] border border-[var(--fluent-border)] px-2.5 py-1.5"
-                      >
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <Film className="h-3 w-3 text-amber-800 dark:text-amber-400 shrink-0" />
-                          <span title={grp.title} className="text-[11px] text-foreground truncate">
-                            {grp.count > 1 ? grp.title : `#${grp.firstId} ${grp.title}`}
-                          </span>
-                        </div>
-                        <span className="text-[10px] font-semibold uppercase tracking-wider text-amber-800 dark:text-amber-400 tabular-nums shrink-0">
-                          {grp.count > 1 ? `${grp.count} queued` : 'Queued'}
-                        </span>
-                      </div>
-                    ))}
-                    {groups.length > 4 && (
-                      <button
-                        type="button"
-                        tabIndex={collapsed ? -1 : undefined}
-                        onClick={() => setShowAllQueued((v) => !v)}
-                        className="w-full text-center text-[11px] text-muted-foreground hover:text-foreground py-1 fluent-transition"
-                      >
-                        {showAllQueued ? 'Show fewer' : `+${hiddenGroups} more queued`}
-                      </button>
                     )}
                   </div>
-                )}
+                </div>
               </div>
             </div>
-          </div>
-        </div>
+          )}
+        </motion.section>
       )}
-    </section>
+    </AnimatePresence>
   );
 }

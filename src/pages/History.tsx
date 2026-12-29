@@ -10,10 +10,10 @@ import {
   type RollbackBatchResponse,
 } from '../lib/api';
 import {
-  backdropScrimVariants,
-  disclosureFadeVariants,
-  fadeVariants,
+  backdropVariants,
   glassModalVariants,
+  settingsPanelVariants,
+  viewCrossfadeVariants,
 } from '../lib/motion';
 import {cn} from '../lib/utils';
 
@@ -192,9 +192,9 @@ export function History({onNavigateApply, onRollbackComplete}: HistoryProps) {
 
   return (
     <motion.section
-      variants={fadeVariants}
-      initial="initial"
-      animate="animate"
+      variants={viewCrossfadeVariants}
+      initial="hidden"
+      animate="visible"
       aria-label="Execution history and rollback ledger"
       className="space-y-6"
     >
@@ -271,7 +271,7 @@ export function History({onNavigateApply, onRollbackComplete}: HistoryProps) {
               aria-selected={filter === val}
               onClick={() => setFilter(val)}
               className={cn(
-                'archival-tab-transition px-3.5 py-1.5 text-[12px] font-medium whitespace-nowrap cursor-pointer',
+                'arena-transition px-3.5 py-1.5 text-[12px] font-medium whitespace-nowrap cursor-pointer',
                 filter === val
                   ? 'bg-background text-foreground'
                   : 'text-muted-foreground hover:text-foreground',
@@ -368,14 +368,14 @@ export function History({onNavigateApply, onRollbackComplete}: HistoryProps) {
         {confirmBatch && (
           <motion.div
             key="rollback-scrim"
-            variants={backdropScrimVariants}
-            initial="initial"
-            animate="animate"
+            variants={backdropVariants}
+            initial="hidden"
+            animate="visible"
             exit="exit"
             onClick={() => {
               if (!rollingBack) setConfirmBatch(null);
             }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
           >
             <motion.div
               role="dialog"
@@ -383,11 +383,11 @@ export function History({onNavigateApply, onRollbackComplete}: HistoryProps) {
               aria-labelledby="rollback-dialog-title"
               aria-describedby="rollback-dialog-desc"
               variants={glassModalVariants}
-              initial="initial"
-              animate="animate"
+              initial="hidden"
+              animate="visible"
               exit="exit"
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-[480px] border border-border-strong archival-frosted p-6 space-y-5"
+              className="w-full max-w-[480px] arena-panel rounded-[3px] p-6 space-y-5"
             >
               <div className="space-y-2">
                 <h2
@@ -442,7 +442,7 @@ export function History({onNavigateApply, onRollbackComplete}: HistoryProps) {
                   disabled={rollingBack}
                   aria-label={`Confirm rollback of Batch #${confirmBatch.id}`}
                   onClick={() => void handleConfirmRollback()}
-                  className="archival-tab-transition inline-flex items-center gap-2 border border-danger bg-danger px-4 py-2 text-[13px] font-medium text-danger-foreground hover:opacity-90 cursor-pointer disabled:opacity-55"
+                  className="arena-transition inline-flex items-center gap-2 rounded-[3px] border border-danger bg-danger px-4 py-2 text-[13px] font-medium text-danger-foreground hover:opacity-90 cursor-pointer disabled:opacity-55"
                 >
                   <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{rollingBack ? 'Restoring…' : 'Confirm Rollback'}</span>
@@ -541,7 +541,7 @@ function BatchTableRowGroup({
               type="button"
               aria-label={`Rollback Batch #${batch.id}`}
               onClick={onRequestRollback}
-              className="archival-tab-transition inline-flex items-center gap-1.5 border border-border bg-background px-3 py-1 text-[12px] font-medium text-foreground hover:border-danger hover:text-danger cursor-pointer"
+              className="arena-transition inline-flex items-center gap-1.5 rounded-[3px] border border-border bg-background px-3 py-1 text-[12px] font-medium text-foreground hover:border-danger hover:text-danger cursor-pointer"
             >
               <RotateCcw className="h-3 w-3" aria-hidden="true" />
               <span>Rollback Batch</span>
@@ -559,9 +559,9 @@ function BatchTableRowGroup({
         <tr className="bg-surface">
           <td colSpan={7} className="p-0">
             <motion.div
-              variants={disclosureFadeVariants}
-              initial="initial"
-              animate="animate"
+              variants={settingsPanelVariants}
+              initial="hidden"
+              animate="visible"
               className="px-6 py-4 border-t border-border space-y-3"
             >
               {loadingDetail ? (

@@ -1,7 +1,7 @@
 import {ChevronDown, ChevronRight, Play, RefreshCw, X} from 'lucide-react';
 import {AnimatePresence, motion} from 'motion/react';
 import {useCallback, useEffect, useState} from 'react';
-import {FluentToggleSwitch} from '../components/FluentControls';
+import {ArenaSwitch} from '../components/ArenaControls';
 import {
   applyMusicFindings,
   executeBatch,
@@ -9,7 +9,7 @@ import {
   type ExecutionBatchRecord,
   type ExecutionPreflightResponse,
 } from '../lib/api';
-import {disclosureFadeVariants, fadeVariants} from '../lib/motion';
+import {settingsPanelVariants, viewCrossfadeVariants} from '../lib/motion';
 import {
   clearStagedAnomalies,
   getStagedAnomalies,
@@ -77,7 +77,7 @@ function MonochromeSwitchRow({
       </div>
 
       <div className="pt-0.5 shrink-0">
-        <FluentToggleSwitch
+        <ArenaSwitch
           id={id}
           checked={checked}
           disabled={disabled}
@@ -230,9 +230,9 @@ export function ExecuteBatch({
 
   return (
     <motion.section
-      variants={fadeVariants}
-      initial="initial"
-      animate="animate"
+      variants={viewCrossfadeVariants}
+      initial="hidden"
+      animate="visible"
       aria-label="Apply approved normalization changes"
       className="space-y-8"
     >
@@ -251,7 +251,7 @@ export function ExecuteBatch({
           type="button"
           onClick={() => void loadPreflight()}
           disabled={loading || executing}
-          className="fluent-btn-secondary h-[34px] px-3.5 text-[12px] font-medium inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+          className="arena-btn-secondary h-[34px] px-3.5 text-[12px] font-medium inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
         >
           <RefreshCw
             className={cn('h-3.5 w-3.5', loading && 'animate-spin')}
@@ -264,13 +264,13 @@ export function ExecuteBatch({
       {errorMessage && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-danger-border bg-danger-surface px-4 py-3 text-[13px] text-danger"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[3px] border border-danger-border bg-danger-surface px-4 py-3 text-[13px] text-danger"
         >
           <span>{errorMessage}</span>
           <button
             type="button"
             onClick={() => setErrorMessage(null)}
-            className="rounded-[6px] border border-danger-border px-3 py-1 text-[12px] font-medium hover:bg-background cursor-pointer"
+            className="rounded-[3px] border border-danger-border px-3 py-1 text-[12px] font-medium hover:bg-background cursor-pointer"
           >
             Dismiss
           </button>
@@ -281,7 +281,7 @@ export function ExecuteBatch({
       {!loading && preflight && !preflight.any_mount_writable && (
         <div
           role="status"
-          className="rounded-[8px] border border-warning-border bg-warning-surface px-5 py-4 space-y-1.5"
+          className="rounded-[3px] border border-warning-border bg-warning-surface px-5 py-4 space-y-1.5"
         >
           <p className="text-[13px] font-medium text-warning">
             Music mounts are currently read-only (:ro)
@@ -297,7 +297,7 @@ export function ExecuteBatch({
       )}
 
       {/* Pre-flight KPI Strip */}
-      <div className="archival-card grid grid-cols-2 bg-surface sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-border-side">
+      <div className="arena-card grid grid-cols-2 bg-surface sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-border">
         <div className="px-4 py-3.5 space-y-1">
           <p className="text-[12px] text-muted-foreground">Queued Proposals</p>
           <p className="font-mono text-[22px] font-medium tabular-nums text-foreground">
@@ -333,7 +333,7 @@ export function ExecuteBatch({
       {anomalyNotice && (
         <div
           role="status"
-          className="fluent-card px-4 py-3 text-[13px] text-emerald-800 dark:text-emerald-400 flex items-center justify-between gap-3"
+          className="arena-card px-4 py-3 text-[13px] text-[var(--arena-green-3)] flex items-center justify-between gap-3"
         >
           <span>{anomalyNotice}</span>
           <button
@@ -347,7 +347,7 @@ export function ExecuteBatch({
       )}
 
       {stagedAnomalies.length > 0 && (
-        <div className="archival-card bg-surface border border-border-side overflow-hidden">
+        <div className="arena-card overflow-hidden">
           <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-border">
             <div className="space-y-0.5">
               <h2 className="text-[14px] font-medium text-foreground">
@@ -363,7 +363,7 @@ export function ExecuteBatch({
                 clearStagedAnomalies();
                 setStagedAnomalies([]);
               }}
-              className="fluent-btn-secondary h-[30px] px-2.5 text-[12px] font-medium whitespace-nowrap cursor-pointer"
+              className="arena-btn-secondary h-[30px] px-2.5 text-[12px] font-medium whitespace-nowrap cursor-pointer"
             >
               Clear Queue
             </button>
@@ -393,7 +393,7 @@ export function ExecuteBatch({
 
       {/* 12-Column Settings & Pre-Flight Sheet */}
       {!loading && readyCount === 0 && !lastBatch ? (
-        <div className="fluent-card px-6 py-10 text-center space-y-4">
+        <div className="arena-card px-6 py-10 text-center space-y-4">
           <div className="space-y-1.5">
             <h2 className="text-[16px] font-medium text-foreground">
               No approved proposals queued for execution
@@ -406,14 +406,14 @@ export function ExecuteBatch({
             <button
               type="button"
               onClick={onNavigateTriage}
-              className="fluent-btn-primary h-[34px] px-4 text-[13px] whitespace-nowrap cursor-pointer"
+              className="arena-btn-primary h-[34px] px-4 text-[13px] whitespace-nowrap cursor-pointer"
             >
               Open Triage Queue
             </button>
             <button
               type="button"
               onClick={onNavigateHistory}
-              className="fluent-btn-secondary h-[34px] px-4 text-[13px] font-medium whitespace-nowrap cursor-pointer"
+              className="arena-btn-secondary h-[34px] px-4 text-[13px] font-medium whitespace-nowrap cursor-pointer"
             >
               View Execution History
             </button>
@@ -458,9 +458,9 @@ export function ExecuteBatch({
             </div>
           </div>
 
-          {/* Right 8 columns: Fluent Controls & Queued Proposal Breakdown */}
+          {/* Right 8 columns: Arena Controls & Queued Proposal Breakdown */}
           <div className="lg:col-span-8 space-y-6">
-            <div className="fluent-card px-5 py-1.5">
+            <div className="arena-card px-5 py-1.5">
               <MonochromeSwitchRow
                 id="toggle-optimize-artwork"
                 label="Control4 Cover Art Optimization"
@@ -498,13 +498,13 @@ export function ExecuteBatch({
 
             {/* Queued Proposals List (Collapsible) */}
             {preflight && preflight.proposals.length > 0 && (
-              <div className="fluent-card overflow-hidden">
+              <div className="arena-card overflow-hidden">
                 <button
                   type="button"
                   onClick={() => setProposalsExpanded((v) => !v)}
                   aria-expanded={proposalsExpanded}
                   className={cn(
-                    'w-full flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-left cursor-pointer hover:bg-[var(--fluent-layer-1-hover)] transition-colors',
+                    'w-full flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-left cursor-pointer hover:bg-[var(--arena-surface-hover)] arena-transition',
                     proposalsExpanded && 'border-b border-border',
                   )}
                 >
@@ -554,7 +554,7 @@ export function ExecuteBatch({
             )}
 
             {/* Primary Execute Action Row */}
-            <div className="fluent-card flex flex-wrap items-center justify-between gap-4 px-5 py-3.5">
+            <div className="arena-card flex flex-wrap items-center justify-between gap-4 px-5 py-3.5">
               <div className="text-[13px] tabular-nums text-muted-foreground">
                 {executing
                   ? 'Snapshotting tags and executing batch writes…'
@@ -566,7 +566,7 @@ export function ExecuteBatch({
                 <button
                   type="button"
                   onClick={onNavigateHistory}
-                  className="fluent-btn-secondary h-[34px] px-3.5 text-[13px] font-medium whitespace-nowrap cursor-pointer"
+                  className="arena-btn-secondary h-[34px] px-3.5 text-[13px] font-medium whitespace-nowrap cursor-pointer"
                 >
                   History &amp; Rollback
                 </button>
@@ -574,7 +574,7 @@ export function ExecuteBatch({
                   type="button"
                   onClick={() => void handleExecute()}
                   disabled={!canExecute}
-                  className="fluent-btn-primary h-[34px] px-4 text-[13px] inline-flex items-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                  className="arena-btn-primary h-[34px] px-4 text-[13px] inline-flex items-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   <Play className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{executing ? 'Applying Batch…' : 'Apply Approved Batch'}</span>
@@ -590,14 +590,14 @@ export function ExecuteBatch({
         {(executing || lastBatch) && (
           <motion.section
             key={lastBatch ? `batch-${lastBatch.id}` : 'batch-running'}
-            variants={fadeVariants}
-            initial="initial"
-            animate="animate"
+            variants={viewCrossfadeVariants}
+            initial="hidden"
+            animate="visible"
             exit="exit"
             aria-label="Batch execution progress and log"
-            className="archival-card bg-surface"
+            className="arena-card"
           >
-            <div className="px-5 py-3.5 space-y-3 border-b border-border-side">
+            <div className="px-5 py-3.5 space-y-3 border-b border-border">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div className="space-y-0.5">
                   <h2 className="text-[14px] font-medium tabular-nums text-foreground">
@@ -630,14 +630,14 @@ export function ExecuteBatch({
                     type="button"
                     onClick={() => setLogExpanded((v) => !v)}
                     aria-expanded={logExpanded}
-                    className="fluent-btn-secondary h-[30px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                    className="arena-btn-secondary h-[30px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                   >
                     {logExpanded ? (
                       <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                     ) : (
                       <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
-                    <span className="fluent-tabular">
+                    <span className="arena-tabular">
                       {logExpanded ? 'Hide file log' : `Show file log (${lastBatch.items.length})`}
                     </span>
                   </button>
@@ -677,9 +677,9 @@ export function ExecuteBatch({
             <AnimatePresence initial={false}>
               {lastBatch && logExpanded && (
                 <motion.div
-                  variants={disclosureFadeVariants}
-                  initial="initial"
-                  animate="animate"
+                  variants={settingsPanelVariants}
+                  initial="hidden"
+                  animate="visible"
                   exit="exit"
                   className="overflow-x-auto bg-background"
                 >

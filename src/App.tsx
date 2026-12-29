@@ -1,16 +1,17 @@
-import React from 'react';
-import {useCallback, useEffect, useState} from 'react';
+import {AnimatePresence, motion} from 'motion/react';
+import React, {useCallback, useEffect, useState} from 'react';
 import {ActivityToastStack} from './components/ActivityToastStack';
+import {ArenaButton, ArenaSegmentedControl} from './components/ArenaControls';
+import {ArenaShell, type HubSection, type NavTarget} from './components/ArenaShell';
 import {AudioQuickFixFlyout} from './components/AudioQuickFixFlyout';
 import {C4RebuildToast} from './components/C4RebuildToast';
-import {FluentSegmentedControl} from './components/FluentControls';
-import {FluentNavShell, type HubSection} from './components/FluentNavShell';
 import {
   GlobalDragOverlay,
   MediaDropzone,
   type ActiveUploadProgress,
 } from './components/MediaDropzone';
 import {MusicBatchToast} from './components/MusicBatchToast';
+import {SetupWizard} from './components/pipeline/SetupWizard';
 import {ScanProgressToast} from './components/ScanProgressToast';
 import {TopBar, type JellyfinDiagnosticNotice} from './components/TopBar';
 import {VideoPlanDrawer} from './components/VideoPlanDrawer';
@@ -51,6 +52,7 @@ import {
   type SystemInfoResponse,
   type VideoFileRecord,
 } from './lib/api';
+import {viewCrossfadeVariants} from './lib/motion';
 import {cn} from './lib/utils';
 import {Aliases} from './pages/Aliases';
 import {DiscNormalizerView} from './pages/DiscNormalizerView';
@@ -59,23 +61,24 @@ import {FoldersExplorer} from './pages/FoldersExplorer';
 import {IntakeHub} from './pages/IntakeHub';
 import {JobsAndRollback} from './pages/JobsAndRollback';
 import {MusicAnomalyAuditor} from './pages/MusicAnomalyAuditor';
-import {PipelineWorkspace} from './pages/PipelineWorkspace';
+import {PipelineWorkspace, type PipelineSubTab} from './pages/PipelineWorkspace';
 import {SettingsIntegrations} from './pages/SettingsIntegrations';
 import {TriageQueue} from './pages/TriageQueue';
 import {VideoHubOverview} from './pages/VideoHubOverview';
 
 type MusicTabId = 'folders' | 'auditor' | 'discs' | 'triage' | 'apply' | 'aliases';
+type VideoTabId = 'library' | 'jobs';
 
 class PipelineErrorBoundary extends React.Component<
-  { children: React.ReactNode; onReset?: () => void },
-  { error: Error | null }
+  {children: React.ReactNode; onReset?: () => void},
+  {error: Error | null}
 > {
-  constructor(props: { children: React.ReactNode; onReset?: () => void }) {
+  constructor(props: {children: React.ReactNode; onReset?: () => void}) {
     super(props);
-    this.state = { error: null };
+    this.state = {error: null};
   }
   static getDerivedStateFromError(error: Error) {
-    return { error };
+    return {error};
   }
   componentDidCatch(error: Error) {
     console.error('[PipelineWorkspace crash]', error);
@@ -83,25 +86,30 @@ class PipelineErrorBoundary extends React.Component<
   render() {
     if (this.state.error) {
       return (
-        <div className="fluent-card p-6 space-y-3 border border-[var(--fluent-danger)]">
-          <div className="text-sm font-semibold text-foreground">Pipeline UI encountered an error</div>
-          <pre className="text-xs text-muted-foreground whitespace-pre-wrap break-all">{this.state.error.message}</pre>
-          <button
-            type="button"
+        <div className="arena-card p-6 space-y-3 border-[var(--arena-red-2)]">
+          <div className="text-sm font-semibold text-foreground">
+            Pipeline UI encountered an error
+          </div>
+          <pre className="text-xs text-muted-foreground whitespace-pre-wrap break-all">
+            {this.state.error.message}
+          </pre>
+          <ArenaButton
+            variant="secondary"
+            size="sm"
             onClick={() => {
-              this.setState({ error: null });
+              this.setState({error: null});
               this.props.onReset?.();
             }}
-            className="min-h-[36px] px-3 rounded-[7px] border border-[var(--fluent-border-strong)] text-xs font-medium"
           >
             Reload Pipeline View
-          </button>
+          </ArenaButton>
         </div>
       );
     }
     return this.props.children;
   }
 }
+
 function AppShell() {
   const {mode, resolvedTheme, setMode} = useTheme();
   const pipelineStream = usePipelineStream();
@@ -115,8 +123,10 @@ function AppShell() {
     refreshVideoJobsNow,
   } = useActivity();
 
-  // Confirmed launch behavior: Always open directly on Intake & Hub
-  const [activeSection, setActiveSection] = useState<HubSection>('intake');
+  // Confirmed launch behavior: open directly on Live Pipeline (10-step service stream)
+  const [activeSection, setActiveSection] = useState<HubSection>('pipeline');
+  const [pipelineSubTab, setPipelineSubTab] = useState<PipelineSubTab>('live');
+  const [videoTab, setVideoTab] = useState<VideoTabId>('library');
   const [musicTab, setMusicTab] = useState<MusicTabId>('folders');
 
   // Global search / quick path input
@@ -166,6 +176,20 @@ function AppShell() {
     jellyfinRefresh?: boolean;
     control4Mark?: boolean;
   }>({});
+
+  const navigateTo = useCallback((target: NavTarget) => {
+    if (target === 'intake') {
+      setActiveSection('pipeline');
+      setPipelineSubTab('intake');
+      return;
+    }
+    if (target === 'jobs') {
+      setActiveSection('video');
+      setVideoTab('jobs');
+      return;
+    }
+    setActiveSection(target);
+  }, []);
 
   const notify = useCallback(
     (message: string, tone: 'success' | 'danger' | 'info' = 'info') => {
@@ -573,6 +597,11 @@ function AppShell() {
     setReadyToApplyCount(counts.approved + counts.edited);
   }, []);
 
+  const videoTabs: Array<{id: VideoTabId; label: string; count?: number}> = [
+    {id: 'library', label: 'Movies & TV Library', count: videoNeedsActionCount},
+    {id: 'jobs', label: 'Jobs & Rollback', count: activeVideoJobsCount},
+  ];
+
   const musicTabs: Array<{id: MusicTabId; label: string; count?: number}> = [
     {id: 'folders', label: 'Folders'},
     {id: 'auditor', label: 'Anomaly Auditor', count: musicFindingsCount},
@@ -586,24 +615,34 @@ function AppShell() {
     intakeFlyoutOpen && intakeBatch[activeBatchIdx] ? intakeBatch[activeBatchIdx] : null;
 
   const activePipelineCount = (pipelineStream.traces ?? []).filter((t) => t.status === 'active').length;
+  const openIntakeCount = intakeItems.filter((i) => i.status !== 'committed').length;
   const gatekeeperDrift = Boolean(
     pipelineStream.stackAudit && !pipelineStream.stackAudit.gatekeeper_compliant,
   );
+  const doctorIssuesCount = gatekeeperDrift
+    ? Math.max(1, pipelineStream.stackAudit?.gatekeeper_violations?.length ?? 1)
+    : 0;
+
+  const navBadges = {
+    pipeline: activePipelineCount,
+    video: videoNeedsActionCount + activeVideoJobsCount,
+    music: musicFindingsCount + pendingProposalsCount,
+    doctor: doctorIssuesCount,
+  };
 
   return (
-    <FluentNavShell
+    <ArenaShell
       activeSection={activeSection}
       onSelectSection={setActiveSection}
       gatekeeperDrift={gatekeeperDrift}
-      badges={{
-        intake: intakeItems.filter((i) => i.status !== 'committed').length,
-        pipeline: activePipelineCount,
-        video: videoNeedsActionCount,
-        music: musicFindingsCount + pendingProposalsCount,
-        jobs: activeVideoJobsCount,
-      }}
+      badges={navBadges}
       topBar={
         <TopBar
+          activeSection={activeSection}
+          onSelectSection={setActiveSection}
+          badges={navBadges}
+          gatekeeperDrift={gatekeeperDrift}
+          sseState={pipelineStream.connectionState}
           searchQuery={globalSearch}
           onSearchChange={setGlobalSearch}
           onInspectServerPath={handleInspectServerPath}
@@ -689,7 +728,7 @@ function AppShell() {
           {/* Single Coordinated Bottom-Right Toast Stack */}
           <aside
             aria-label="Background progress and notifications"
-            className="fixed bottom-[70px] md:bottom-4 right-4 z-50 flex flex-col gap-2.5 items-end pointer-events-none w-[360px] max-w-[calc(100vw-2rem)]"
+            className="fixed max-[520px]:bottom-[68px] bottom-4 right-4 z-50 flex flex-col gap-2.5 items-end pointer-events-none w-[360px] max-w-[calc(100vw-2rem)]"
           >
             <MusicBatchToast />
             <C4RebuildToast />
@@ -700,168 +739,215 @@ function AppShell() {
         </>
       }
     >
-      {activeSection === 'intake' && (
-        <IntakeHub
-          systemInfo={systemInfo}
-          syncStatus={syncStatus}
-          intakeItems={intakeItems}
-          uploading={uploading}
-          uploadProgress={uploadProgress}
-          inspectingPath={inspectingPath}
-          busyActions={busyActions}
-          videoNeedsRemuxCount={videoNeedsActionCount}
-          musicFindingsCount={musicFindingsCount}
-          activeJobsCount={activeVideoJobsCount}
-          onFilesSelected={(files) => void handleFilesSelected(files)}
-          onInspectPath={handleInspectServerPath}
-          onOpenIntakeItem={(item) => void handleOpenIntakeItem(item)}
-          onScanVideos={() => void handleScanVideos()}
-          onScanMusic={() => void handleScanMusic()}
-          onSyncArr={() => void handleSyncArr()}
-          onRunMusicAudit={() => void handleRunMusicAudit()}
-          onNavigate={setActiveSection}
-          onIntakeCleared={() => void loadBadgesAndCounts()}
-        />
-      )}
+      <AnimatePresence mode="wait">
+        <motion.div
+          key={activeSection}
+          variants={viewCrossfadeVariants}
+          initial="hidden"
+          animate="visible"
+          exit="exit"
+        >
+          {activeSection === 'pipeline' && (
+            <PipelineErrorBoundary onReset={() => void pipelineStream.refreshNow()}>
+              <PipelineWorkspace
+                stream={pipelineStream}
+                subTab={pipelineSubTab}
+                onSelectSubTab={setPipelineSubTab}
+                onOpenDoctor={() => setActiveSection('doctor')}
+                onNotify={notify}
+                intakeCount={openIntakeCount}
+                intakeContent={
+                  <IntakeHub
+                    systemInfo={systemInfo}
+                    syncStatus={syncStatus}
+                    intakeItems={intakeItems}
+                    uploading={uploading}
+                    uploadProgress={uploadProgress}
+                    inspectingPath={inspectingPath}
+                    busyActions={busyActions}
+                    videoNeedsRemuxCount={videoNeedsActionCount}
+                    musicFindingsCount={musicFindingsCount}
+                    activeJobsCount={activeVideoJobsCount}
+                    onFilesSelected={(files) => void handleFilesSelected(files)}
+                    onInspectPath={handleInspectServerPath}
+                    onOpenIntakeItem={(item) => void handleOpenIntakeItem(item)}
+                    onScanVideos={() => void handleScanVideos()}
+                    onScanMusic={() => void handleScanMusic()}
+                    onSyncArr={() => void handleSyncArr()}
+                    onRunMusicAudit={() => void handleRunMusicAudit()}
+                    onNavigate={navigateTo}
+                    onIntakeCleared={() => void loadBadgesAndCounts()}
+                  />
+                }
+              />
+            </PipelineErrorBoundary>
+          )}
 
-      {activeSection === 'pipeline' && (
-        <PipelineErrorBoundary onReset={() => void pipelineStream.refreshNow()}><PipelineWorkspace stream={pipelineStream} onNotify={notify} /></PipelineErrorBoundary>
-      )}
+          {activeSection === 'video' && (
+            <section aria-label="Video workspace" className="space-y-5">
+              <div className="overflow-x-auto pb-0.5">
+                <ArenaSegmentedControl
+                  options={videoTabs}
+                  value={videoTab}
+                  onChange={setVideoTab}
+                  ariaLabel="Video workspace views"
+                />
+              </div>
+              {videoTab === 'library' ? (
+                <VideoHubOverview
+                  systemInfo={systemInfo}
+                  runtimeSettings={runtimeSettings}
+                  searchQuery={debouncedSearch}
+                  uploading={uploading}
+                  uploadProgress={uploadProgress}
+                  refreshToken={videoRefreshToken}
+                  onFilesSelected={(files) => void handleFilesSelected(files)}
+                  onOpenPlanner={(video) => {
+                    setIntakeFlyoutOpen(false);
+                    setLibraryPlannerVideo(video);
+                  }}
+                  onRuntimeSettingsUpdated={setRuntimeSettings}
+                  onJobsChanged={() => {
+                    void refreshVideoJobsNow();
+                    void loadBadgesAndCounts();
+                  }}
+                  onRefreshSystemInfo={() => void loadSystemAndSync()}
+                  onNotify={notify}
+                />
+              ) : (
+                <JobsAndRollback
+                  onRefreshSystemInfo={() => void loadSystemAndSync()}
+                  onNotify={notify}
+                />
+              )}
+            </section>
+          )}
 
-      {activeSection === 'video' && (
-        <VideoHubOverview
-          systemInfo={systemInfo}
-          runtimeSettings={runtimeSettings}
-          searchQuery={debouncedSearch}
-          uploading={uploading}
-          uploadProgress={uploadProgress}
-          refreshToken={videoRefreshToken}
-          onFilesSelected={(files) => void handleFilesSelected(files)}
-          onOpenPlanner={(video) => {
-            setIntakeFlyoutOpen(false);
-            setLibraryPlannerVideo(video);
-          }}
-          onRuntimeSettingsUpdated={setRuntimeSettings}
-          onJobsChanged={() => {
-            void refreshVideoJobsNow();
-            void loadBadgesAndCounts();
-          }}
-          onRefreshSystemInfo={() => void loadSystemAndSync()}
-          onNotify={notify}
-        />
-      )}
+          {activeSection === 'music' && (
+            <section aria-label="Music workspace" className="space-y-5">
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-end justify-between gap-3">
+                  <div>
+                    <h1 className="text-[20px] font-semibold tracking-tight text-foreground">
+                      Music
+                    </h1>
+                    <p className="text-[12.5px] text-muted-foreground mt-0.5">
+                      Folder Sovereignty explorer, SQLite anomaly auditor, disc normalizer, and keyboard triage.
+                    </p>
+                  </div>
+                </div>
 
-      {activeSection === 'music' && (
-        <section aria-label="Music workspace" className="space-y-5">
-          {/* Music Workspace Header + Confirmed Segmented Tab Bar */}
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-end justify-between gap-3">
+                <MediaDropzone
+                  variant="compact"
+                  uploading={uploading}
+                  progress={uploadProgress}
+                  onFilesSelected={(files) => void handleFilesSelected(files)}
+                />
+
+                <div className="overflow-x-auto pb-1">
+                  <ArenaSegmentedControl
+                    options={musicTabs}
+                    value={musicTab}
+                    onChange={setMusicTab}
+                    ariaLabel="Music tools"
+                  />
+                </div>
+              </div>
+
+              <div className={cn('min-w-0')}>
+                {musicTab === 'folders' && (
+                  <FoldersExplorer
+                    systemInfo={systemInfo}
+                    foldersResponse={foldersResponse}
+                    lastScan={lastMusicScan}
+                    roleFilter={folderRoleFilter}
+                    onRoleFilterChange={setFolderRoleFilter}
+                    searchQuery={folderSearch}
+                    onSearchChange={setFolderSearch}
+                    loading={foldersLoading}
+                    scanning={Boolean(busyActions.musicScan)}
+                    onTriggerScan={() => void handleScanMusic()}
+                    onFindingsApplied={() => {
+                      void loadBadgesAndCounts();
+                      void loadSystemAndSync();
+                    }}
+                  />
+                )}
+
+                {musicTab === 'auditor' && (
+                  <MusicAnomalyAuditor
+                    onTriggerScan={() => void handleScanMusic()}
+                    onFindingsApplied={() => {
+                      void loadBadgesAndCounts();
+                      void loadSystemAndSync();
+                    }}
+                  />
+                )}
+
+                {musicTab === 'discs' && (
+                  <DiscNormalizerView onTriggerScan={() => void handleScanMusic()} />
+                )}
+
+                {musicTab === 'triage' && (
+                  <TriageQueue
+                    summary={summary}
+                    onTriggerScan={() => void handleScanMusic()}
+                    onCountsChange={handleProposalCountsChange}
+                  />
+                )}
+
+                {musicTab === 'apply' && (
+                  <ExecuteBatch
+                    onNavigateTriage={() => setMusicTab('triage')}
+                    onNavigateHistory={() => navigateTo('jobs')}
+                    onBatchComplete={() => {
+                      void loadBadgesAndCounts();
+                      void loadSystemAndSync();
+                    }}
+                  />
+                )}
+
+                {musicTab === 'aliases' && <Aliases />}
+              </div>
+            </section>
+          )}
+
+          {activeSection === 'doctor' && (
+            <section aria-label="Pipeline Doctor and Stack Setup" className="space-y-4">
               <div>
-                <h1 className="text-[22px] font-semibold tracking-tight text-foreground">
-                  Music
+                <h1 className="text-[20px] font-semibold tracking-tight text-foreground">
+                  Pipeline Doctor
                 </h1>
-                <p className="text-[13px] text-muted-foreground mt-0.5">
-                  Folder Sovereignty explorer, SQLite anomaly auditor, disc normalizer, and keyboard triage.
+                <p className="text-[12.5px] text-muted-foreground mt-0.5">
+                  10-step stack parity audit covering Prowlarr, downloaders, Sonarr/Radarr webhooks, Jellyfin Gatekeeper, C: staging topology, and Bazarr.
                 </p>
               </div>
-            </div>
+              <SetupWizard
+                onStackChanged={() => {
+                  void pipelineStream.refreshNow();
+                  void loadSystemAndSync();
+                }}
+                onNotify={notify}
+              />
+            </section>
+          )}
 
-            <MediaDropzone
-              variant="compact"
-              uploading={uploading}
-              progress={uploadProgress}
-              onFilesSelected={(files) => void handleFilesSelected(files)}
+          {activeSection === 'settings' && (
+            <SettingsIntegrations
+              systemInfo={systemInfo}
+              syncStatus={syncStatus}
+              runtimeSettings={runtimeSettings}
+              onRuntimeSettingsUpdated={setRuntimeSettings}
+              onRefreshSystemInfo={() => void loadSystemAndSync()}
+              onRefreshJellyfin={(scope) => void handleRefreshJellyfin(scope)}
+              onSyncArr={() => void handleSyncArr()}
+              onMarkControl4Scanned={() => void handleRebuildControl4()}
+              onNotify={notify}
             />
-
-            <div className="overflow-x-auto pb-1">
-              <FluentSegmentedControl
-                options={musicTabs}
-                value={musicTab}
-                onChange={setMusicTab}
-                ariaLabel="Music tools"
-              />
-            </div>
-          </div>
-
-          <div className={cn('min-w-0')}>
-            {musicTab === 'folders' && (
-              <FoldersExplorer
-                systemInfo={systemInfo}
-                foldersResponse={foldersResponse}
-                lastScan={lastMusicScan}
-                roleFilter={folderRoleFilter}
-                onRoleFilterChange={setFolderRoleFilter}
-                searchQuery={folderSearch}
-                onSearchChange={setFolderSearch}
-                loading={foldersLoading}
-                scanning={Boolean(busyActions.musicScan)}
-                onTriggerScan={() => void handleScanMusic()}
-                onFindingsApplied={() => {
-                  void loadBadgesAndCounts();
-                  void loadSystemAndSync();
-                }}
-              />
-            )}
-
-            {musicTab === 'auditor' && (
-              <MusicAnomalyAuditor
-                onTriggerScan={() => void handleScanMusic()}
-                onFindingsApplied={() => {
-                  void loadBadgesAndCounts();
-                  void loadSystemAndSync();
-                }}
-              />
-            )}
-
-            {musicTab === 'discs' && (
-              <DiscNormalizerView onTriggerScan={() => void handleScanMusic()} />
-            )}
-
-            {musicTab === 'triage' && (
-              <TriageQueue
-                summary={summary}
-                onTriggerScan={() => void handleScanMusic()}
-                onCountsChange={handleProposalCountsChange}
-              />
-            )}
-
-            {musicTab === 'apply' && (
-              <ExecuteBatch
-                onNavigateTriage={() => setMusicTab('triage')}
-                onNavigateHistory={() => setActiveSection('jobs')}
-                onBatchComplete={() => {
-                  void loadBadgesAndCounts();
-                  void loadSystemAndSync();
-                }}
-              />
-            )}
-
-            {musicTab === 'aliases' && <Aliases />}
-          </div>
-        </section>
-      )}
-
-      {activeSection === 'jobs' && (
-        <JobsAndRollback
-          onRefreshSystemInfo={() => void loadSystemAndSync()}
-          onNotify={notify}
-        />
-      )}
-
-      {activeSection === 'settings' && (
-        <SettingsIntegrations
-          systemInfo={systemInfo}
-          syncStatus={syncStatus}
-          runtimeSettings={runtimeSettings}
-          onRuntimeSettingsUpdated={setRuntimeSettings}
-          onRefreshSystemInfo={() => void loadSystemAndSync()}
-          onRefreshJellyfin={(scope) => void handleRefreshJellyfin(scope)}
-          onSyncArr={() => void handleSyncArr()}
-          onMarkControl4Scanned={() => void handleRebuildControl4()}
-          onNotify={notify}
-        />
-      )}
-    </FluentNavShell>
+          )}
+        </motion.div>
+      </AnimatePresence>
+    </ArenaShell>
   );
 }
 

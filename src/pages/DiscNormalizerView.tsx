@@ -171,7 +171,7 @@ export function DiscNormalizerView({onTriggerScan}: DiscNormalizerViewProps) {
             aria-selected={mode === 'TAG_ONLY'}
             onClick={() => setMode('TAG_ONLY')}
             className={cn(
-              'archival-tab-transition px-3 py-1.5 text-[12px] whitespace-nowrap cursor-pointer',
+              'arena-transition px-3 py-1.5 text-[12px] whitespace-nowrap cursor-pointer',
               mode === 'TAG_ONLY'
                 ? 'bg-background font-medium text-foreground'
                 : 'text-muted-foreground hover:text-foreground',
@@ -185,7 +185,7 @@ export function DiscNormalizerView({onTriggerScan}: DiscNormalizerViewProps) {
             aria-selected={mode === 'MATERIALIZE_DISCS'}
             onClick={() => setMode('MATERIALIZE_DISCS')}
             className={cn(
-              'archival-tab-transition px-3 py-1.5 text-[12px] whitespace-nowrap cursor-pointer',
+              'arena-transition px-3 py-1.5 text-[12px] whitespace-nowrap cursor-pointer',
               mode === 'MATERIALIZE_DISCS'
                 ? 'bg-background font-medium text-foreground'
                 : 'text-muted-foreground hover:text-foreground',
@@ -206,7 +206,7 @@ export function DiscNormalizerView({onTriggerScan}: DiscNormalizerViewProps) {
             aria-selected={onlyActionable}
             onClick={() => setOnlyActionable(true)}
             className={cn(
-              'archival-tab-transition px-2.5 py-1.5 text-[12px] whitespace-nowrap cursor-pointer',
+              'arena-transition px-2.5 py-1.5 text-[12px] whitespace-nowrap cursor-pointer',
               onlyActionable
                 ? 'bg-background font-medium text-foreground'
                 : 'text-muted-foreground hover:text-foreground',
@@ -220,7 +220,7 @@ export function DiscNormalizerView({onTriggerScan}: DiscNormalizerViewProps) {
             aria-selected={!onlyActionable}
             onClick={() => setOnlyActionable(false)}
             className={cn(
-              'archival-tab-transition px-2.5 py-1.5 text-[12px] whitespace-nowrap cursor-pointer',
+              'arena-transition px-2.5 py-1.5 text-[12px] whitespace-nowrap cursor-pointer',
               !onlyActionable
                 ? 'bg-background font-medium text-foreground'
                 : 'text-muted-foreground hover:text-foreground',

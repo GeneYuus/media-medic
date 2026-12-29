@@ -1,4 +1,5 @@
 import {AlertCircle, CheckCircle2, RefreshCw, X} from 'lucide-react';
+import {motion} from 'motion/react';
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {
   fetchBatchDetail,
@@ -6,6 +7,7 @@ import {
   fetchMusicRollbackBatchDetail,
   type UnifiedBatchLiveStatus,
 } from '../lib/api';
+import {glassToastVariants} from '../lib/motion';
 
 interface CompletedBatchSummary {
   key: string;
@@ -128,14 +130,17 @@ export function MusicBatchToast() {
         : `Tag Batch #${live.batch_id} Running`;
 
     return (
-      <div
+      <motion.div
         role="status"
         aria-live="polite"
-        className="pointer-events-auto w-full fluent-toast-card fluent-toast-enter px-3.5 py-3 space-y-2 text-[12px]"
+        variants={glassToastVariants}
+        initial="hidden"
+        animate="visible"
+        className="pointer-events-auto w-full arena-panel rounded-[3px] px-3.5 py-3 space-y-2 text-[12px]"
       >
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <RefreshCw className="h-3.5 w-3.5 animate-spin text-[var(--fluent-accent)] shrink-0" />
+            <RefreshCw className="h-3.5 w-3.5 animate-spin text-[var(--arena-fg)] shrink-0" />
             <span className="font-medium text-foreground truncate">{title}</span>
           </div>
           <span className="font-mono text-[11px] tabular-nums text-muted-foreground shrink-0">
@@ -143,9 +148,9 @@ export function MusicBatchToast() {
           </span>
         </div>
 
-        <div className="h-1.5 w-full overflow-hidden rounded-full bg-border">
+        <div className="h-1.5 w-full overflow-hidden rounded-[2px] bg-[var(--arena-surface-subtle)]">
           <div
-            className="h-full bg-[var(--fluent-accent)] transition-all duration-300"
+            className="h-full bg-[var(--arena-fg)] transition-all duration-300"
             style={{width: `${pct}%`}}
           />
         </div>
@@ -162,7 +167,7 @@ export function MusicBatchToast() {
             {live.current_file}
           </div>
         )}
-      </div>
+      </motion.div>
     );
   }
 
@@ -184,10 +189,13 @@ export function MusicBatchToast() {
           : `${labelBase} Complete`;
 
     return (
-      <div
+      <motion.div
         role="status"
         aria-live="polite"
-        className="pointer-events-auto w-full fluent-toast-card fluent-toast-enter px-3.5 py-3 space-y-2 text-[12px]"
+        variants={glassToastVariants}
+        initial="hidden"
+        animate="visible"
+        className="pointer-events-auto w-full arena-panel rounded-[3px] px-3.5 py-3 space-y-2 text-[12px]"
       >
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
@@ -228,7 +236,7 @@ export function MusicBatchToast() {
             {completed.error_message}
           </div>
         )}
-      </div>
+      </motion.div>
     );
   }
 

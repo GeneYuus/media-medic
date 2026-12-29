@@ -60,16 +60,24 @@ def resolve_staging_work_path(
     source_path: Path,
     staging_root: Path,
     use_staging: bool,
+    remux_work_root: Optional[Path] = None,
 ) -> tuple[Path, Path]:
     """
     Return `(temp_work_path, final_target_path)`.
-    When `use_staging` is True, temp output lives in `/staging/work/<job_id>.roku.<ext>`.
+    When `use_staging` is True:
+      - If `remux_work_root` is provided and exists as a writable directory, temp output lives in
+        `<remux_work_root>/<job_id>/<job_id>.roku.<ext>` so the entire job folder can be wiped
+        to 0 bytes deterministically after verified swap.
+      - Otherwise falls back to `<staging_root>/work/<job_id>/<job_id>.roku.<ext>`.
     When `use_staging` is False, temp output lives beside the target file as `.<stem>.mm_tmp_<job_id>.<ext>`.
     """
     final_target = resolve_target_output_path(source_path)
     out_ext = final_target.suffix.lower() or ".mkv"
     if use_staging:
-        work_path = staging_root / "work" / f"{job_id}.roku{out_ext}"
+        if remux_work_root is not None and remux_work_root.is_dir():
+            work_path = remux_work_root / str(job_id) / f"{job_id}.roku{out_ext}"
+        else:
+            work_path = staging_root / "work" / str(job_id) / f"{job_id}.roku{out_ext}"
     else:
         work_path = final_target.parent / f".{final_target.stem}.mm_tmp_{job_id}{out_ext}"
     return work_path, final_target

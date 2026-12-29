@@ -1,6 +1,6 @@
 import {ChevronDown, ChevronRight, Play, RefreshCw, Search} from 'lucide-react';
 import {useMemo, useState} from 'react';
-import {BulkActionBar, FluentCheckbox} from '../components/BulkActionBar';
+import {ArenaCheckbox, BulkActionBar} from '../components/BulkActionBar';
 import {useActivity} from '../context/ActivityContext';
 import {useMultiSelect} from '../hooks/useMultiSelect';
 import {
@@ -212,7 +212,7 @@ export function FoldersExplorer({
           type="button"
           onClick={onTriggerScan}
           disabled={scanning}
-          className="fluent-btn-secondary h-[34px] px-3.5 text-[12px] font-medium inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+          className="arena-btn-secondary h-[34px] px-3.5 text-[12px] font-medium inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
         >
           <RefreshCw
             className={cn('h-3.5 w-3.5', scanning && 'animate-spin')}
@@ -274,7 +274,7 @@ export function FoldersExplorer({
         <div
           role="tablist"
           aria-label="Filter by folder role"
-          className="inline-flex flex-wrap items-center border border-border-side bg-surface p-0.5 gap-0.5 rounded-[7px]"
+          className="inline-flex flex-wrap items-center border border-border-side bg-surface p-0.5 gap-0.5 rounded-[3px]"
         >
           {ROLE_FILTERS.map((opt) => {
             const count =
@@ -288,7 +288,7 @@ export function FoldersExplorer({
                 aria-selected={active}
                 onClick={() => onRoleFilterChange(opt.value)}
                 className={cn(
-                  'archival-tab-transition inline-flex items-baseline gap-1.5 px-2.5 py-1.5 text-[12px] whitespace-nowrap cursor-pointer rounded-[5px]',
+                  'arena-transition inline-flex items-baseline gap-1.5 px-2.5 py-1.5 text-[12px] whitespace-nowrap cursor-pointer rounded-[3px]',
                   active
                     ? 'bg-background font-medium text-foreground'
                     : 'text-muted-foreground hover:text-foreground',
@@ -314,7 +314,7 @@ export function FoldersExplorer({
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder="Filter path, artist, album, catalog ID…"
-            className="fluent-input w-full py-1.5 pl-8 pr-3 text-[13px] text-foreground placeholder:text-muted-foreground"
+            className="arena-input w-full py-1.5 pl-8 pr-3 text-[13px] text-foreground placeholder:text-muted-foreground"
           />
         </label>
       </div>
@@ -344,7 +344,7 @@ export function FoldersExplorer({
                 type="button"
                 onClick={onTriggerScan}
                 disabled={scanning}
-                className="fluent-btn-primary h-[36px] px-4 text-[13px] cursor-pointer disabled:opacity-50"
+                className="arena-btn-primary h-[36px] px-4 text-[13px] cursor-pointer disabled:opacity-50"
               >
                 {scanning ? 'Scanning…' : 'Scan Music Root'}
               </button>
@@ -355,7 +355,7 @@ export function FoldersExplorer({
                   onRoleFilterChange('ALL');
                   onSearchChange('');
                 }}
-                className="fluent-btn-secondary h-[32px] px-3.5 text-[12px] font-medium cursor-pointer"
+                className="arena-btn-secondary h-[32px] px-3.5 text-[12px] font-medium cursor-pointer"
               >
                 Reset Filters
               </button>
@@ -363,12 +363,12 @@ export function FoldersExplorer({
           </div>
         </div>
       ) : (
-        <div className="fluent-card overflow-x-auto">
+        <div className="arena-card overflow-x-auto">
           <table className="w-full border-collapse text-left text-[13px]">
             <thead>
               <tr className="border-b border-border text-[12px] text-muted-foreground">
                 <th className="py-2.5 pl-4 pr-2 w-10">
-                  <FluentCheckbox
+                  <ArenaCheckbox
                     checked={selection.allSelected}
                     indeterminate={selection.someSelected}
                     disabled={selectableFolderPaths.length === 0}
@@ -396,13 +396,13 @@ export function FoldersExplorer({
                   <tr
                     key={folder.rel_path}
                     className={cn(
-                      'align-top hover:bg-[var(--fluent-layer-1-hover)] transition-colors',
-                      selected && 'bg-[var(--fluent-accent-surface)]/45',
+                      'align-top hover:bg-[var(--arena-surface-hover)] arena-transition',
+                      selected && 'bg-[var(--arena-surface-subtle)]',
                     )}
                   >
                     <td className="py-2.5 pl-4 pr-2 align-top">
                       <div className="mt-0.5">
-                        <FluentCheckbox
+                        <ArenaCheckbox
                           checked={selected}
                           disabled={!selectable}
                           ariaLabel={`Select folder ${folder.rel_path}`}
@@ -547,7 +547,7 @@ export function FoldersExplorer({
           type="button"
           disabled={applyingFolders}
           onClick={() => void handleApplySelectedFolders()}
-          className="fluent-btn-primary h-[30px] px-3 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+          className="arena-btn-primary h-[30px] px-3 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
         >
           <Play className="h-3 w-3" aria-hidden="true" />
           <span>Apply Folder Findings ({selection.count})</span>
@@ -557,7 +557,7 @@ export function FoldersExplorer({
           type="button"
           disabled={scanning}
           onClick={onTriggerScan}
-          className="fluent-btn-secondary h-[30px] px-2.5 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+          className="arena-btn-secondary h-[30px] px-2.5 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
         >
           <RefreshCw className={cn('h-3 w-3', scanning && 'animate-spin')} aria-hidden="true" />
           <span>Rescan</span>

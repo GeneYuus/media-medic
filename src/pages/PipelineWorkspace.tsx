@@ -1,19 +1,23 @@
-import {Activity, Bell, Shield, ShieldAlert, Wrench} from 'lucide-react';
+import {Activity, Bell, Inbox, Shield, ShieldAlert} from 'lucide-react';
 import {AnimatePresence, motion} from 'motion/react';
-import {useState} from 'react';
+import type {ReactNode} from 'react';
 import {IndexerWatchdogPanel} from '../components/pipeline/IndexerWatchdogPanel';
 import {NotificationsPanel} from '../components/pipeline/NotificationsPanel';
 import {PipelineLiveView} from '../components/pipeline/PipelineLiveView';
-import {SetupWizard} from '../components/pipeline/SetupWizard';
 import type {PipelineStreamState} from '../hooks/usePipelineStream';
-import {fadeVariants} from '../lib/motion';
+import {viewCrossfadeVariants} from '../lib/motion';
 import {cn} from '../lib/utils';
 
-export type PipelineSubTab = 'live' | 'watchdog' | 'setup' | 'alerts';
+export type PipelineSubTab = 'live' | 'intake' | 'watchdog' | 'alerts';
 
 export interface PipelineWorkspaceProps {
   stream: PipelineStreamState;
+  subTab: PipelineSubTab;
+  onSelectSubTab: (tab: PipelineSubTab) => void;
+  onOpenDoctor: () => void;
   onNotify: (message: string, tone?: 'success' | 'danger' | 'info') => void;
+  intakeCount?: number;
+  intakeContent: ReactNode;
 }
 
 const SUB_TABS: Array<{
@@ -22,20 +26,27 @@ const SUB_TABS: Array<{
   shortLabel: string;
   icon: typeof Activity;
 }> = [
-  {id: 'live', label: 'Live Pipeline', shortLabel: 'Live', icon: Activity},
+  {id: 'live', label: 'Live 10-Step Stream', shortLabel: 'Live', icon: Activity},
+  {id: 'intake', label: 'Intake & Hub', shortLabel: 'Intake', icon: Inbox},
   {id: 'watchdog', label: 'Indexer Watchdog', shortLabel: 'Watchdog', icon: Shield},
-  {id: 'setup', label: 'Setup & Stack', shortLabel: 'Setup', icon: Wrench},
   {id: 'alerts', label: 'Alerts & Policy', shortLabel: 'Alerts', icon: Bell},
 ];
 
-export function PipelineWorkspace({stream, onNotify}: PipelineWorkspaceProps) {
-  const [subTab, setSubTab] = useState<PipelineSubTab>('live');
+export function PipelineWorkspace({
+  stream,
+  subTab,
+  onSelectSubTab,
+  onOpenDoctor,
+  onNotify,
+  intakeCount = 0,
+  intakeContent,
+}: PipelineWorkspaceProps) {
   const gatekeeperDrift = Boolean(stream.stackAudit && !stream.stackAudit.gatekeeper_compliant);
 
   return (
     <div className="space-y-4">
-      {/* Sub-navigation bar — compact and 360px-safe */}
-      <div className="fluent-card p-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+      {/* Sub-navigation bar — flat monochrome 1px hairline and 360px-safe */}
+      <div className="arena-card p-1.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <div
           role="tablist"
           aria-label="Pipeline workspace sections"
@@ -44,47 +55,52 @@ export function PipelineWorkspace({stream, onNotify}: PipelineWorkspaceProps) {
           {SUB_TABS.map((tab) => {
             const Icon = tab.icon;
             const active = subTab === tab.id;
-            const showDriftDot = tab.id === 'setup' && gatekeeperDrift;
+            const count = tab.id === 'intake' && intakeCount > 0 ? intakeCount : undefined;
             return (
               <button
                 key={tab.id}
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => setSubTab(tab.id)}
+                onClick={() => onSelectSubTab(tab.id)}
                 className={cn(
-                  'relative min-h-[40px] px-2 sm:px-3.5 rounded-[7px] text-[12px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap',
+                  'relative min-h-[36px] px-2 sm:px-3 rounded-[3px] text-[12px] font-medium inline-flex items-center justify-center gap-1.5 arena-transition cursor-pointer whitespace-nowrap',
                   active
-                    ? 'bg-[var(--fluent-layer-2)] text-foreground border border-[var(--fluent-border-strong)]'
-                    : 'text-muted-foreground hover:text-foreground hover:bg-[var(--fluent-layer-1-hover)] border border-transparent',
+                    ? 'bg-[var(--arena-fg)] text-[var(--arena-bg)]'
+                    : 'text-[var(--arena-fg-muted)] hover:text-[var(--arena-fg)] hover:bg-[var(--arena-surface-hover)]',
                 )}
               >
                 <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span className="hidden sm:inline">{tab.label}</span>
                 <span className="sm:hidden text-[11px]">{tab.shortLabel}</span>
-                {showDriftDot && (
+                {count !== undefined && (
                   <span
-                    className="h-2 w-2 rounded-full bg-[var(--fluent-warning)] shrink-0"
-                    title="Jellyfin Gatekeeper drift detected"
-                    aria-label="Gatekeeper drift detected"
-                  />
+                    className={cn(
+                      'arena-tabular text-[10.5px] px-1 rounded-[2px]',
+                      active
+                        ? 'bg-[var(--arena-bg)]/15 text-[var(--arena-bg)]'
+                        : 'bg-[var(--arena-surface-subtle)] text-[var(--arena-fg-muted)]',
+                    )}
+                  >
+                    {count}
+                  </span>
                 )}
               </button>
             );
           })}
         </div>
 
-        {gatekeeperDrift && subTab !== 'setup' && (
+        {gatekeeperDrift && (
           <button
             type="button"
-            onClick={() => setSubTab('setup')}
-            className="min-h-[36px] px-3 rounded-[7px] border border-[var(--fluent-warning)] text-[11px] font-medium text-foreground inline-flex items-center justify-center gap-1.5 hover:bg-[var(--fluent-layer-1-hover)] transition-colors cursor-pointer shrink-0"
+            onClick={onOpenDoctor}
+            className="min-h-[34px] px-3 rounded-[3px] border border-[var(--arena-alert)] text-[11.5px] font-medium text-[var(--arena-fg)] inline-flex items-center justify-center gap-1.5 hover:bg-[var(--arena-surface-hover)] arena-transition cursor-pointer shrink-0 whitespace-nowrap"
           >
             <ShieldAlert
-              className="h-3.5 w-3.5 text-[var(--fluent-warning)] shrink-0"
+              className="h-3.5 w-3.5 text-[var(--arena-alert)] shrink-0"
               aria-hidden="true"
             />
-            <span>Gatekeeper Drift — Review Setup</span>
+            <span>Gatekeeper Drift — Open Doctor</span>
           </button>
         )}
       </div>
@@ -93,26 +109,21 @@ export function PipelineWorkspace({stream, onNotify}: PipelineWorkspaceProps) {
       <AnimatePresence mode="wait">
         <motion.div
           key={subTab}
-          variants={fadeVariants}
-          initial="initial"
-          animate="animate"
+          variants={viewCrossfadeVariants}
+          initial="hidden"
+          animate="visible"
           exit="exit"
         >
           {subTab === 'live' && (
             <PipelineLiveView
               stream={stream}
-              onOpenSetup={() => setSubTab('setup')}
+              onOpenSetup={onOpenDoctor}
               onNotify={onNotify}
             />
           )}
+          {subTab === 'intake' && intakeContent}
           {subTab === 'watchdog' && (
             <IndexerWatchdogPanel onStatusUpdated={() => void stream.refreshNow()} />
-          )}
-          {subTab === 'setup' && (
-            <SetupWizard
-              onStackChanged={() => void stream.refreshNow()}
-              onNotify={onNotify}
-            />
           )}
           {subTab === 'alerts' && <NotificationsPanel />}
         </motion.div>

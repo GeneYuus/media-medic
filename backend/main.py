@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import hmac
 import json
 import os
+import sqlite3
 import threading
 from collections import defaultdict
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -70,6 +73,7 @@ from .models import (
     NotificationConfigPatch,
     NotificationTestRequest,
     PathMapTestRequest,
+    PipelineSimulateRequest,
     ProwlarrWatchdogConfigPatch,
     ProwlarrWatchdogReenableRequest,
     ProwlarrWatchdogRunRequest,
@@ -82,6 +86,7 @@ from .models import (
     ScanRunStatus,
     ArrEventsResponse,
     ArrSyncResponse,
+    SshReenableRequest,
     StackProvisionHistoryResponse,
     StackProvisionRequest,
     SyncStatusResponse,
@@ -109,7 +114,12 @@ from .music_auditor import (
 )
 from .music_sovereignty import list_music_folders, scan_music_sovereignty
 from .pipeline_doctor import run_pipeline_doctor, sync_arr_webhooks
-from .staging_fs import cleanup_staging_orphans, get_staging_status
+from .staging_fs import (
+    cleanup_staging_orphans,
+    get_staging_status,
+    scan_remux_work_orphans,
+    verify_staging_topology,
+)
 from .system_info import build_system_info
 from .proposals import (
     batch_approve_proposals,
@@ -185,6 +195,17 @@ async def lifespan(_app: FastAPI):
     _db_journal_mode = init_db()
     _load_persisted_runtime_settings(get_db_path())
     recover_orphaned_batches(db_path=get_db_path())
+    try:
+        cfg_startup = get_settings()
+        verify_staging_topology(cfg_startup, create_dirs=True)
+        scan_remux_work_orphans(
+            db_path=get_db_path(),
+            settings=cfg_startup,
+            auto_sweep=cfg_startup.staging_auto_sweep_on_startup,
+            record_as_startup=True,
+        )
+    except Exception:
+        pass
     notif_hub = get_notification_hub()
     notif_hub.set_sse_publisher(get_event_hub().publish)
     await notif_hub.start(db_path=get_db_path(), attach_listeners=True)
@@ -226,7 +247,18 @@ from .download_bridge import (
 )
 from .notifications import (
     get_notification_hub,
+    handle_telegram_callback_update,
     list_notification_deliveries,
+    reconcile_active_telegram_cards,
+)
+from .pipeline_simulator import (
+    purge_synthetic_pipeline_traces,
+    run_synthetic_pipeline_simulation,
+)
+from .ssh_recovery import (
+    generate_ssh_host_script,
+    get_ssh_recovery_status,
+    trigger_ssh_reenable,
 )
 from .pipeline_tracer import (
     get_pipeline_trace_detail,
@@ -503,21 +535,104 @@ def _build_audit_views(conn, run_id: int) -> tuple[list[ArtistChannel], list[Alb
     return artist_channels, album_blocks
 
 
+def _check_sqlite_read_write(db_path: Path) -> tuple[bool, bool, str, Optional[str]]:
+    """Verify live SQLite read and write health without mutating domain tables."""
+    readable = False
+    writable = False
+    journal_mode = _db_journal_mode
+    error_msg: Optional[str] = None
+    conn: Optional[sqlite3.Connection] = None
+    try:
+        init_db(db_path)
+        conn = sqlite3.connect(str(db_path), timeout=5.0, isolation_level=None)
+        conn.execute("PRAGMA busy_timeout=5000;")
+        row = conn.execute("SELECT 1").fetchone()
+        readable = row is not None and int(row[0]) == 1
+        jm_row = conn.execute("PRAGMA journal_mode;").fetchone()
+        if jm_row and jm_row[0]:
+            journal_mode = str(jm_row[0]).lower()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS _health_probe (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    probed_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO _health_probe (id, probed_at) VALUES (1, ?)",
+                (datetime.now(timezone.utc).isoformat(),),
+            )
+            conn.execute("COMMIT")
+            writable = True
+        except Exception as exc:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            error_msg = f"{type(exc).__name__}: {exc}"
+            writable = False
+    except Exception as exc:
+        error_msg = f"{type(exc).__name__}: {exc}"
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    return readable, writable, journal_mode, error_msg
+
+
 @app.get("/api/health", response_model=HealthResponse)
-def health() -> HealthResponse:
+def health():
     mounts = get_mount_statuses()
     mode = "read-write" if any(m.writable for m in mounts) else "read-only"
     cfg = get_settings()
-    return HealthResponse(
-        status="ok",
+
+    db_readable, db_writable, journal_mode, db_error = _check_sqlite_read_write(get_db_path())
+    db_ok = bool(db_readable and db_writable)
+
+    required_mount_specs = (
+        ("staging", cfg.staging_root),
+        ("movies", cfg.movies_root),
+        ("tv", cfg.tv_root),
+        ("music_jellyfin", cfg.jellyfin_music_root),
+    )
+    required_mounts: list[dict] = []
+    for key, mpath in required_mount_specs:
+        exists = mpath.exists() and mpath.is_dir()
+        readable = exists and os.access(mpath, os.R_OK)
+        writable = exists and os.access(mpath, os.W_OK)
+        required_mounts.append(
+            {
+                "key": key,
+                "path": mpath.as_posix(),
+                "exists": exists,
+                "readable": readable,
+                "writable": writable,
+            }
+        )
+    mounts_ok = all(m["exists"] and m["readable"] for m in required_mounts)
+
+    payload = HealthResponse(
+        status="ok" if db_ok else "degraded",
         service="media-medic",
         app_name=cfg.app_name,
         short_name=cfg.app_short,
-        pass_stage="mm-pass-1",
+        pass_stage="mm-pass-16",
         mode=mode,
-        db_mode=_db_journal_mode,
+        db_mode=journal_mode,
+        db_ok=db_ok,
+        db_readable=db_readable,
+        db_writable=db_writable,
+        db_error=db_error,
+        mounts_ok=mounts_ok,
+        required_mounts=required_mounts,
         mounts=mounts,
     )
+    if not db_ok:
+        return JSONResponse(status_code=503, content=payload.model_dump())
+    return payload
 
 
 # ---------------------------------------------------------------------------
@@ -1404,11 +1519,15 @@ def api_get_video_backups_usage() -> dict:
 
 @app.delete("/api/video/backups/purge")
 def api_purge_video_backups(
-    include_remux_work: bool = Query(default=False),
+    include_remux_work: bool = Query(default=True),
+    include_remux_out: bool = Query(default=False),
+    include_downloader_temp: bool = Query(default=False),
 ) -> dict:
     return purge_all_video_backups(
         db_path=get_db_path(),
         include_remux_work=include_remux_work,
+        include_remux_out=include_remux_out,
+        include_downloader_temp=include_downloader_temp,
     )
 
 
@@ -1818,13 +1937,21 @@ def api_pipeline_doctor() -> dict:
 @app.post("/api/doctor/sync-arr-webhooks")
 def api_doctor_sync_arr_webhooks(
     dry_run: bool = Query(default=False),
+    fix_jellyfin_gatekeeper: bool = Query(default=False),
     payload: Optional[dict] = Body(default=None),
 ) -> dict:
     effective_dry_run = bool(dry_run)
-    if isinstance(payload, dict) and payload.get("dry_run") is not None:
-        effective_dry_run = effective_dry_run or bool(payload.get("dry_run"))
+    effective_fix_gatekeeper = bool(fix_jellyfin_gatekeeper)
+    if isinstance(payload, dict):
+        if payload.get("dry_run") is not None:
+            effective_dry_run = effective_dry_run or bool(payload.get("dry_run"))
+        if payload.get("fix_jellyfin_gatekeeper") is not None:
+            effective_fix_gatekeeper = effective_fix_gatekeeper or bool(
+                payload.get("fix_jellyfin_gatekeeper")
+            )
     return sync_arr_webhooks(
         dry_run=effective_dry_run,
+        fix_jellyfin_gatekeeper=effective_fix_gatekeeper,
         settings=get_settings(),
         db_path=get_db_path(),
     )
@@ -1908,6 +2035,123 @@ def api_notifications_deliveries(
         trace_id=trace_id,
         limit=limit,
         offset=offset,
+    )
+
+
+# ---------------------------------------------------------------------------
+# MM Pass 16 Routes — Stateful Telegram Reconciler, Synthetic Simulator & SSH
+# ---------------------------------------------------------------------------
+
+
+@app.post("/api/telegram/reconcile-active")
+async def api_telegram_reconcile_active(
+    dry_run: bool = Query(default=False),
+    max_age_minutes: Optional[int] = Query(default=None, ge=1, le=43200),
+    payload: Optional[dict] = Body(default=None),
+) -> dict:
+    effective_dry_run = bool(dry_run)
+    effective_age = max_age_minutes
+    if isinstance(payload, dict):
+        if payload.get("dry_run") is not None:
+            effective_dry_run = effective_dry_run or bool(payload.get("dry_run"))
+        if effective_age is None and payload.get("max_age_minutes") is not None:
+            try:
+                effective_age = max(1, int(payload["max_age_minutes"]))
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="Invalid max_age_minutes") from exc
+    return await reconcile_active_telegram_cards(
+        dry_run=effective_dry_run,
+        max_age_minutes=effective_age,
+        db_path=get_db_path(),
+        settings=get_settings(),
+    )
+
+
+@app.post("/api/telegram/webhook")
+async def api_telegram_webhook(
+    request: Request,
+    payload: dict = Body(default_factory=dict),
+) -> dict:
+    cfg = get_settings()
+    expected_secret = (cfg.telegram_webhook_secret or "").strip()
+    if expected_secret:
+        provided = (request.headers.get("x-telegram-bot-api-secret-token") or "").strip()
+        if not provided or not hmac.compare_digest(expected_secret, provided):
+            raise HTTPException(status_code=401, detail="Invalid Telegram webhook secret")
+    return await handle_telegram_callback_update(
+        payload,
+        db_path=get_db_path(),
+        settings=cfg,
+    )
+
+
+@app.post("/api/pipeline/simulate")
+async def api_pipeline_simulate(
+    req: PipelineSimulateRequest = Body(default_factory=PipelineSimulateRequest),
+) -> dict:
+    try:
+        return await run_synthetic_pipeline_simulation(
+            kind=req.kind,
+            with_telegram=req.with_telegram,
+            db_path=get_db_path(),
+            settings=get_settings(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/pipeline/simulate")
+def api_pipeline_simulate_purge() -> dict:
+    return purge_synthetic_pipeline_traces(db_path=get_db_path())
+
+
+@app.get("/api/system/ssh/status")
+async def api_system_ssh_status(
+    host: Optional[str] = Query(default=None, max_length=128),
+    port: Optional[int] = Query(default=None, ge=1, le=65535),
+) -> dict:
+    try:
+        return await get_ssh_recovery_status(
+            host=host,
+            port=port,
+            settings=get_settings(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/system/ssh/reenable")
+async def api_system_ssh_reenable(
+    req: SshReenableRequest = Body(default_factory=SshReenableRequest),
+) -> dict:
+    try:
+        return await trigger_ssh_reenable(
+            host=req.host,
+            port=req.port,
+            wait_seconds=req.wait_seconds,
+            settings=get_settings(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/system/ssh/host-script")
+def api_system_ssh_host_script(
+    mode: str = Query(default="fix", max_length=32),
+    port: Optional[int] = Query(default=None, ge=1, le=65535),
+):
+    cfg = get_settings()
+    resolved_port = int(port if port is not None else cfg.ssh_port)
+    norm_mode = (mode or "fix").strip().lower()
+    try:
+        script_body = generate_ssh_host_script(mode=norm_mode, port=resolved_port)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    filename = "mm-install-ssh-watchdog.ps1" if norm_mode == "install-watchdog" else "mm-ssh-fix.ps1"
+    return PlainTextResponse(
+        content=script_body,
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 

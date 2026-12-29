@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import logging
 import threading
 import contextlib
 import json
@@ -32,6 +33,10 @@ from .staging_fs import (
     _scan_directory_metrics,
     atomic_cross_volume_move,
     check_disk_guard_preflight,
+    is_under_staging,
+    register_active_remux_work_dir,
+    remove_remux_work_dir,
+    unregister_active_remux_work_dir,
     wipe_staging_backups,
 )
 from .sync import trigger_jellyfin_video_refresh
@@ -47,7 +52,19 @@ from .video_auditor import (
 )
 from .webhook_tracker import get_event_hub
 
+logger = logging.getLogger("media_medic.video_worker")
 SPEED_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)x", re.I)
+
+
+def _effective_remux_work_root(cfg: RuntimeSettings) -> Optional[Path]:
+    """Return `cfg.remux_work_root` when mounted and writable, else None (falls back to `/staging/work`)."""
+    root = cfg.remux_work_root
+    try:
+        if root.is_dir() and os.access(root, os.W_OK):
+            return root
+    except OSError:
+        pass
+    return None
 
 
 def resolve_bluray_source(src_path: Path) -> Path:
@@ -76,9 +93,16 @@ class InsufficientDiskSpaceError(RuntimeError):
 class VerificationError(RuntimeError):
     """Raised when post-FFmpeg integrity or foreign-language verification fails."""
 
-    def __init__(self, message: str, *, code: str = "OUTPUT_VERIFICATION_FAILED") -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "OUTPUT_VERIFICATION_FAILED",
+        rollback_needed: bool = False,
+    ) -> None:
         super().__init__(message)
         self.error_code = code
+        self.rollback_needed = bool(rollback_needed)
 
 
 class JobCancelledError(RuntimeError):
@@ -354,17 +378,22 @@ def purge_all_video_backups(
     *,
     db_path: Path,
     settings: Optional[RuntimeSettings] = None,
-    include_remux_work: bool = False,
+    include_remux_work: bool = True,
+    include_remux_out: bool = False,
+    include_downloader_temp: bool = False,
 ) -> dict[str, Any]:
     """
-    Recursively wipe leftover staging backup files, nested dirs, and temp artifacts
-    while strictly preserving `/staging/sabnzbd`, `/staging/rdtclient`, and active job files.
+    Recursively wipe leftover staging backup files, abandoned `/remux-work` dirs, and temp
+    artifacts while strictly preserving `/staging/sabnzbd`, `/staging/rdtclient`,
+    `/staging/.mm-ssh-bridge`, and active job files.
     """
     cfg = settings or get_settings()
     report = wipe_staging_backups(
         db_path=db_path,
         settings=cfg,
         include_remux_work=include_remux_work,
+        include_remux_out=include_remux_out,
+        include_downloader_temp=include_downloader_temp,
     )
     get_video_worker().notify()
     return report
@@ -398,13 +427,14 @@ def safe_cross_drive_swap(
     target_output_path: Path,
     staging_root: Path,
     allowed_media_roots: Sequence[Path],
+    remux_work_root: Optional[Path] = None,
     progress_cb: Optional[Any] = None,
     source_duration_sec: Optional[float] = None,
     probe_fn: Optional[ProbeFn] = None,
 ) -> dict[str, Any]:
     """
     Double-verified EXDEV-safe cross-drive swap:
-      Gate 1 (Pre-Swap on /staging / C:):
+      Gate 1 (Pre-Swap on /staging or /remux-work on C:):
         - check_file_nonzero_slices(work_output_path, slices=12) must pass.
         - ffprobe must succeed and match source duration within +/- 5.0 seconds.
       Step A: Move original `source_path` off media drive -> `/staging/backups/<job_id>/<original_filename>` FIRST
@@ -420,8 +450,12 @@ def safe_cross_drive_swap(
     """
     src_confined = _assert_path_confined(source_path, allowed_media_roots, "Source media")
     dst_confined = _assert_path_confined(target_output_path, allowed_media_roots, "Target media")
+    work_allowed_roots = [*allowed_media_roots, staging_root]
+    eff_remux_work_root = remux_work_root if remux_work_root is not None else get_settings().remux_work_root
+    if eff_remux_work_root is not None:
+        work_allowed_roots.append(eff_remux_work_root)
     work_confined = _assert_path_confined(
-        work_output_path, [*allowed_media_roots, staging_root], "Staging work"
+        work_output_path, work_allowed_roots, "Staging work"
     )
 
     backup_dir = staging_root / "backups" / str(job_id)
@@ -582,7 +616,7 @@ def safe_cross_drive_swap(
                 work_confined.unlink()
         except OSError:
             pass
-    except Exception:
+    except Exception as exc:
         # Clean up <dest>.tmp and preserve original file untouched
         if tmp_dst.exists():
             try:
@@ -594,10 +628,16 @@ def safe_cross_drive_swap(
                 dst_confined.unlink()
             except OSError:
                 pass
+        rollback_restore_failed = False
         if backup_confined.is_file() and not src_confined.exists():
             try:
                 _move_file_exdev_safe(backup_confined, src_confined)
                 _cleanup_empty_dir(backup_dir, staging_root / "backups")
+            except Exception:
+                rollback_restore_failed = True
+        if rollback_restore_failed or not src_confined.is_file() or backup_confined.is_file():
+            try:
+                setattr(exc, "rollback_needed", True)
             except Exception:
                 pass
         raise
@@ -677,6 +717,7 @@ def _row_to_job_record(row: sqlite3.Row) -> dict[str, Any]:
         "source_path": row["source_path"] if "source_path" in keys else None,
         "target_output_path": row["target_output_path"] if "target_output_path" in keys else None,
         "staging_temp_path": row["staging_temp_path"],
+        "remux_work_dir": row["remux_work_dir"] if "remux_work_dir" in keys else None,
         "backup_path": backup_path,
         "backup_size_bytes": row["backup_size_bytes"] if "backup_size_bytes" in keys else None,
         "backup_deleted_at": backup_deleted_at,
@@ -915,12 +956,15 @@ def enqueue_video_jobs(
             job_id = int(cur.lastrowid)
 
             # Compute exact staging work path using assigned job_id and persist exact ffmpeg_cmd
+            eff_remux_root = _effective_remux_work_root(cfg)
             work_path, final_target = resolve_staging_work_path(
                 job_id=job_id,
                 source_path=source_path.resolve(),
                 staging_root=cfg.staging_root,
                 use_staging=use_staging,
+                remux_work_root=eff_remux_root,
             )
+            remux_work_dir_str = work_path.parent.as_posix() if use_staging else None
             final_spec = build_ffmpeg_command(
                 plan=plan_bundle,
                 source_path=source_path.resolve(),
@@ -932,6 +976,7 @@ def enqueue_video_jobs(
                 """
                 UPDATE video_jobs
                 SET staging_temp_path = ?,
+                    remux_work_dir = ?,
                     target_output_path = ?,
                     ffmpeg_cmd_json = ?,
                     updated_at = ?
@@ -939,6 +984,7 @@ def enqueue_video_jobs(
                 """,
                 (
                     work_path.as_posix(),
+                    remux_work_dir_str,
                     final_target.as_posix(),
                     json.dumps(list(final_spec.cmd)),
                     now_iso,
@@ -1245,11 +1291,23 @@ class VideoJobWorker:
         now_iso = _utc_now_iso()
         with db_write_session(db_path) as conn:
             stale = conn.execute(
-                "SELECT id, staging_temp_path FROM video_jobs WHERE status = 'running'"
+                "SELECT id, staging_temp_path, remux_work_dir FROM video_jobs WHERE status = 'running'"
             ).fetchall()
             for row in stale:
+                keys = set(row.keys())
+                remux_dir_raw = row["remux_work_dir"] if "remux_work_dir" in keys else None
                 temp_path = row["staging_temp_path"]
-                if temp_path:
+                cleaned_dir = False
+                if remux_dir_raw and not settings.keep_failed_remux_work:
+                    try:
+                        remux_dir = Path(str(remux_dir_raw))
+                        if is_under_staging(remux_dir, settings=settings):
+                            res = remove_remux_work_dir(remux_dir, settings=settings)
+                            if res.get("removed"):
+                                cleaned_dir = True
+                    except OSError:
+                        pass
+                if not cleaned_dir and temp_path and not settings.keep_failed_remux_work:
                     try:
                         p = Path(str(temp_path))
                         if p.is_file():
@@ -1549,6 +1607,10 @@ class VideoJobWorker:
             sonarr_series_id = video_row["sonarr_series_id"]
 
             work_path: Optional[Path] = None
+            remux_work_dir: Optional[Path] = None
+            swap_verified = False
+            rollback_needed = False
+            was_cancelled = False
             started_iso = _utc_now_iso()
 
             try:
@@ -1617,13 +1679,18 @@ class VideoJobWorker:
                 if plan_bundle is None:
                     raise LookupError(f"Unable to build video plan for video_file_id={video_id}")
 
+                eff_remux_root = _effective_remux_work_root(cfg)
                 work_path, final_target = resolve_staging_work_path(
                     job_id=job_id,
                     source_path=src_confined,
                     staging_root=cfg.staging_root,
                     use_staging=use_staging,
+                    remux_work_root=eff_remux_root,
                 )
                 work_path.parent.mkdir(parents=True, exist_ok=True)
+                if use_staging:
+                    remux_work_dir = work_path.parent
+                    register_active_remux_work_dir(job_id, remux_work_dir)
 
                 spec: FfmpegCommandSpec = build_ffmpeg_command(
                     plan=plan_bundle,
@@ -1640,6 +1707,7 @@ class VideoJobWorker:
                     stage="remuxing",
                     started_at=started_iso,
                     staging_temp_path=work_path.as_posix(),
+                    remux_work_dir=remux_work_dir.as_posix() if remux_work_dir is not None else None,
                     source_path=src_confined.as_posix(),
                     target_output_path=final_target.as_posix(),
                     used_staging=1 if use_staging else 0,
@@ -1800,10 +1868,12 @@ class VideoJobWorker:
                         target_output_path=final_target,
                         staging_root=cfg.staging_root,
                         allowed_media_roots=allowed_media_roots,
+                        remux_work_root=cfg.remux_work_root,
                         progress_cb=_on_swap_progress,
                         source_duration_sec=src_duration,
                         probe_fn=probe_fn,
                     )
+                    swap_verified = bool(swap_result.get("double_verified", True))
 
                 # Update video_files path/mtime loop-guard stamp & re-probe swapped file
                 _stamp_video_swapped(
@@ -1909,8 +1979,9 @@ class VideoJobWorker:
                 return get_video_job(job_id, db_path=target_db) or {}
 
             except JobCancelledError:
+                was_cancelled = True
                 self._cancelled_jobs.discard(job_id)
-                if work_path is not None and work_path.exists():
+                if remux_work_dir is None and work_path is not None and work_path.exists():
                     try:
                         work_path.unlink()
                     except OSError:
@@ -1939,7 +2010,14 @@ class VideoJobWorker:
 
             except Exception as exc:
                 self._cancelled_jobs.discard(job_id)
-                if work_path is not None and work_path.exists():
+                rollback_needed = bool(getattr(exc, "rollback_needed", False))
+                if (
+                    remux_work_dir is None
+                    and not rollback_needed
+                    and not cfg.keep_failed_remux_work
+                    and work_path is not None
+                    and work_path.exists()
+                ):
                     try:
                         work_path.unlink()
                     except OSError:
@@ -1968,6 +2046,43 @@ class VideoJobWorker:
                     pass
                 return get_video_job(job_id, db_path=target_db) or {}
 
+            finally:
+                unregister_active_remux_work_dir(job_id)
+                if remux_work_dir is not None and is_under_staging(remux_work_dir, settings=cfg):
+                    should_clean = False
+                    if swap_verified:
+                        should_clean = True
+                    elif rollback_needed:
+                        should_clean = False
+                    elif was_cancelled or not cfg.keep_failed_remux_work:
+                        should_clean = True
+
+                    if should_clean:
+                        try:
+                            cleanup_res = remove_remux_work_dir(remux_work_dir, settings=cfg)
+                            logger.info(
+                                "Cleaned remux work dir for job_id=%s path=%s freed_bytes=%s removed=%s",
+                                job_id,
+                                remux_work_dir.as_posix(),
+                                cleanup_res.get("freed_bytes", 0),
+                                cleanup_res.get("removed", False),
+                            )
+                        except Exception as cleanup_exc:
+                            logger.warning(
+                                "Failed to clean remux work dir for job_id=%s path=%s: %s",
+                                job_id,
+                                remux_work_dir.as_posix(),
+                                cleanup_exc,
+                            )
+                    else:
+                        logger.info(
+                            "Preserved remux work dir for job_id=%s path=%s (rollback_needed=%s, keep_failed_remux_work=%s)",
+                            job_id,
+                            remux_work_dir.as_posix(),
+                            rollback_needed,
+                            cfg.keep_failed_remux_work,
+                        )
+
     async def cancel_job(
         self,
         job_id: int,
@@ -1986,6 +2101,8 @@ class VideoJobWorker:
                 raise LookupError(f"Video job id={job_id} not found")
             status = str(row["status"])
             temp_path_raw = row["staging_temp_path"]
+            keys = set(row.keys())
+            remux_dir_raw = row["remux_work_dir"] if "remux_work_dir" in keys else None
 
         if status not in {"queued", "running", "paused_low_disk"}:
             raise ValueError(f"Cannot cancel job id={job_id} in terminal status '{status}'")
@@ -2005,12 +2122,23 @@ class VideoJobWorker:
             except ProcessLookupError:
                 pass
 
-        if temp_path_raw:
+        unregister_active_remux_work_dir(job_id)
+        cleaned_remux_dir = False
+        if remux_dir_raw:
+            remux_dir = Path(str(remux_dir_raw))
+            try:
+                if is_under_staging(remux_dir, settings=cfg):
+                    res = remove_remux_work_dir(remux_dir, settings=cfg)
+                    cleaned_remux_dir = bool(res.get("removed"))
+            except OSError:
+                pass
+
+        if not cleaned_remux_dir and temp_path_raw:
             temp_path = Path(str(temp_path_raw))
             try:
                 _assert_path_confined(
                     temp_path,
-                    [cfg.staging_root, cfg.movies_root, cfg.tv_root],
+                    [cfg.staging_root, cfg.remux_work_root, cfg.movies_root, cfg.tv_root],
                     "Staging work",
                 )
                 if temp_path.is_file():

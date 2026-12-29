@@ -8,8 +8,9 @@ import {
   Trash2,
 } from 'lucide-react';
 import {useState} from 'react';
-import {FluentProgressBar} from './FluentControls';
+import {ArenaProgressBar} from './ArenaControls';
 import {
+  purgeAllVideoBackups,
   runStagingCleanup,
   type StagingCleanupResponse,
   type StagingStatusResponse,
@@ -61,23 +62,23 @@ function VolumeGauge({volume}: {volume: StagingVolumeSummary}) {
             unavailable
               ? 'text-muted-foreground'
               : isLow
-                ? 'text-[var(--fluent-danger)]'
-                : 'text-[var(--fluent-success)]',
+                ? 'text-[var(--arena-red-3)]'
+                : 'text-[var(--arena-green-3)]',
           )}
         >
           {unavailable ? 'Unavailable' : isLow ? 'Low Disk — Paused' : 'Healthy'}
         </span>
       </div>
 
-      <FluentProgressBar
+      <ArenaProgressBar
         value={unavailable ? 0 : pct}
         tone={isLow ? 'danger' : pct >= 85 ? 'warning' : 'success'}
       />
 
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] fluent-tabular text-muted-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] arena-tabular text-muted-foreground">
         <span>
           Free:{' '}
-          <strong className={cn('text-foreground', isLow && 'text-[var(--fluent-danger)]')}>
+          <strong className={cn('text-foreground', isLow && 'text-[var(--arena-red-3)]')}>
             {volume.free_gb !== null ? `${volume.free_gb.toFixed(2)} GB` : '—'}
           </strong>
           {volume.total_gb !== null ? ` / ${volume.total_gb.toFixed(1)} GB` : ''}
@@ -99,10 +100,35 @@ export function StagingDiskGuardPanel({
 }: StagingDiskGuardPanelProps) {
   const [previewing, setPreviewing] = useState(false);
   const [purging, setPurging] = useState(false);
+  const [wipingOrphans, setWipingOrphans] = useState(false);
   const [previewReport, setPreviewReport] = useState<StagingCleanupResponse | null>(null);
   const [lastCleanupReport, setLastCleanupReport] = useState<StagingCleanupResponse | null>(null);
 
   const orphanHours = status?.thresholds.staging_orphan_hours ?? 24;
+  const orphanedRemuxDirs = status?.orphaned_remux_work ?? [];
+  const orphanedRemuxBytes = status?.orphaned_remux_work_bytes ?? 0;
+
+  const handleWipeStagingAndRemuxWork = async () => {
+    if (wipingOrphans || purging || previewing) return;
+    setWipingOrphans(true);
+    try {
+      const report = await purgeAllVideoBackups({includeRemuxWork: true});
+      const freed = report.total_freed_bytes ?? report.freed_bytes ?? report.reclaimed_bytes;
+      const errCount = report.errors?.length ?? report.failed ?? 0;
+      onNotify(
+        `Wiped staging & orphaned /remux-work (${formatBytes(freed)} freed)${errCount > 0 ? ` · ${errCount} error(s)` : ''}`,
+        errCount > 0 ? 'danger' : 'success',
+      );
+      await onRefresh();
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Unable to wipe staging & orphaned /remux-work',
+        'danger',
+      );
+    } finally {
+      setWipingOrphans(false);
+    }
+  };
 
   const handlePreviewOrphans = async () => {
     if (previewing || purging) return;
@@ -151,16 +177,16 @@ export function StagingDiskGuardPanel({
   };
 
   return (
-    <div className="fluent-card overflow-hidden">
+    <div className="arena-card overflow-hidden">
       <div className="px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <HardDrive className="h-4 w-4 text-[var(--fluent-accent)] shrink-0" aria-hidden="true" />
+            <HardDrive className="h-4 w-4 text-[var(--arena-fg)] shrink-0" aria-hidden="true" />
             <h2 className="text-[14px] font-semibold text-foreground">
               Staging Explorer &amp; Disk Guard
             </h2>
           </div>
-          <p className="text-[12px] text-muted-foreground mt-0.5 fluent-tabular">
+          <p className="text-[12px] text-muted-foreground mt-0.5 arena-tabular">
             C: floor {status ? `${status.thresholds.c_min_free_gb} GB` : '25 GB'}
             {' · '}D: floor {status ? `${status.thresholds.d_min_free_gb} GB` : '50 GB'}
             {' · '}Preflight {status ? `${status.thresholds.c_preflight_multiplier}x` : '1.2x'}
@@ -173,7 +199,7 @@ export function StagingDiskGuardPanel({
             type="button"
             disabled={previewing || purging}
             onClick={() => void handlePreviewOrphans()}
-            className="fluent-btn-secondary h-[30px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45"
+            className="arena-btn-secondary h-[30px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45"
           >
             <Eye className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{previewing ? 'Scanning…' : `Preview Orphans (${orphanHours}h+)`}</span>
@@ -183,7 +209,7 @@ export function StagingDiskGuardPanel({
             type="button"
             disabled={purging || previewing}
             onClick={() => void handlePurgeOrphans()}
-            className="h-[30px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer rounded-[7px] border border-[var(--fluent-danger-border)] bg-[var(--fluent-danger-surface)] text-[var(--fluent-danger)] hover:opacity-90 disabled:opacity-45"
+            className="arena-btn-danger h-[30px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45"
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{purging ? 'Purging…' : 'Purge Orphans'}</span>
@@ -194,7 +220,7 @@ export function StagingDiskGuardPanel({
             disabled={loading}
             onClick={() => void onRefresh()}
             aria-label="Refresh staging status"
-            className="fluent-btn-secondary h-[30px] px-2.5 text-[12px] inline-flex items-center justify-center whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45"
+            className="arena-btn-secondary h-[30px] px-2.5 text-[12px] inline-flex items-center justify-center whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45"
           >
             <RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} aria-hidden="true" />
           </button>
@@ -205,10 +231,10 @@ export function StagingDiskGuardPanel({
       {status && (status.circuit_breaker_tripped || status.paused_low_disk_jobs > 0) && (
         <div
           role="alert"
-          className="px-4 py-3 border-b border-border bg-[var(--fluent-warning-surface)]/55 flex flex-wrap items-start gap-2.5 text-[12px]"
+          className="px-4 py-3 border-b border-border bg-[var(--arena-surface)] flex flex-wrap items-start gap-2.5 text-[12px]"
         >
           <AlertTriangle
-            className="h-4 w-4 text-[var(--fluent-warning)] shrink-0 mt-0.5"
+            className="h-4 w-4 text-[var(--arena-alert)] shrink-0 mt-0.5"
             aria-hidden="true"
           />
           <div className="space-y-0.5 min-w-0">
@@ -239,11 +265,56 @@ export function StagingDiskGuardPanel({
         </div>
       )}
 
+      {/* Pass 17: Orphaned /remux-work Startup & Live Detection Strip */}
+      {orphanedRemuxDirs.length > 0 && (
+        <div className="px-4 py-3 border-b border-border bg-[var(--arena-surface)] space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0 text-[12px]">
+              <AlertTriangle
+                className="h-3.5 w-3.5 text-[var(--arena-alert)] shrink-0"
+                aria-hidden="true"
+              />
+              <span className="font-semibold text-foreground arena-tabular">
+                {orphanedRemuxDirs.length} abandoned /remux-work folder
+                {orphanedRemuxDirs.length === 1 ? '' : 's'} detected ({formatBytes(orphanedRemuxBytes)})
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={wipingOrphans || purging}
+              onClick={() => void handleWipeStagingAndRemuxWork()}
+              className="arena-btn-danger h-[28px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                {wipingOrphans ? 'Wiping…' : 'Wipe Staging & Orphaned RemuxWork'}
+              </span>
+            </button>
+          </div>
+          <ul className="space-y-1 text-[11px] font-mono text-muted-foreground">
+            {orphanedRemuxDirs.slice(0, 4).map((orphan) => (
+              <li key={orphan.path} className="flex items-center justify-between gap-3">
+                <span className="truncate">{orphan.path}</span>
+                <span className="arena-tabular shrink-0">
+                  {formatBytes(orphan.size_bytes)} · {orphan.file_count} file
+                  {orphan.file_count === 1 ? '' : 's'} · {formatAgeHours(orphan.age_hours)} old
+                </span>
+              </li>
+            ))}
+            {orphanedRemuxDirs.length > 4 && (
+              <li className="text-[11px] font-sans text-muted-foreground">
+                +{orphanedRemuxDirs.length - 4} additional orphaned /remux-work folder(s)
+              </li>
+            )}
+          </ul>
+        </div>
+      )}
+
       {/* Orphan Sweeper Dry-Run Preview */}
       {previewReport && (
-        <div className="px-4 py-3 border-b border-border bg-[var(--fluent-canvas)]/45 space-y-2">
+        <div className="px-4 py-3 border-b border-border bg-[var(--arena-bg)] space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-            <div className="font-medium text-foreground fluent-tabular">
+            <div className="font-medium text-foreground arena-tabular">
               Orphan Preview (&gt;= {previewReport.cutoff_hours}h):{' '}
               <strong>{previewReport.candidate_files}</strong> file
               {previewReport.candidate_files === 1 ? '' : 's'} ·{' '}
@@ -258,7 +329,7 @@ export function StagingDiskGuardPanel({
                   type="button"
                   disabled={purging}
                   onClick={() => void handlePurgeOrphans()}
-                  className="h-[26px] px-2.5 text-[11px] font-semibold rounded-[6px] bg-[var(--fluent-danger)] text-[var(--mc-danger-fg)] hover:opacity-90 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                  className="arena-btn-danger h-[26px] px-2.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer disabled:opacity-50"
                 >
                   {purging ? 'Purging…' : `Confirm Purge (${formatBytes(previewReport.reclaimable_bytes)})`}
                 </button>
@@ -278,7 +349,7 @@ export function StagingDiskGuardPanel({
               {previewReport.candidates.slice(0, 6).map((item) => (
                 <li key={item.path} className="flex items-center justify-between gap-3">
                   <span className="truncate">{item.path}</span>
-                  <span className="fluent-tabular shrink-0">
+                  <span className="arena-tabular shrink-0">
                     {formatBytes(item.size_bytes)} · {formatAgeHours(item.age_hours)} old
                   </span>
                 </li>
@@ -299,9 +370,9 @@ export function StagingDiskGuardPanel({
 
       {/* Last Orphan Purge Result */}
       {lastCleanupReport && (
-        <div className="px-4 py-3 border-b border-border bg-[var(--fluent-canvas)]/45 space-y-1 text-[12px]">
+        <div className="px-4 py-3 border-b border-border bg-[var(--arena-bg)] space-y-1 text-[12px]">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-medium text-foreground fluent-tabular">
+            <span className="font-medium text-foreground arena-tabular">
               Orphan Sweep Completed: {lastCleanupReport.deleted_files} file
               {lastCleanupReport.deleted_files === 1 ? '' : 's'} removed ·{' '}
               {lastCleanupReport.deleted_dirs} dir
@@ -320,7 +391,7 @@ export function StagingDiskGuardPanel({
             </button>
           </div>
           {lastCleanupReport.errors.length > 0 && (
-            <div className="text-[11px] text-[var(--fluent-danger)] space-y-0.5">
+            <div className="text-[11px] text-[var(--arena-red-3)] space-y-0.5">
               {lastCleanupReport.errors.slice(0, 4).map((e) => (
                 <div key={e.path} className="font-mono truncate">
                   {e.path}: {e.error}
@@ -346,35 +417,35 @@ export function StagingDiskGuardPanel({
             </thead>
             <tbody className="divide-y divide-border">
               {status.directories.map((dir) => (
-                <tr key={dir.key} className="hover:bg-[var(--fluent-layer-1-hover)] transition-colors">
+                <tr key={dir.key} className="hover:bg-[var(--arena-surface-hover)] arena-transition">
                   <td className="py-2.5 pl-4 pr-3">
                     <div className="font-medium text-foreground">{dir.label}</div>
                     <div className="text-[11px] font-mono text-muted-foreground">{dir.path}</div>
                   </td>
                   <td className="py-2.5 px-3 whitespace-nowrap text-[12px]">
                     {dir.protected ? (
-                      <span className="inline-flex items-center gap-1.5 text-[var(--fluent-accent)] font-medium">
+                      <span className="inline-flex items-center gap-1.5 text-[var(--arena-fg)] font-medium">
                         <FolderLock className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Protected Mount</span>
                       </span>
                     ) : !dir.exists ? (
                       <span className="text-muted-foreground">Not Mounted</span>
                     ) : dir.writable ? (
-                      <span className="inline-flex items-center gap-1.5 text-[var(--fluent-success)]">
+                      <span className="inline-flex items-center gap-1.5 text-[var(--arena-green-3)]">
                         <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Writable</span>
                       </span>
                     ) : (
-                      <span className="text-[var(--fluent-warning)]">Read-Only</span>
+                      <span className="text-[var(--arena-alert)]">Read-Only</span>
                     )}
                   </td>
-                  <td className="py-2.5 px-3 text-right fluent-tabular text-[12px] text-foreground whitespace-nowrap">
+                  <td className="py-2.5 px-3 text-right arena-tabular text-[12px] text-foreground whitespace-nowrap">
                     {dir.file_count}
                   </td>
-                  <td className="py-2.5 px-3 text-right fluent-tabular text-[12px] text-foreground whitespace-nowrap">
+                  <td className="py-2.5 px-3 text-right arena-tabular text-[12px] text-foreground whitespace-nowrap">
                     {formatBytes(dir.size_bytes)}
                   </td>
-                  <td className="py-2.5 pl-3 pr-4 text-right fluent-tabular text-[12px] text-muted-foreground whitespace-nowrap">
+                  <td className="py-2.5 pl-3 pr-4 text-right arena-tabular text-[12px] text-muted-foreground whitespace-nowrap">
                     {formatAgeHours(dir.oldest_file_age_hours)}
                   </td>
                 </tr>

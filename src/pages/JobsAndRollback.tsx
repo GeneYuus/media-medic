@@ -12,15 +12,15 @@ import {
 } from 'lucide-react';
 import {useCallback, useEffect, useMemo, useState} from 'react';
 import {
+  ArenaCheckbox,
   BulkActionBar,
-  FluentCheckbox,
   FrostedConfirmDialog,
 } from '../components/BulkActionBar';
 import {
-  FluentProgressBar,
-  FluentStatusBadge,
-  FluentToggleSwitch,
-} from '../components/FluentControls';
+  ArenaBadge,
+  ArenaProgressBar,
+  ArenaSwitch,
+} from '../components/ArenaControls';
 import {useActivity} from '../context/ActivityContext';
 import {useMultiSelect} from '../hooks/useMultiSelect';
 import {
@@ -95,7 +95,8 @@ export function JobsAndRollback({
   const [backupsUsage, setBackupsUsage] = useState<StagingBackupsUsage | null>(null);
   const [stagingStatus, setStagingStatus] = useState<StagingStatusResponse | null>(null);
   const [purgingAll, setPurgingAll] = useState(false);
-  const [includeRemuxWorkOnWipe, setIncludeRemuxWorkOnWipe] = useState(false);
+  const [includeRemuxWorkOnWipe, setIncludeRemuxWorkOnWipe] = useState(true);
+  const [includeRemuxOutOnWipe, setIncludeRemuxOutOnWipe] = useState(false);
   const [lastWipeReport, setLastWipeReport] = useState<VideoBackupsPurgeResponse | null>(null);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [confirmPurgeAll, setConfirmPurgeAll] = useState(false);
@@ -186,13 +187,23 @@ export function JobsAndRollback({
     ? `${backupsUsage.total_gb.toFixed(2)} GB`
     : formatGb(reclaimableBytes);
   const remuxWorkBytes =
-    stagingStatus?.directories.find((d) => d.key === 'remux_work')?.size_bytes ?? 0;
+    stagingStatus?.orphaned_remux_work_bytes ??
+    stagingStatus?.directories.find((d) => d.key === 'remux_work')?.size_bytes ??
+    0;
+  const remuxOutBytes =
+    stagingStatus?.directories.find((d) => d.key === 'remux_out')?.size_bytes ?? 0;
+  const combinedWipeBytes =
+    liveBackupBytes +
+    (includeRemuxWorkOnWipe ? remuxWorkBytes : 0) +
+    (includeRemuxOutOnWipe ? remuxOutBytes : 0);
+  const combinedWipeGbLabel = formatGb(combinedWipeBytes);
   const hasAnyBackupsToPurge =
     liveBackupBytes > 0 ||
     (backupsUsage?.file_count ?? 0) > 0 ||
     (backupsUsage?.folder_count ?? 0) > 0 ||
     backupJobs.length > 0 ||
-    remuxWorkBytes > 0;
+    remuxWorkBytes > 0 ||
+    (stagingStatus?.orphaned_remux_work_count ?? 0) > 0;
 
   const handleToggleAutoWipe = async (next: boolean) => {
     if (savingAutoWipe) return;
@@ -227,17 +238,20 @@ export function JobsAndRollback({
     setPurgingAll(true);
     const actId = startActivity({
       kind: 'bulk_op',
-      label: `Wipe All Staging Backups (${liveBackupGbLabel})`,
+      label: `Wipe Staging & Orphaned RemuxWork (${combinedWipeGbLabel})`,
       stage: 'Deleting',
       percent: null,
     });
     try {
-      const res = await purgeAllVideoBackups({includeRemuxWork: includeRemuxWorkOnWipe});
+      const res = await purgeAllVideoBackups({
+        includeRemuxWork: includeRemuxWorkOnWipe,
+        includeRemuxOut: includeRemuxOutOnWipe,
+      });
       if (res.backups_usage) setBackupsUsage(res.backups_usage);
       setLastWipeReport(res);
       const delFiles = res.deleted_files ?? res.purged_count;
       const delDirs = res.deleted_dirs ?? 0;
-      const freed = res.freed_bytes ?? res.reclaimed_bytes;
+      const freed = res.total_freed_bytes ?? res.freed_bytes ?? res.reclaimed_bytes;
       const skipped = res.skipped_active?.length ?? 0;
       const errCount = res.errors?.length ?? res.failed ?? 0;
       completeActivity(
@@ -246,7 +260,8 @@ export function JobsAndRollback({
       );
       backupSelection.clear();
       setConfirmPurgeAll(false);
-      setIncludeRemuxWorkOnWipe(false);
+      setIncludeRemuxWorkOnWipe(true);
+      setIncludeRemuxOutOnWipe(false);
       await loadAll(true);
       onRefreshSystemInfo();
     } catch (err) {
@@ -425,7 +440,7 @@ export function JobsAndRollback({
             type="button"
             disabled={jobs.length === 0}
             onClick={() => setClearJobsModalOpen(true)}
-            className="fluent-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+            className="arena-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
           >
             <Archive className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Archive &amp; Clear Finished Jobs</span>
@@ -433,7 +448,7 @@ export function JobsAndRollback({
           <button
             type="button"
             onClick={() => void loadAll(false)}
-            className="fluent-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            className="arena-btn-secondary h-[34px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
           >
             <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Refresh</span>
@@ -442,13 +457,13 @@ export function JobsAndRollback({
       </div>
 
       {/* Live FFmpeg Queue */}
-      <div className="fluent-card overflow-hidden">
+      <div className="arena-card overflow-hidden">
         <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <Activity className="h-4 w-4 text-[var(--fluent-accent)]" aria-hidden="true" />
+            <Activity className="h-4 w-4 text-[var(--arena-fg)]" aria-hidden="true" />
             <h2 className="text-[14px] font-semibold text-foreground">Live FFmpeg Queue</h2>
           </div>
-          <span className="fluent-tabular text-[12px] text-muted-foreground">
+          <span className="arena-tabular text-[12px] text-muted-foreground">
             {jobs.length} job{jobs.length === 1 ? '' : 's'}
           </span>
         </div>
@@ -473,17 +488,17 @@ export function JobsAndRollback({
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0 space-y-0.5">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="fluent-tabular text-[12px] text-muted-foreground">
+                        <span className="arena-tabular text-[12px] text-muted-foreground">
                           #{job.id}
                         </span>
                         <span className="text-[14px] font-medium text-foreground">
                           {job.video_title || `Video #${job.video_file_id}`}
                         </span>
-                        <FluentStatusBadge tone={jobTone(job.status)}>
+                        <ArenaBadge tone={jobTone(job.status)}>
                           {job.status === 'paused_low_disk' ? 'Paused · Low Disk' : job.status}
-                        </FluentStatusBadge>
+                        </ArenaBadge>
                         {job.status === 'completed' && job.double_verified && (
-                          <FluentStatusBadge
+                          <ArenaBadge
                             tone="success"
                             title={
                               job.verification_summary ||
@@ -492,14 +507,14 @@ export function JobsAndRollback({
                           >
                             <ShieldCheck className="h-3 w-3" aria-hidden="true" />
                             <span>Verified</span>
-                          </FluentStatusBadge>
+                          </ArenaBadge>
                         )}
                       </div>
                       <p className="text-[11px] font-mono text-muted-foreground truncate max-w-[680px]">
                         Staging: {job.staging_temp_path || job.source_path || '/staging/work'}
                       </p>
                       {job.status === 'completed' && job.verification_summary && (
-                        <p className="text-[11px] text-[var(--fluent-success)] fluent-tabular">
+                        <p className="text-[11px] text-[var(--arena-green-3)] arena-tabular">
                           {job.verification_summary}
                         </p>
                       )}
@@ -511,7 +526,7 @@ export function JobsAndRollback({
                           type="button"
                           disabled={busy}
                           onClick={() => void handleCancelJob(job.id)}
-                          className="fluent-btn-secondary h-[30px] px-2.5 text-[12px] text-[var(--fluent-danger)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          className="arena-btn-secondary h-[30px] px-2.5 text-[12px] text-[var(--arena-red-3)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                         >
                           <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>Cancel</span>
@@ -533,9 +548,9 @@ export function JobsAndRollback({
                           className={cn(
                             'inline-flex items-center gap-1.5 capitalize',
                             current
-                              ? 'text-[var(--fluent-accent)] font-semibold'
+                              ? 'text-[var(--arena-fg)] font-semibold'
                               : done
-                                ? 'text-[var(--fluent-success)]'
+                                ? 'text-[var(--arena-green-3)]'
                                 : 'text-muted-foreground',
                           )}
                         >
@@ -551,7 +566,7 @@ export function JobsAndRollback({
                   </div>
 
                   <div className="space-y-1.5">
-                    <FluentProgressBar
+                    <ArenaProgressBar
                       value={job.progress_pct}
                       indeterminate={job.status === 'queued'}
                       tone={
@@ -562,7 +577,7 @@ export function JobsAndRollback({
                             : 'info'
                       }
                     />
-                    <div className="flex flex-wrap items-center justify-between gap-3 text-[11px] text-muted-foreground fluent-tabular">
+                    <div className="flex flex-wrap items-center justify-between gap-3 text-[11px] text-muted-foreground arena-tabular">
                       <span>{Math.round(job.progress_pct)}%</span>
                       <span>
                         FPS: {job.fps !== null ? job.fps.toFixed(1) : '—'} · Speed:{' '}
@@ -572,7 +587,7 @@ export function JobsAndRollback({
                   </div>
 
                   {job.status === 'paused_low_disk' && (
-                    <p className="text-[12px] text-[var(--fluent-warning)]">
+                    <p className="text-[12px] text-[var(--arena-alert)]">
                       {job.error_message ||
                         'Paused by C:/D: disk-space circuit breaker — will auto-resume when free space recovers.'}{' '}
                       Auto-resumes automatically once disk floors recover.
@@ -580,7 +595,7 @@ export function JobsAndRollback({
                   )}
 
                   {job.error_message && !isActive && (
-                    <p className="text-[12px] text-[var(--fluent-danger)]">{job.error_message}</p>
+                    <p className="text-[12px] text-[var(--arena-red-3)]">{job.error_message}</p>
                   )}
                 </div>
               );
@@ -601,17 +616,17 @@ export function JobsAndRollback({
       />
 
       {/* Staging Backups (/staging/backups) with Live Disk Telemetry & Storage Controls */}
-      <div className="fluent-card overflow-hidden">
+      <div className="arena-card overflow-hidden">
         <div className="px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <HardDrive className="h-4 w-4 text-[var(--fluent-warning)]" aria-hidden="true" />
+            <HardDrive className="h-4 w-4 text-[var(--arena-alert)]" aria-hidden="true" />
             <h2 className="text-[14px] font-semibold text-foreground">
               Staging Backups (/staging/backups)
             </h2>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            <span className="fluent-tabular text-[12px] text-muted-foreground">
+            <span className="arena-tabular text-[12px] text-muted-foreground">
               Live disk usage:{' '}
               <strong className="text-foreground">{liveBackupGbLabel}</strong>
               {' · '}
@@ -624,20 +639,20 @@ export function JobsAndRollback({
               type="button"
               disabled={!hasAnyBackupsToPurge || purgingAll}
               onClick={() => setConfirmPurgeAll(true)}
-              className="h-[30px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer rounded-[7px] border border-[var(--fluent-danger-border)] bg-[var(--fluent-danger-surface)] text-[var(--fluent-danger)] hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed"
+              className="h-[30px] px-3 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer rounded-[3px] border border-[var(--arena-red-2)] bg-[var(--arena-red-1)] text-[var(--arena-red-3)] hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="fluent-tabular">
+              <span className="arena-tabular">
                 {purgingAll
                   ? 'Wiping…'
-                  : `Wipe All Backups (${liveBackupGbLabel})`}
+                  : `Wipe Staging & Orphaned RemuxWork (${combinedWipeGbLabel})`}
               </span>
             </button>
           </div>
         </div>
 
-        <div className="px-4 py-3 border-b border-border bg-[var(--fluent-canvas)]/35">
-          <FluentToggleSwitch
+        <div className="px-4 py-3 border-b border-border bg-[var(--arena-bg)]">
+          <ArenaSwitch
             id="auto-wipe-swap-backups-toggle"
             checked={autoWipeBackups}
             disabled={savingAutoWipe}
@@ -648,14 +663,28 @@ export function JobsAndRollback({
         </div>
 
         {lastWipeReport && (
-          <div className="px-4 py-3 border-b border-border bg-[var(--fluent-canvas)]/45 space-y-1 text-[12px]">
+          <div className="px-4 py-3 border-b border-border bg-[var(--arena-bg)] space-y-1 text-[12px]">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-medium text-foreground fluent-tabular">
-                Last Wipe Report: {lastWipeReport.deleted_files ?? lastWipeReport.purged_count}{' '}
-                file{(lastWipeReport.deleted_files ?? lastWipeReport.purged_count) === 1 ? '' : 's'}{' '}
-                deleted · {lastWipeReport.deleted_dirs ?? 0} dir
-                {(lastWipeReport.deleted_dirs ?? 0) === 1 ? '' : 's'} removed ·{' '}
-                {formatGb(lastWipeReport.freed_bytes ?? lastWipeReport.reclaimed_bytes)} freed
+              <span className="font-medium text-foreground arena-tabular">
+                Last Wipe Report:{' '}
+                {formatGb(
+                  lastWipeReport.total_freed_bytes ??
+                    lastWipeReport.freed_bytes ??
+                    lastWipeReport.reclaimed_bytes,
+                )}{' '}
+                freed ({lastWipeReport.deleted_files ?? lastWipeReport.purged_count} file
+                {(lastWipeReport.deleted_files ?? lastWipeReport.purged_count) === 1 ? '' : 's'} ·{' '}
+                {lastWipeReport.deleted_dirs ?? 0} dir
+                {(lastWipeReport.deleted_dirs ?? 0) === 1 ? '' : 's'})
+                {lastWipeReport.staging
+                  ? ` · /staging ${formatGb(lastWipeReport.staging.freed_bytes)}`
+                  : ''}
+                {lastWipeReport.remux_work
+                  ? ` · /remux-work ${formatGb(lastWipeReport.remux_work.freed_bytes)}`
+                  : ''}
+                {lastWipeReport.include_remux_out && lastWipeReport.remux_out
+                  ? ` · /remux-out ${formatGb(lastWipeReport.remux_out.freed_bytes)}`
+                  : ''}
                 {(lastWipeReport.skipped_active?.length ?? 0) > 0
                   ? ` · ${lastWipeReport.skipped_active?.length} active skipped`
                   : ''}
@@ -670,7 +699,7 @@ export function JobsAndRollback({
               </button>
             </div>
             {lastWipeReport.errors && lastWipeReport.errors.length > 0 && (
-              <div className="text-[11px] text-[var(--fluent-danger)] space-y-0.5">
+              <div className="text-[11px] text-[var(--arena-red-3)] space-y-0.5">
                 {lastWipeReport.errors.slice(0, 5).map((e) => (
                   <div key={e.path} className="font-mono truncate">
                     {e.path}: {e.error}
@@ -693,7 +722,7 @@ export function JobsAndRollback({
               <thead>
                 <tr className="border-b border-border text-[12px] text-muted-foreground">
                   <th className="py-2.5 pl-4 pr-2 w-10">
-                    <FluentCheckbox
+                    <ArenaCheckbox
                       checked={backupSelection.allSelected}
                       indeterminate={backupSelection.someSelected}
                       disabled={backupJobs.length === 0 || bulkDeleting}
@@ -715,12 +744,12 @@ export function JobsAndRollback({
                     <tr
                       key={`bk-${job.id}`}
                       className={cn(
-                        'hover:bg-[var(--fluent-layer-1-hover)] transition-colors',
-                        selected && 'bg-[var(--fluent-accent-surface)]/45',
+                        'hover:bg-[var(--arena-surface-hover)] arena-transition',
+                        selected && 'bg-[var(--arena-surface-subtle)]',
                       )}
                     >
                       <td className="py-2.5 pl-4 pr-2 align-middle">
-                        <FluentCheckbox
+                        <ArenaCheckbox
                           checked={selected}
                           disabled={bulkDeleting}
                           ariaLabel={`Select backup for ${job.video_title || `Job #${job.id}`}`}
@@ -735,7 +764,7 @@ export function JobsAndRollback({
                           {job.backup_path}
                         </div>
                       </td>
-                      <td className="py-2.5 px-3 text-right fluent-tabular text-[12px] text-foreground whitespace-nowrap">
+                      <td className="py-2.5 px-3 text-right arena-tabular text-[12px] text-foreground whitespace-nowrap">
                         {formatGb(job.backup_size_bytes)}
                       </td>
                       <td className="py-2.5 pl-3 pr-4 text-right whitespace-nowrap">
@@ -744,7 +773,7 @@ export function JobsAndRollback({
                             type="button"
                             disabled={busy}
                             onClick={() => void handleRollbackVideo(job.id)}
-                            className="fluent-btn-secondary h-[28px] px-2.5 text-[12px] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            className="arena-btn-secondary h-[28px] px-2.5 text-[12px] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                           >
                             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                             <span>Rollback</span>
@@ -753,7 +782,7 @@ export function JobsAndRollback({
                             type="button"
                             disabled={busy}
                             onClick={() => void handleDeleteBackup(job.id)}
-                            className="fluent-btn-secondary h-[28px] px-2.5 text-[12px] text-[var(--fluent-danger)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            className="arena-btn-secondary h-[28px] px-2.5 text-[12px] text-[var(--arena-red-3)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                           >
                             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                             <span>Delete Backup</span>
@@ -770,13 +799,13 @@ export function JobsAndRollback({
       </div>
 
       {/* Music Rollback History */}
-      <div className="fluent-card overflow-hidden">
+      <div className="arena-card overflow-hidden">
         <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <Music2 className="h-4 w-4 text-[var(--fluent-success)]" aria-hidden="true" />
+            <Music2 className="h-4 w-4 text-[var(--arena-green-3)]" aria-hidden="true" />
             <h2 className="text-[14px] font-semibold text-foreground">Music Rollback History</h2>
           </div>
-          <span className="fluent-tabular text-[12px] text-muted-foreground">
+          <span className="arena-tabular text-[12px] text-muted-foreground">
             {musicBatches.length} batch{musicBatches.length === 1 ? '' : 'es'}
           </span>
         </div>
@@ -823,7 +852,7 @@ export function JobsAndRollback({
                             ? 'info'
                             : 'warning';
                   return (
-                    <tr key={batchId} className="hover:bg-[var(--fluent-layer-1-hover)]">
+                    <tr key={batchId} className="hover:bg-[var(--arena-surface-hover)] arena-transition">
                       <td className="py-2.5 pl-4 pr-3 font-medium text-foreground">
                         <div>
                           #{batchId}{' '}
@@ -839,21 +868,21 @@ export function JobsAndRollback({
                           </div>
                         ) : null}
                         {batch.error_message ? (
-                          <div className="text-[11px] font-normal text-[var(--fluent-warning)]">
+                          <div className="text-[11px] font-normal text-[var(--arena-alert)]">
                             {batch.error_message}
                           </div>
                         ) : null}
                       </td>
-                      <td className="py-2.5 px-3 fluent-tabular text-[12px] text-muted-foreground whitespace-nowrap">
+                      <td className="py-2.5 px-3 arena-tabular text-[12px] text-muted-foreground whitespace-nowrap">
                         {batch.completed_at || batch.created_at || batch.started_at || '—'}
                       </td>
-                      <td className="py-2.5 px-3 text-right fluent-tabular text-[12px] text-foreground whitespace-nowrap">
+                      <td className="py-2.5 px-3 text-right arena-tabular text-[12px] text-foreground whitespace-nowrap">
                         {batch.succeeded_items}/{batch.total_items}
                       </td>
                       <td className="py-2.5 px-3 whitespace-nowrap">
-                        <FluentStatusBadge tone={statusTone}>
+                        <ArenaBadge tone={statusTone}>
                           {batch.status}
-                        </FluentStatusBadge>
+                        </ArenaBadge>
                       </td>
                       <td className="py-2.5 pl-3 pr-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-2">
@@ -862,7 +891,7 @@ export function JobsAndRollback({
                               type="button"
                               disabled={busy || resuming}
                               onClick={() => void handleResumeMusic(batchId)}
-                              className="fluent-btn-secondary h-[28px] px-2.5 text-[12px] text-[var(--fluent-accent)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                              className="arena-btn-secondary h-[28px] px-2.5 text-[12px] text-[var(--arena-fg)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
                             >
                               <Play className="h-3.5 w-3.5" aria-hidden="true" />
                               <span>{resuming ? 'Resuming…' : 'Resume'}</span>
@@ -872,7 +901,7 @@ export function JobsAndRollback({
                             type="button"
                             disabled={!canRollback || busy || resuming}
                             onClick={() => void handleRollbackMusic(batchId)}
-                            className="fluent-btn-secondary h-[28px] px-2.5 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                            className="arena-btn-secondary h-[28px] px-2.5 text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
                           >
                             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                             <span>{busy ? 'Restoring…' : 'Rollback'}</span>
@@ -899,10 +928,10 @@ export function JobsAndRollback({
           type="button"
           disabled={bulkDeleting}
           onClick={() => setConfirmBulkDelete(true)}
-          className="h-[30px] px-3 text-[12px] font-semibold rounded-[7px] bg-[var(--fluent-danger)] text-[var(--mc-danger-fg)] hover:opacity-90 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+          className="arena-btn-danger h-[30px] px-3 text-[12px] font-semibold rounded-[3px] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
         >
           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-          <span className="fluent-tabular">
+          <span className="arena-tabular">
             Delete Selected Backups ({backupSelection.count} · {formatGb(selectedBackupBytes)})
           </span>
         </button>
@@ -947,35 +976,53 @@ export function JobsAndRollback({
         onCancel={() => setConfirmBulkDelete(false)}
       />
 
-      {/* Frosted Confirmation Dialog for Wipe All Backups */}
+      {/* Frosted Confirmation Dialog for Wipe Staging & Orphaned RemuxWork */}
       <FrostedConfirmDialog
         open={confirmPurgeAll}
-        title={`Wipe all staging backups (${liveBackupGbLabel})?`}
-        description="Recursively removes leftover backup files, nested directories, and temp artifacts in /staging while strictly preserving /staging/sabnzbd, /staging/rdtclient, and active job files. Replaced media files in /media/* are untouched."
+        title={`Wipe staging backups & abandoned /remux-work (${combinedWipeGbLabel})?`}
+        description="Recursively clears leftover staging backups and abandoned /remux-work job folders while strictly preserving /staging/sabnzbd (incomplete & complete), /staging/rdtclient, /staging/.mm-ssh-bridge, and active jobs. Media files in /media/* are never touched."
         confirmLabel={
-          purgingAll ? 'Wiping…' : `Wipe All (${liveBackupGbLabel})`
+          purgingAll ? 'Wiping…' : `Wipe Now (${combinedWipeGbLabel})`
         }
         confirmTone="danger"
         busy={purgingAll}
         onConfirm={() => void handlePurgeAllBackups()}
         onCancel={() => {
           setConfirmPurgeAll(false);
-          setIncludeRemuxWorkOnWipe(false);
+          setIncludeRemuxWorkOnWipe(true);
+          setIncludeRemuxOutOnWipe(false);
         }}
       >
-        <label className="flex items-start gap-2.5 p-3 rounded-[8px] border border-border bg-[var(--fluent-canvas)]/45 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={includeRemuxWorkOnWipe}
-            disabled={purgingAll}
-            onChange={(e) => setIncludeRemuxWorkOnWipe(e.target.checked)}
-            className="mt-0.5 h-4 w-4 accent-[var(--fluent-accent)] cursor-pointer"
-          />
-          <span className="text-[12px] text-foreground leading-snug">
-            Also wipe stale leftovers in <span className="font-mono">/remux-work</span>
-            {remuxWorkBytes > 0 ? ` (${formatGb(remuxWorkBytes)} currently on disk)` : ''}
-          </span>
-        </label>
+        <div className="space-y-2">
+          <label className="flex items-start gap-2.5 p-3 rounded-[3px] border border-border bg-[var(--arena-bg)] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={includeRemuxWorkOnWipe}
+              disabled={purgingAll}
+              onChange={(e) => setIncludeRemuxWorkOnWipe(e.target.checked)}
+              className="mt-0.5 h-4 w-4 accent-[var(--arena-fg)] cursor-pointer"
+            />
+            <span className="text-[12px] text-foreground leading-snug">
+              Wipe abandoned job folders in <span className="font-mono">/remux-work</span>{' '}
+              (default on; active jobs and running FFmpeg PIDs are skipped)
+              {remuxWorkBytes > 0 ? ` — ${formatGb(remuxWorkBytes)} on disk` : ''}
+            </span>
+          </label>
+
+          <label className="flex items-start gap-2.5 p-3 rounded-[3px] border border-border bg-[var(--arena-bg)] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={includeRemuxOutOnWipe}
+              disabled={purgingAll}
+              onChange={(e) => setIncludeRemuxOutOnWipe(e.target.checked)}
+              className="mt-0.5 h-4 w-4 accent-[var(--arena-fg)] cursor-pointer"
+            />
+            <span className="text-[12px] text-foreground leading-snug">
+              Also clear stale artifacts in <span className="font-mono">/remux-out</span> (opt-in)
+              {remuxOutBytes > 0 ? ` — ${formatGb(remuxOutBytes)} on disk` : ''}
+            </span>
+          </label>
+        </div>
       </FrostedConfirmDialog>
     </section>
   );

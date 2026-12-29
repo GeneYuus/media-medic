@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import {AnimatePresence, motion} from 'motion/react';
 import {useCallback, useEffect, useState} from 'react';
-import {disclosureFadeVariants} from '../../lib/motion';
+import {settingsPanelVariants} from '../../lib/motion';
 import {
   archiveAndClearQueue,
   fetchFullRuntimeSettings,
@@ -44,7 +44,6 @@ export function NotificationsPanel() {
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [banner, setBanner] = useState<{tone: 'ok' | 'err'; text: string} | null>(null);
 
-  // Notification toggle & credential fields (blank preserves stored secret)
   const [telegramEnabled, setTelegramEnabled] = useState(false);
   const [telegramBotToken, setTelegramBotToken] = useState('');
   const [telegramChatId, setTelegramChatId] = useState('');
@@ -66,7 +65,6 @@ export function NotificationsPanel() {
   const [webhookEnabled, setWebhookEnabled] = useState(false);
   const [statusWebhookUrl, setStatusWebhookUrl] = useState('');
 
-  // Event subscription checkboxes
   const [notifyOnDownload, setNotifyOnDownload] = useState(true);
   const [notifyOnDirectPlayReady, setNotifyOnDirectPlayReady] = useState(true);
   const [notifyOnRemuxProgress, setNotifyOnRemuxProgress] = useState(true);
@@ -74,18 +72,15 @@ export function NotificationsPanel() {
   const [notifyOnFailure, setNotifyOnFailure] = useState(true);
   const [notifyOnWatchdogSuspend, setNotifyOnWatchdogSuspend] = useState(true);
 
-  // Persistent Remux Policy settings (Pass 9/13)
   const [arrAutoRemuxOnImport, setArrAutoRemuxOnImport] = useState(true);
   const [keepLosslessAudioDefault, setKeepLosslessAudioDefault] = useState(false);
   const [foreignDefaultAudio, setForeignDefaultAudio] = useState<'original' | 'english'>('original');
   const [alwaysUseStaging, setAlwaysUseStaging] = useState(true);
 
-  // Layer 2: delivery log
   const [deliveriesOpen, setDeliveriesOpen] = useState(false);
   const [deliveriesLoading, setDeliveriesLoading] = useState(false);
   const [deliveries, setDeliveries] = useState<NotificationDeliveryRecord[]>([]);
 
-  // Safe archive-and-clear modal
   const [clearModalOpen, setClearModalOpen] = useState(false);
   const [clearingDeliveries, setClearingDeliveries] = useState(false);
   const [archiveRefreshSignal, setArchiveRefreshSignal] = useState(0);
@@ -290,12 +285,12 @@ export function NotificationsPanel() {
   return (
     <div className="space-y-4">
       {/* Header + Primary Actions */}
-      <div className="fluent-card p-4 space-y-4">
+      <div className="arena-card p-4 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="space-y-1 min-w-0">
             <div className="flex items-center gap-2">
               <Bell className="h-4 w-4 text-foreground shrink-0" aria-hidden="true" />
-              <h2 className="text-[16px] font-semibold text-foreground">
+              <h2 className="text-[15px] font-semibold text-foreground">
                 Live Alerts &amp; Remux Policy
               </h2>
             </div>
@@ -310,7 +305,7 @@ export function NotificationsPanel() {
               type="button"
               disabled={testing || loading}
               onClick={() => void handleSendTest()}
-              className="fluent-btn-secondary min-h-[40px] px-3.5 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="arena-btn-secondary min-h-[36px] px-3.5 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               {testing ? (
                 <RefreshCw className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -324,7 +319,7 @@ export function NotificationsPanel() {
               type="button"
               disabled={savingNotif || loading}
               onClick={() => void handleSaveNotifications()}
-              className="fluent-btn-primary min-h-[40px] px-4 text-[12px] font-semibold cursor-pointer disabled:opacity-50"
+              className="arena-btn-primary min-h-[36px] px-4 text-[12px] font-semibold cursor-pointer disabled:opacity-50"
             >
               {savingNotif ? 'Saving…' : 'Save Channels'}
             </button>
@@ -335,10 +330,10 @@ export function NotificationsPanel() {
           <div
             role={banner.tone === 'err' ? 'alert' : 'status'}
             className={cn(
-              'rounded-[8px] border px-3 py-2 text-[12px]',
+              'rounded-[3px] border px-3 py-2 text-[12px]',
               banner.tone === 'err'
-                ? 'border-[var(--fluent-danger)] text-[var(--fluent-danger)] bg-[var(--fluent-layer-1)]'
-                : 'border-[var(--fluent-success)] text-foreground bg-[var(--fluent-layer-1)]',
+                ? 'border-[var(--arena-red-2)] text-[var(--arena-red-3)] bg-[var(--arena-red-1)]'
+                : 'border-[var(--arena-green-2)] text-foreground bg-[var(--arena-green-1)]',
             )}
           >
             {banner.text}
@@ -346,10 +341,10 @@ export function NotificationsPanel() {
         )}
       </div>
 
-      {/* 4 Channel Cards (12-col -> 2-up on md+) */}
+      {/* 4 Channel Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {/* Telegram Live-Edit */}
-        <div className="fluent-card p-4 space-y-3">
+        <div className="arena-card p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h3 className="text-[14px] font-semibold text-foreground">
@@ -364,7 +359,7 @@ export function NotificationsPanel() {
                 type="checkbox"
                 checked={telegramEnabled}
                 onChange={(e) => setTelegramEnabled(e.target.checked)}
-                className="h-4 w-4 accent-[var(--fluent-accent)]"
+                className="arena-checkbox"
               />
               <span>Enabled</span>
             </label>
@@ -385,7 +380,7 @@ export function NotificationsPanel() {
                     : 'Paste Telegram BotFather token'
                 }
                 autoComplete="off"
-                className="fluent-input w-full min-h-[40px] px-3 text-[12px]"
+                className="arena-input w-full min-h-[36px] px-3 text-[12px]"
               />
             </label>
 
@@ -403,14 +398,14 @@ export function NotificationsPanel() {
                     : 'Numeric chat or channel ID'
                 }
                 autoComplete="off"
-                className="fluent-input w-full min-h-[40px] px-3 text-[12px]"
+                className="arena-input w-full min-h-[36px] px-3 text-[12px]"
               />
             </label>
 
             <label className="block space-y-1">
               <div className="flex items-center justify-between text-[11px] text-muted-foreground">
                 <span>Live-Edit Throttle Interval</span>
-                <span className="font-mono tabular-nums">{telegramEditInterval}s</span>
+                <span className="font-mono arena-tabular">{telegramEditInterval}s</span>
               </div>
               <input
                 type="range"
@@ -419,7 +414,7 @@ export function NotificationsPanel() {
                 step={1}
                 value={telegramEditInterval}
                 onChange={(e) => setTelegramEditInterval(Number(e.target.value))}
-                className="w-full accent-[var(--fluent-accent)]"
+                className="w-full accent-[var(--arena-fg)]"
               />
             </label>
 
@@ -429,7 +424,7 @@ export function NotificationsPanel() {
                   type="checkbox"
                   checked={telegramSilentUpdates}
                   onChange={(e) => setTelegramSilentUpdates(e.target.checked)}
-                  className="h-3.5 w-3.5 accent-[var(--fluent-accent)]"
+                  className="arena-checkbox"
                 />
                 <span>Silent progress</span>
               </label>
@@ -438,7 +433,7 @@ export function NotificationsPanel() {
                   type="checkbox"
                   checked={telegramPingOnReady}
                   onChange={(e) => setTelegramPingOnReady(e.target.checked)}
-                  className="h-3.5 w-3.5 accent-[var(--fluent-accent)]"
+                  className="arena-checkbox"
                 />
                 <span>Ping on ready</span>
               </label>
@@ -447,7 +442,7 @@ export function NotificationsPanel() {
                   type="checkbox"
                   checked={telegramPingOnFailure}
                   onChange={(e) => setTelegramPingOnFailure(e.target.checked)}
-                  className="h-3.5 w-3.5 accent-[var(--fluent-accent)]"
+                  className="arena-checkbox"
                 />
                 <span>Ping on failure</span>
               </label>
@@ -456,7 +451,7 @@ export function NotificationsPanel() {
                   type="checkbox"
                   checked={telegramIncludeHashtags}
                   onChange={(e) => setTelegramIncludeHashtags(e.target.checked)}
-                  className="h-3.5 w-3.5 accent-[var(--fluent-accent)]"
+                  className="arena-checkbox"
                 />
                 <span>Include hashtags</span>
               </label>
@@ -465,7 +460,7 @@ export function NotificationsPanel() {
         </div>
 
         {/* ntfy */}
-        <div className="fluent-card p-4 space-y-3">
+        <div className="arena-card p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h3 className="text-[14px] font-semibold text-foreground">ntfy Push</h3>
@@ -478,7 +473,7 @@ export function NotificationsPanel() {
                 type="checkbox"
                 checked={ntfyEnabled}
                 onChange={(e) => setNtfyEnabled(e.target.checked)}
-                className="h-4 w-4 accent-[var(--fluent-accent)]"
+                className="arena-checkbox"
               />
               <span>Enabled</span>
             </label>
@@ -492,7 +487,7 @@ export function NotificationsPanel() {
                 value={ntfyUrl}
                 onChange={(e) => setNtfyUrl(e.target.value)}
                 placeholder="https://ntfy.sh"
-                className="fluent-input w-full min-h-[40px] px-3 text-[12px]"
+                className="arena-input w-full min-h-[36px] px-3 text-[12px]"
               />
             </label>
 
@@ -507,7 +502,7 @@ export function NotificationsPanel() {
                 placeholder={
                   cfg?.ntfy_topic_configured ? 'Leave blank to keep saved topic' : 'media-medic-alerts'
                 }
-                className="fluent-input w-full min-h-[40px] px-3 text-[12px]"
+                className="arena-input w-full min-h-[36px] px-3 text-[12px]"
               />
             </label>
 
@@ -522,14 +517,14 @@ export function NotificationsPanel() {
                 onChange={(e) => setNtfyToken(e.target.value)}
                 placeholder="Leave blank if topic is public or already saved"
                 autoComplete="off"
-                className="fluent-input w-full min-h-[40px] px-3 text-[12px]"
+                className="arena-input w-full min-h-[36px] px-3 text-[12px]"
               />
             </label>
           </div>
         </div>
 
         {/* Discord */}
-        <div className="fluent-card p-4 space-y-3">
+        <div className="arena-card p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h3 className="text-[14px] font-semibold text-foreground">Discord Webhook</h3>
@@ -542,7 +537,7 @@ export function NotificationsPanel() {
                 type="checkbox"
                 checked={discordEnabled}
                 onChange={(e) => setDiscordEnabled(e.target.checked)}
-                className="h-4 w-4 accent-[var(--fluent-accent)]"
+                className="arena-checkbox"
               />
               <span>Enabled</span>
             </label>
@@ -563,13 +558,13 @@ export function NotificationsPanel() {
                   : 'https://discord.com/api/webhooks/...'
               }
               autoComplete="off"
-              className="fluent-input w-full min-h-[40px] px-3 text-[12px]"
+              className="arena-input w-full min-h-[36px] px-3 text-[12px]"
             />
           </label>
         </div>
 
         {/* Generic Webhook */}
-        <div className="fluent-card p-4 space-y-3">
+        <div className="arena-card p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h3 className="text-[14px] font-semibold text-foreground">
@@ -584,7 +579,7 @@ export function NotificationsPanel() {
                 type="checkbox"
                 checked={webhookEnabled}
                 onChange={(e) => setWebhookEnabled(e.target.checked)}
-                className="h-4 w-4 accent-[var(--fluent-accent)]"
+                className="arena-checkbox"
               />
               <span>Enabled</span>
             </label>
@@ -605,14 +600,14 @@ export function NotificationsPanel() {
                   : 'https://hooks.example.org/media-medic'
               }
               autoComplete="off"
-              className="fluent-input w-full min-h-[40px] px-3 text-[12px]"
+              className="arena-input w-full min-h-[36px] px-3 text-[12px]"
             />
           </label>
         </div>
       </div>
 
       {/* Event Subscriptions */}
-      <div className="fluent-card p-4 space-y-3">
+      <div className="arena-card p-4 space-y-3">
         <h3 className="text-[14px] font-semibold text-foreground">Event Subscriptions</h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-[12px]">
           {[
@@ -649,13 +644,13 @@ export function NotificationsPanel() {
           ].map((item) => (
             <label
               key={item.label}
-              className="flex items-center gap-2.5 p-2.5 rounded-[8px] border border-border bg-[var(--fluent-layer-1)] cursor-pointer text-foreground"
+              className="flex items-center gap-2.5 p-2.5 rounded-[3px] border border-[var(--arena-border)] bg-[var(--arena-bg)] cursor-pointer text-foreground"
             >
               <input
                 type="checkbox"
                 checked={item.checked}
                 onChange={(e) => item.set(e.target.checked)}
-                className="h-4 w-4 accent-[var(--fluent-accent)]"
+                className="arena-checkbox"
               />
               <span>{item.label}</span>
             </label>
@@ -664,7 +659,7 @@ export function NotificationsPanel() {
       </div>
 
       {/* Persistent Runtime Remux Policy Card */}
-      <div className="fluent-card p-4 space-y-4">
+      <div className="arena-card p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Sliders className="h-4 w-4 text-foreground shrink-0" aria-hidden="true" />
@@ -682,19 +677,19 @@ export function NotificationsPanel() {
             type="button"
             disabled={savingPolicy || loading}
             onClick={() => void handleSaveRemuxPolicy()}
-            className="fluent-btn-primary min-h-[40px] px-4 text-[12px] font-semibold cursor-pointer disabled:opacity-50"
+            className="arena-btn-primary min-h-[36px] px-4 text-[12px] font-semibold cursor-pointer disabled:opacity-50"
           >
             {savingPolicy ? 'Saving…' : 'Save Policy'}
           </button>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[12px]">
-          <label className="flex items-start gap-2.5 p-3 rounded-[8px] border border-border bg-[var(--fluent-layer-1)] cursor-pointer">
+          <label className="flex items-start gap-2.5 p-3 rounded-[3px] border border-[var(--arena-border)] bg-[var(--arena-bg)] cursor-pointer">
             <input
               type="checkbox"
               checked={arrAutoRemuxOnImport}
               onChange={(e) => setArrAutoRemuxOnImport(e.target.checked)}
-              className="mt-0.5 h-4 w-4 accent-[var(--fluent-accent)]"
+              className="arena-checkbox mt-0.5"
             />
             <div>
               <div className="font-medium text-foreground">Auto-remux on Radarr/Sonarr import</div>
@@ -704,12 +699,12 @@ export function NotificationsPanel() {
             </div>
           </label>
 
-          <label className="flex items-start gap-2.5 p-3 rounded-[8px] border border-border bg-[var(--fluent-layer-1)] cursor-pointer">
+          <label className="flex items-start gap-2.5 p-3 rounded-[3px] border border-[var(--arena-border)] bg-[var(--arena-bg)] cursor-pointer">
             <input
               type="checkbox"
               checked={keepLosslessAudioDefault}
               onChange={(e) => setKeepLosslessAudioDefault(e.target.checked)}
-              className="mt-0.5 h-4 w-4 accent-[var(--fluent-accent)]"
+              className="arena-checkbox mt-0.5"
             />
             <div>
               <div className="font-medium text-foreground">Preserve lossless TrueHD / DTS-HD</div>
@@ -719,12 +714,12 @@ export function NotificationsPanel() {
             </div>
           </label>
 
-          <label className="flex items-start gap-2.5 p-3 rounded-[8px] border border-border bg-[var(--fluent-layer-1)] cursor-pointer">
+          <label className="flex items-start gap-2.5 p-3 rounded-[3px] border border-[var(--arena-border)] bg-[var(--arena-bg)] cursor-pointer">
             <input
               type="checkbox"
               checked={alwaysUseStaging}
               onChange={(e) => setAlwaysUseStaging(e.target.checked)}
-              className="mt-0.5 h-4 w-4 accent-[var(--fluent-accent)]"
+              className="arena-checkbox mt-0.5"
             />
             <div>
               <div className="font-medium text-foreground">Always remux via /staging</div>
@@ -734,14 +729,14 @@ export function NotificationsPanel() {
             </div>
           </label>
 
-          <label className="block p-3 rounded-[8px] border border-border bg-[var(--fluent-layer-1)] space-y-1.5">
+          <label className="block p-3 rounded-[3px] border border-[var(--arena-border)] bg-[var(--arena-bg)] space-y-1.5">
             <div className="font-medium text-foreground">Default Audio for Foreign-Origin Films</div>
             <select
               value={foreignDefaultAudio}
               onChange={(e) =>
                 setForeignDefaultAudio(e.target.value === 'english' ? 'english' : 'original')
               }
-              className="fluent-input w-full min-h-[38px] px-2.5 text-[12px]"
+              className="arena-input w-full min-h-[34px] px-2.5 text-[12px]"
             >
               <option value="original">Original Language First (Recommended)</option>
               <option value="english">English Dub First (Original Preserved)</option>
@@ -751,13 +746,13 @@ export function NotificationsPanel() {
       </div>
 
       {/* Layer 2: Expandable Delivery Log */}
-      <div className="fluent-card overflow-hidden">
+      <div className="arena-card overflow-hidden">
         <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => setDeliveriesOpen((v) => !v)}
             aria-expanded={deliveriesOpen}
-            className="min-h-[40px] flex items-center gap-2 text-left cursor-pointer"
+            className="min-h-[36px] flex items-center gap-2 text-left cursor-pointer"
           >
             <Bell className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
             <span className="text-[13px] font-semibold text-foreground">
@@ -773,7 +768,7 @@ export function NotificationsPanel() {
           <button
             type="button"
             onClick={() => setClearModalOpen(true)}
-            className="fluent-btn-secondary min-h-[38px] px-3 text-[12px] inline-flex items-center gap-1.5 cursor-pointer"
+            className="arena-btn-secondary min-h-[34px] px-3 text-[12px] inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Archive className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Archive &amp; Clear Log</span>
@@ -783,11 +778,11 @@ export function NotificationsPanel() {
         <AnimatePresence initial={false}>
           {deliveriesOpen && (
             <motion.div
-              variants={disclosureFadeVariants}
-              initial="initial"
-              animate="animate"
+              variants={settingsPanelVariants}
+              initial="hidden"
+              animate="visible"
               exit="exit"
-              className="border-t border-border p-4 space-y-2.5"
+              className="border-t border-[var(--arena-border)] p-4 space-y-2.5 bg-[var(--arena-bg)]"
             >
               {deliveriesLoading ? (
                 <p className="text-[12px] text-muted-foreground">Loading deliveries…</p>
@@ -796,11 +791,11 @@ export function NotificationsPanel() {
                   No notification deliveries logged yet.
                 </p>
               ) : (
-                <div className="divide-y divide-border border border-border rounded-[8px] overflow-hidden">
+                <div className="divide-y divide-[var(--arena-border)] border border-[var(--arena-border)] rounded-[3px] overflow-hidden">
                   {deliveries.map((d) => (
                     <div
                       key={d.id}
-                      className="p-3 bg-[var(--fluent-layer-1)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 text-[12px]"
+                      className="p-3 bg-[var(--arena-surface)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 text-[12px]"
                     >
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
@@ -810,10 +805,10 @@ export function NotificationsPanel() {
                           <span className="text-muted-foreground">{d.event_type}</span>
                           <span
                             className={cn(
-                              'text-[11px] font-medium',
+                              'text-[11px] font-medium arena-tabular',
                               d.status === 'sent' || d.status === 'edited'
-                                ? 'text-[var(--fluent-success)]'
-                                : 'text-[var(--fluent-danger)]',
+                                ? 'text-[var(--arena-green-3)]'
+                                : 'text-[var(--arena-red-3)]',
                             )}
                           >
                             {d.status}
@@ -826,12 +821,12 @@ export function NotificationsPanel() {
                           </div>
                         )}
                         {d.error_message && (
-                          <div className="text-[11px] text-[var(--fluent-danger)] mt-0.5">
+                          <div className="text-[11px] text-[var(--arena-red-3)] mt-0.5">
                             {d.error_message}
                           </div>
                         )}
                       </div>
-                      <span className="text-[11px] text-muted-foreground tabular-nums shrink-0">
+                      <span className="text-[11px] text-muted-foreground arena-tabular shrink-0">
                         {formatStamp(d.created_at)}
                       </span>
                     </div>
