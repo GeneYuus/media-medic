@@ -3,8 +3,6 @@
     image: ghcr.io/geneyuus/media-medic:latest
     container_name: media-medic-watch
     restart: unless-stopped
-    depends_on:
-      - media-medic
     volumes:
       - C:/Jellyserve/media-medic/scripts/medic-watch.sh:/usr/local/bin/medic-watch.sh:ro
       - C:/Jellyserve/RemuxOut:/remux-out
