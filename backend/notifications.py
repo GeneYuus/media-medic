@@ -2839,10 +2839,26 @@ async def handle_telegram_callback_update(
                         or ("sonarr" if trace_detail.get("media_type") == "tv" else "radarr")
                     )
                     refreshed_targets.append(arr_src)
+                    import os as _os, json as _json, urllib.request as _ur
+                    _url = (_os.environ.get("SONARR_URL", "http://sonarr:8989") if arr_src == "sonarr" else _os.environ.get("RADARR_URL", "http://radarr:7878")).rstrip("/")
+                    _key = (_os.environ.get("SONARR_API_KEY", "") if arr_src == "sonarr" else _os.environ.get("RADARR_API_KEY", "")).strip()
+                    _detail = f"Operator triggered {arr_src} refresh from Telegram card"
+                    if _key:
+                        try:
+                            _req = _ur.Request(
+                                f"{_url}/api/v3/command",
+                                data=_json.dumps({"name": "RefreshMonitoredDownloads"}).encode("utf-8"),
+                                headers={"X-Api-Key": _key, "Content-Type": "application/json"},
+                                method="POST",
+                            )
+                            with _ur.urlopen(_req, timeout=10) as _r:
+                                _detail += f" (HTTP {_r.status})"
+                        except Exception as _ex:
+                            _detail += f" (failed: {_ex})"
                     record_trace_operator_action(
                         numeric_trace_id,
                         action="telegram_arr_refresh",
-                        detail=f"Operator triggered {arr_src} refresh from Telegram card",
+                        detail=_detail,
                         db_path=target_db,
                     )
             await _answer_cb(cb_id, "Triggered Arr refresh")
