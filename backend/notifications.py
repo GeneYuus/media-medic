@@ -2781,6 +2781,7 @@ async def handle_telegram_callback_update(
         message_id = int(msg_obj.get("message_id") or 0)
 
         if configured_chat and incoming_chat_id and incoming_chat_id != configured_chat:
+            await _answer_cb(cb_id, "Unauthorized chat")
             return {"ok": False, "action": "unauthorized", "error": "Chat ID mismatch"}
 
         parts = cb_data.split(":", 2)
@@ -2960,3 +2961,71 @@ __all__ = [
     "should_telegram_ping",
     "verify_outbound_webhook_signature",
 ]
+
+
+_TG_POLLER_TASK = None
+
+async def _telegram_callback_poll_loop(db_path=None, poll_timeout: int = 25) -> None:
+    import asyncio, json, urllib.error, urllib.request
+    cfg = get_settings()
+    token = (getattr(cfg, "telegram_bot_token", "") or "").strip()
+    if not token:
+        print("[media-medic] tg poller exited: missing token", flush=True)
+        return
+
+    def _webhook_url() -> str:
+        with urllib.request.urlopen(f"https://api.telegram.org/bot{token}/getWebhookInfo", timeout=10) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+        return str((data.get("result") or {}).get("url") or "").strip()
+
+    offset = 0
+    while True:
+        try:
+            active_url = await asyncio.to_thread(_webhook_url)
+            if active_url:
+                await asyncio.sleep(60)
+                continue
+
+            url = (
+                f"https://api.telegram.org/bot{token}/getUpdates"
+                f"?offset={offset}&timeout={poll_timeout}&allowed_updates=%5B%22callback_query%22%5D"
+            )
+            def _fetch():
+                with urllib.request.urlopen(url, timeout=poll_timeout + 10) as r:
+                    return json.loads(r.read().decode("utf-8", "replace"))
+
+            data = await asyncio.to_thread(_fetch)
+            for upd in (data.get("result") or []):
+                uid = int(upd.get("update_id") or 0)
+                if uid >= offset:
+                    offset = uid + 1
+                cq = upd.get("callback_query")
+                if isinstance(cq, dict):
+                    print(f"[media-medic] tg cb uid={uid} id={cq.get('id')} data={cq.get('data')!r}", flush=True)
+                    res = await handle_telegram_callback_update(upd, db_path=db_path)
+                    print(f"[media-medic] tg cb result={res}", flush=True)
+        except asyncio.CancelledError:
+            raise
+        except urllib.error.HTTPError as exc:
+            body = ""
+            try:
+                body = exc.read().decode("utf-8", "replace")[:200]
+            except Exception:
+                pass
+            print(f"[media-medic] tg poller HTTP {exc.code}: {body}", flush=True)
+            await asyncio.sleep(60 if exc.code == 409 else 5)
+        except Exception as exc:
+            print(f"[media-medic] tg poller err: {type(exc).__name__}: {exc}", flush=True)
+            await asyncio.sleep(5)
+
+def start_telegram_callback_poller(db_path=None):
+    import asyncio
+    global _TG_POLLER_TASK
+    if _TG_POLLER_TASK is not None and not _TG_POLLER_TASK.done():
+        return _TG_POLLER_TASK
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+    _TG_POLLER_TASK = loop.create_task(_telegram_callback_poll_loop(db_path=db_path))
+    return _TG_POLLER_TASK
