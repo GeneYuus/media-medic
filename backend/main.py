@@ -1272,6 +1272,96 @@ async def api_webhook_sonarr(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+
+def _parse_profile_ids(env_name: str, default: str = "4,6") -> set[int]:
+    raw = os.getenv(env_name, default)
+    out = set()
+    for part in str(raw).split(","):
+        part = part.strip()
+        if part.isdigit():
+            out.add(int(part))
+    return out or {4, 6}
+
+def _maybe_trigger_seerr_profile_search(payload: dict) -> dict:
+    import json, urllib.request
+    event = str(
+        payload.get("notification_type")
+        or payload.get("event")
+        or payload.get("type")
+        or ""
+    ).upper()
+    if event not in {"MEDIA_APPROVED", "MEDIA_AUTO_APPROVED", "TEST_APPROVED_SEARCH"}:
+        return {"triggered": False, "reason": f"ignored_event:{event or 'NONE'}"}
+
+    media = payload.get("media") or {}
+    media_type = str(media.get("media_type") or payload.get("mediaType") or "").lower()
+    tmdb_id = media.get("tmdbId") or media.get("tmdb_id")
+    tvdb_id = media.get("tvdbId") or media.get("tvdb_id")
+
+    def _get_json(url: str, api_key: str):
+        req = urllib.request.Request(url, headers={"X-Api-Key": api_key, "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            return json.loads(r.read().decode("utf-8", "replace"))
+
+    def _post_cmd(url: str, api_key: str, body: dict):
+        data = json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={"X-Api-Key": api_key, "Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status
+
+    if media_type == "movie":
+        auto_ids = _parse_profile_ids("MEDIA_MEDIC_SEERR_AUTO_MOVIE_PROFILES", "4,6")
+        base = (os.getenv("RADARR_URL") or os.getenv("MEDIA_MEDIC_RADARR_URL") or "http://radarr:7878").rstrip("/")
+        key = os.getenv("RADARR_API_KEY") or os.getenv("MEDIA_MEDIC_RADARR_API_KEY") or ""
+        if not key or not tmdb_id:
+            return {"triggered": False, "reason": "missing_radarr_config_or_tmdb"}
+        movies = _get_json(f"{base}/api/v3/movie?tmdbId={tmdb_id}", key)
+        movie = movies[0] if isinstance(movies, list) and movies else (movies if isinstance(movies, dict) else None)
+        if not movie or not movie.get("id"):
+            return {"triggered": False, "reason": "movie_not_found"}
+        pid = int(movie.get("qualityProfileId") or 0)
+        if pid not in auto_ids:
+            return {"triggered": False, "reason": f"manual_profile:{pid}"}
+        if movie.get("hasFile"):
+            return {"triggered": False, "reason": "already_has_file"}
+        q = _get_json(f"{base}/api/v3/queue?page=1&pageSize=200", key)
+        records = q.get("records") if isinstance(q, dict) else (q or [])
+        if any(int(r.get("movieId") or 0) == int(movie["id"]) for r in records):
+            return {"triggered": False, "reason": "already_in_queue"}
+        status = _post_cmd(f"{base}/api/v3/command", key, {"name": "MoviesSearch", "movieIds": [int(movie["id"])]})
+        return {"triggered": True, "status": status, "movieId": movie["id"], "profileId": pid}
+
+    if media_type in {"tv", "series"}:
+        auto_ids = _parse_profile_ids("MEDIA_MEDIC_SEERR_AUTO_TV_PROFILES", "4,6")
+        base = (os.getenv("SONARR_URL") or os.getenv("MEDIA_MEDIC_SONARR_URL") or "http://sonarr:8989").rstrip("/")
+        key = os.getenv("SONARR_API_KEY") or os.getenv("MEDIA_MEDIC_SONARR_API_KEY") or ""
+        if not key or not tvdb_id:
+            return {"triggered": False, "reason": "missing_sonarr_config_or_tvdb"}
+        series_list = _get_json(f"{base}/api/v3/series?tvdbId={tvdb_id}", key)
+        series = series_list[0] if isinstance(series_list, list) and series_list else (series_list if isinstance(series_list, dict) else None)
+        if not series or not series.get("id"):
+            return {"triggered": False, "reason": "series_not_found"}
+        pid = int(series.get("qualityProfileId") or 0)
+        if pid not in auto_ids:
+            return {"triggered": False, "reason": f"manual_profile:{pid}"}
+        stats = series.get("statistics") or {}
+        if int(stats.get("episodeFileCount") or 0) > 0 and int(stats.get("percentOfEpisodes") or 0) >= 100:
+            return {"triggered": False, "reason": "already_has_file"}
+        q = _get_json(f"{base}/api/v3/queue?page=1&pageSize=200", key)
+        records = q.get("records") if isinstance(q, dict) else (q or [])
+        if any(int(r.get("seriesId") or 0) == int(series["id"]) for r in records):
+            return {"triggered": False, "reason": "already_in_queue"}
+        status = _post_cmd(f"{base}/api/v3/command", key, {"name": "SeriesSearch", "seriesId": int(series["id"])})
+        return {"triggered": True, "status": status, "seriesId": series["id"], "profileId": pid}
+
+    return {"triggered": False, "reason": f"unsupported_media_type:{media_type}"}
+
+
 @app.post("/api/webhooks/seerr")
 async def api_webhook_seerr(
     request: Request,
@@ -1279,13 +1369,41 @@ async def api_webhook_seerr(
 ) -> dict:
     try:
         verify_webhook_secret(request.headers, query_params=request.query_params)
-        return handle_seerr_webhook(payload, db_path=get_db_path())
+        res = handle_seerr_webhook(payload, db_path=get_db_path())
+        try:
+            gate = _maybe_trigger_seerr_profile_search(payload)
+            if isinstance(res, dict):
+                res["profile_search_gate"] = gate
+        except Exception as gate_exc:
+            if isinstance(res, dict):
+                res["profile_search_gate"] = {"triggered": False, "error": str(gate_exc)}
+        return res
     except PermissionError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+
+@app.get("/api/webhooks/seerr/pending-deletes")
+def api_seerr_pending_deletes():
+    from backend.arr_client import list_pending_seerr_deletes
+    return {"items": list_pending_seerr_deletes(get_db_path())}
+
+@app.post("/api/webhooks/seerr/sync-deletes")
+def api_seerr_sync_deletes():
+    from backend.arr_client import sync_seerr_request_deletions
+    return sync_seerr_request_deletions(get_db_path())
+
+@app.post("/api/webhooks/seerr/delete-confirm")
+def api_seerr_delete_confirm(body: dict):
+    from backend.arr_client import confirm_pending_seerr_delete
+    pending_id = int(body.get("pending_id") or 0)
+    if pending_id <= 0:
+        raise HTTPException(status_code=400, detail="pending_id is required")
+    action = str(body.get("action") or "confirm").strip().lower()
+    delete_files = bool(body.get("delete_files", True))
+    return confirm_pending_seerr_delete(pending_id, action=action, delete_files=delete_files, db_path=get_db_path())
 @app.get("/api/webhooks/health")
 def api_webhooks_health() -> dict:
     return {
@@ -2263,3 +2381,12 @@ if _static_dir.exists() and (_static_dir / "index.html").exists():
         except ValueError:
             pass
         return FileResponse(str(_static_dir / "index.html"))
+
+@app.on_event("startup")
+def _start_seerr_delete_poller_on_startup():
+    try:
+        from backend.arr_client import start_seerr_delete_poller
+        start_seerr_delete_poller(15)
+    except Exception as exc:
+        import logging
+        logging.getLogger("uvicorn.error").warning("seerr_delete_poller_startup_failed: %s", exc)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 import hashlib
 import hmac
 import json
@@ -1365,6 +1366,7 @@ def maybe_trigger_seerr_profile_search(
     """
     Preserve automatic Sonarr/Radarr search trigger on approved Seerr requests whose
     assigned quality profile is in MEDIA_MEDIC_SEERR_AUTO_{MOVIE,TV}_PROFILES.
+    Retries briefly to handle Seerr webhook-vs-Arr-add race conditions.
     """
     cfg = settings or get_settings()
     event = str(
@@ -1372,78 +1374,134 @@ def maybe_trigger_seerr_profile_search(
         or payload.get("eventType")
         or payload.get("event")
         or ""
-    ).upper()
+    ).strip().upper()
     if event not in {"MEDIA_APPROVED", "MEDIA_AUTO_APPROVED"}:
-        return {"triggered": False, "reason": f"ignored_event:{event or 'unknown'}"}
+        res = {"triggered": False, "reason": f"ignored_event:{event or 'unknown'}"}
+        logger.info("seerr_profile_search %s", res)
+        return res
 
     media = payload.get("media") if isinstance(payload.get("media"), dict) else {}
-    mtype = str(media.get("media_type") or payload.get("media_type") or "").lower()
-    tmdb_id = media.get("tmdbId") or media.get("tmdb_id")
-    tvdb_id = media.get("tvdbId") or media.get("tvdb_id")
-    r_url = cfg.radarr_url.rstrip("/")
-    r_key = cfg.radarr_api_key.strip()
-    s_url = cfg.sonarr_url.rstrip("/")
-    s_key = cfg.sonarr_api_key.strip()
-    try:
-        if mtype == "movie" and tmdb_id and r_key:
-            auto_ids = _parse_seerr_profile_ids("MEDIA_MEDIC_SEERR_AUTO_MOVIE_PROFILES", {4, 6})
-            rows = _arr_http_json(f"{r_url}/api/v3/movie?tmdbId={tmdb_id}", r_key)
-            mv = rows[0] if isinstance(rows, list) and rows else None
-            if not mv:
-                return {"triggered": False, "reason": "movie_not_in_radarr"}
-            pid = int(mv.get("qualityProfileId") or 0)
-            if pid not in auto_ids:
-                return {"triggered": False, "reason": f"manual_profile:{pid}"}
-            if mv.get("hasFile"):
-                return {"triggered": False, "reason": "already_has_file"}
-            q = _arr_http_json(f"{r_url}/api/v3/queue?pageSize=100", r_key)
-            if any(int(r.get("movieId") or 0) == int(mv["id"]) for r in (q.get("records") or [])):
-                return {"triggered": False, "reason": "already_in_queue"}
-            cmd = _arr_http_json(
-                f"{r_url}/api/v3/command",
-                r_key,
-                "POST",
-                {"name": "MoviesSearch", "movieIds": [int(mv["id"])]},
-            )
-            return {
-                "triggered": True,
-                "target": "radarr",
-                "movie_id": mv["id"],
-                "profile_id": pid,
-                "command_id": cmd.get("id"),
-            }
-        if mtype in {"tv", "series"} and tvdb_id and s_key:
-            auto_ids = _parse_seerr_profile_ids("MEDIA_MEDIC_SEERR_AUTO_TV_PROFILES", {4, 6})
-            rows = _arr_http_json(f"{s_url}/api/v3/series?tvdbId={tvdb_id}", s_key)
-            sr = rows[0] if isinstance(rows, list) and rows else None
-            if not sr:
-                return {"triggered": False, "reason": "series_not_in_sonarr"}
-            pid = int(sr.get("qualityProfileId") or 0)
-            if pid not in auto_ids:
-                return {"triggered": False, "reason": f"manual_profile:{pid}"}
-            st = sr.get("statistics") or {}
-            if int(st.get("episodeFileCount") or 0) > 0 and int(st.get("percentOfEpisodes") or 0) >= 100:
-                return {"triggered": False, "reason": "series_complete"}
-            q = _arr_http_json(f"{s_url}/api/v3/queue?pageSize=100", s_key)
-            if any(int(r.get("seriesId") or 0) == int(sr["id"]) for r in (q.get("records") or [])):
-                return {"triggered": False, "reason": "already_in_queue"}
-            cmd = _arr_http_json(
-                f"{s_url}/api/v3/command",
-                s_key,
-                "POST",
-                {"name": "SeriesSearch", "seriesId": int(sr["id"])},
-            )
-            return {
-                "triggered": True,
-                "target": "sonarr",
-                "series_id": sr["id"],
-                "profile_id": pid,
-                "command_id": cmd.get("id"),
-            }
-    except Exception as exc:
-        return {"triggered": False, "reason": f"arr_lookup_error:{exc}"}
-    return {"triggered": False, "reason": "unsupported_or_missing_ids"}
+    mtype = str(media.get("media_type") or payload.get("media_type") or "").strip().lower()
 
+    def _to_int_id(val: Any) -> Optional[int]:
+        if val is None or isinstance(val, bool):
+            return None
+        s = str(val).strip()
+        if not s or "{{" in s or not s.isdigit():
+            return None
+        n = int(s)
+        return n if n > 0 else None
+
+    tmdb_id = _to_int_id(media.get("tmdbId") or media.get("tmdb_id") or payload.get("tmdbId"))
+    tvdb_id = _to_int_id(media.get("tvdbId") or media.get("tvdb_id") or payload.get("tvdbId"))
+
+    r_url = (cfg.radarr_url or "").rstrip("/")
+    r_key = (cfg.radarr_api_key or "").strip()
+    s_url = (cfg.sonarr_url or "").rstrip("/")
+    s_key = (cfg.sonarr_api_key or "").strip()
+
+    max_attempts = 5
+    backoff_sec = 1.0
+
+    for attempt in range(1, max_attempts + 1):
+        try:
+            if mtype == "movie" and tmdb_id and r_key and r_url:
+                auto_ids = _parse_seerr_profile_ids("MEDIA_MEDIC_SEERR_AUTO_MOVIE_PROFILES", {4, 6})
+                rows = _arr_http_json(f"{r_url}/api/v3/movie?tmdbId={tmdb_id}", r_key)
+                mv = rows[0] if isinstance(rows, list) and rows else None
+                if not mv:
+                    if attempt < max_attempts:
+                        time.sleep(backoff_sec * attempt)
+                        continue
+                    res = {"triggered": False, "reason": "movie_not_in_radarr", "tmdb_id": tmdb_id}
+                    logger.info("seerr_profile_search %s", res)
+                    return res
+                pid = int(mv.get("qualityProfileId") or 0)
+                if pid not in auto_ids:
+                    res = {"triggered": False, "reason": f"manual_profile:{pid}", "movie_id": mv.get("id")}
+                    logger.info("seerr_profile_search %s", res)
+                    return res
+                if mv.get("hasFile"):
+                    res = {"triggered": False, "reason": "already_has_file", "movie_id": mv.get("id"), "profile_id": pid}
+                    logger.info("seerr_profile_search %s", res)
+                    return res
+                q = _arr_http_json(f"{r_url}/api/v3/queue?pageSize=500", r_key)
+                if any(int(r.get("movieId") or 0) == int(mv["id"]) for r in (q.get("records") or [])):
+                    res = {"triggered": False, "reason": "already_in_queue", "movie_id": mv.get("id"), "profile_id": pid}
+                    logger.info("seerr_profile_search %s", res)
+                    return res
+                cmd = _arr_http_json(
+                    f"{r_url}/api/v3/command",
+                    r_key,
+                    "POST",
+                    {"name": "MoviesSearch", "movieIds": [int(mv["id"])]},
+                )
+                res = {
+                    "triggered": True,
+                    "target": "radarr",
+                    "movie_id": mv["id"],
+                    "profile_id": pid,
+                    "command_id": cmd.get("id") if isinstance(cmd, dict) else None,
+                    "attempt": attempt,
+                }
+                logger.info("seerr_profile_search %s", res)
+                return res
+
+            if mtype in {"tv", "series"} and tvdb_id and s_key and s_url:
+                auto_ids = _parse_seerr_profile_ids("MEDIA_MEDIC_SEERR_AUTO_TV_PROFILES", {4, 6})
+                rows = _arr_http_json(f"{s_url}/api/v3/series?tvdbId={tvdb_id}", s_key)
+                sr = rows[0] if isinstance(rows, list) and rows else None
+                if not sr:
+                    if attempt < max_attempts:
+                        time.sleep(backoff_sec * attempt)
+                        continue
+                    res = {"triggered": False, "reason": "series_not_in_sonarr", "tvdb_id": tvdb_id}
+                    logger.info("seerr_profile_search %s", res)
+                    return res
+                pid = int(sr.get("qualityProfileId") or 0)
+                if pid not in auto_ids:
+                    res = {"triggered": False, "reason": f"manual_profile:{pid}", "series_id": sr.get("id")}
+                    logger.info("seerr_profile_search %s", res)
+                    return res
+                st = sr.get("statistics") or {}
+                if int(st.get("episodeFileCount") or 0) > 0 and float(st.get("percentOfEpisodes") or 0) >= 100:
+                    res = {"triggered": False, "reason": "series_complete", "series_id": sr.get("id"), "profile_id": pid}
+                    logger.info("seerr_profile_search %s", res)
+                    return res
+                q = _arr_http_json(f"{s_url}/api/v3/queue?pageSize=500", s_key)
+                if any(int(r.get("seriesId") or 0) == int(sr["id"]) for r in (q.get("records") or [])):
+                    res = {"triggered": False, "reason": "already_in_queue", "series_id": sr.get("id"), "profile_id": pid}
+                    logger.info("seerr_profile_search %s", res)
+                    return res
+                cmd = _arr_http_json(
+                    f"{s_url}/api/v3/command",
+                    s_key,
+                    "POST",
+                    {"name": "SeriesSearch", "seriesId": int(sr["id"])},
+                )
+                res = {
+                    "triggered": True,
+                    "target": "sonarr",
+                    "series_id": sr["id"],
+                    "profile_id": pid,
+                    "command_id": cmd.get("id") if isinstance(cmd, dict) else None,
+                    "attempt": attempt,
+                }
+                logger.info("seerr_profile_search %s", res)
+                return res
+
+            res = {"triggered": False, "reason": "missing_ids_or_config", "media_type": mtype, "tmdb_id": tmdb_id, "tvdb_id": tvdb_id}
+            logger.info("seerr_profile_search %s", res)
+            return res
+        except Exception as exc:
+            if attempt < max_attempts:
+                time.sleep(backoff_sec * attempt)
+                continue
+            res = {"triggered": False, "reason": f"error:{type(exc).__name__}", "detail": str(exc)}
+            logger.warning("seerr_profile_search %s", res)
+            return res
+
+    return {"triggered": False, "reason": "exhausted"}
 
 def handle_seerr_webhook(
     payload: dict[str, Any],
@@ -1577,7 +1635,30 @@ def handle_seerr_webhook(
     except Exception:
         pass
 
-    profile_search = maybe_trigger_seerr_profile_search(payload, settings=cfg)
+        profile_search = None
+        try:
+            record_seerr_request_in_snapshot(payload)
+        except Exception as _snap_exc:
+            logger.warning('seerr_snapshot_record_error %s', _snap_exc)
+        # seerr_delete_guard
+        _ev_del = str(payload.get('notification_type') or payload.get('eventType') or payload.get('event') or '').strip().upper()
+        if any(k in _ev_del for k in ('DECLINED', 'DELETED', 'REMOVED')):
+            _m = payload.get('media') if isinstance(payload.get('media'), dict) else {}
+            _mt = str(_m.get('media_type') or payload.get('media_type') or '').strip().lower()
+            _tmdb = _m.get('tmdbId') or payload.get('tmdbId')
+            _tvdb = _m.get('tvdbId') or payload.get('tvdbId')
+            try:
+                _del_res = check_or_delete_arr_for_seerr_removal(
+                    _mt,
+                    tmdb_id=int(_tmdb) if str(_tmdb or '').isdigit() else None,
+                    tvdb_id=int(_tvdb) if str(_tvdb or '').isdigit() else None,
+                    confirm=False,
+                    settings=cfg,
+                )
+                logger.info('seerr_delete_guard %s', _del_res)
+            except Exception as _exc:
+                logger.warning('seerr_delete_guard_error %s', _exc)
+        profile_search = maybe_trigger_seerr_profile_search(payload, settings=cfg)
     return {
         "ok": True,
         "status": "ok",
@@ -1595,7 +1676,7 @@ def handle_seerr_webhook(
         "tmdb_id": media.get("tmdbId"),
         "tvdb_id": media.get("tvdbId"),
         "requested_by": req_info.get("requestedBy_username") or payload.get("requestedBy"),
-        "profile_search": profile_search,
+        "profile_search": locals().get("profile_search"),
     }
 
 
@@ -2016,3 +2097,381 @@ def list_arr_events(
         for r in rows
     ]
     return {"items": items, "total": total}
+
+
+import json as _json
+import sqlite3 as _sqlite3
+from datetime import datetime as _dt, timezone as _tz
+
+def _seerr_delete_db_path() -> str:
+    try:
+        from backend.main import get_db_path
+        return str(get_db_path())
+    except Exception:
+        return "/data/media_medic.db"
+
+def _ensure_seerr_delete_table(con: _sqlite3.Connection) -> None:
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS seerr_pending_deletes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            media_type TEXT NOT NULL,
+            tmdb_id INTEGER,
+            tvdb_id INTEGER,
+            arr_source TEXT NOT NULL,
+            arr_id INTEGER NOT NULL,
+            title TEXT,
+            reason TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at TEXT NOT NULL,
+            resolved_at TEXT
+        )
+    """)
+    con.commit()
+
+def list_pending_seerr_deletes(db_path: Optional[str] = None) -> list[dict[str, Any]]:
+    path = db_path or _seerr_delete_db_path()
+    con = _sqlite3.connect(path)
+    con.row_factory = _sqlite3.Row
+    try:
+        _ensure_seerr_delete_table(con)
+        rows = con.execute(
+            "SELECT * FROM seerr_pending_deletes WHERE status='pending' ORDER BY id DESC"
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        con.close()
+
+def check_or_delete_arr_for_seerr_removal(
+    media_type: str,
+    *,
+    tmdb_id: Optional[int] = None,
+    tvdb_id: Optional[int] = None,
+    confirm: bool = False,
+    delete_files: bool = False,
+    pending_id: Optional[int] = None,
+    settings: Optional[RuntimeSettings] = None,
+    db_path: Optional[str] = None,
+) -> dict[str, Any]:
+    cfg = settings or get_settings()
+    mtype = (media_type or "").strip().lower()
+    path = db_path or _seerr_delete_db_path()
+    now = _dt.now(_tz.utc).isoformat()
+
+    def _record_pending(arr_source: str, arr_id: int, title: str, reason: str) -> int:
+        con = _sqlite3.connect(path)
+        try:
+            _ensure_seerr_delete_table(con)
+            existing = con.execute(
+                """SELECT id FROM seerr_pending_deletes
+                   WHERE status='pending' AND arr_source=? AND arr_id=?""",
+                (arr_source, arr_id),
+            ).fetchone()
+            if existing:
+                return int(existing[0])
+            cur = con.execute(
+                """INSERT INTO seerr_pending_deletes
+                   (media_type, tmdb_id, tvdb_id, arr_source, arr_id, title, reason, status, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)""",
+                (mtype, tmdb_id, tvdb_id, arr_source, arr_id, title, reason, now),
+            )
+            con.commit()
+            return int(cur.lastrowid)
+        finally:
+            con.close()
+
+    def _mark_resolved(arr_source: str, arr_id: int, status: str) -> None:
+        con = _sqlite3.connect(path)
+        try:
+            _ensure_seerr_delete_table(con)
+            if pending_id is not None:
+                con.execute(
+                    "UPDATE seerr_pending_deletes SET status=?, resolved_at=? WHERE id=?",
+                    (status, now, pending_id),
+                )
+            else:
+                con.execute(
+                    """UPDATE seerr_pending_deletes SET status=?, resolved_at=?
+                       WHERE status='pending' AND arr_source=? AND arr_id=?""",
+                    (status, now, arr_source, arr_id),
+                )
+            con.commit()
+        finally:
+            con.close()
+
+    if mtype == "movie" and tmdb_id:
+        r_url = (cfg.radarr_url or "").rstrip("/")
+        r_key = (cfg.radarr_api_key or "").strip()
+        if not r_url or not r_key:
+            return {"deleted": False, "reason": "radarr_not_configured"}
+        rows = _arr_http_json(f"{r_url}/api/v3/movie?tmdbId={int(tmdb_id)}", r_key)
+        mv = rows[0] if isinstance(rows, list) and rows else None
+        if not mv:
+            return {"deleted": False, "reason": "not_in_radarr", "tmdb_id": int(tmdb_id)}
+        arr_id = int(mv["id"])
+        title = str(mv.get("title") or f"tmdb:{tmdb_id}")
+        has_file = (
+            bool(mv.get("hasFile"))
+            or int(mv.get("movieFileId") or 0) > 0
+            or int(mv.get("sizeOnDisk") or 0) > 0
+        )
+        is_avail = bool(mv.get("isAvailable"))
+        if has_file and not confirm:
+            pid = _record_pending("radarr", arr_id, title, "movie_available_or_has_file")
+            return {
+                "deleted": False,
+                "confirmation_required": True,
+                "pending_id": pid,
+                "arr_source": "radarr",
+                "arr_id": arr_id,
+                "title": title,
+                "has_file": has_file,
+                "is_available": is_avail,
+            }
+        del_flag = "true" if (delete_files or (confirm and has_file)) else "false"
+        _arr_http_json(
+            f"{r_url}/api/v3/movie/{arr_id}?deleteFiles={del_flag}&addImportExclusion=false",
+            r_key,
+            "DELETE",
+        )
+        _mark_resolved("radarr", arr_id, "confirmed_deleted" if confirm else "deleted")
+        return {"deleted": True, "arr_source": "radarr", "arr_id": arr_id, "title": title, "delete_files": del_flag == "true"}
+
+    if mtype in {"tv", "series"} and tvdb_id:
+        s_url = (cfg.sonarr_url or "").rstrip("/")
+        s_key = (cfg.sonarr_api_key or "").strip()
+        if not s_url or not s_key:
+            return {"deleted": False, "reason": "sonarr_not_configured"}
+        rows = _arr_http_json(f"{s_url}/api/v3/series?tvdbId={int(tvdb_id)}", s_key)
+        sr = rows[0] if isinstance(rows, list) and rows else None
+        if not sr:
+            return {"deleted": False, "reason": "not_in_sonarr", "tvdb_id": int(tvdb_id)}
+        arr_id = int(sr["id"])
+        title = str(sr.get("title") or f"tvdb:{tvdb_id}")
+        st_s = sr.get("statistics") or {}
+        ep_files = int(st_s.get("episodeFileCount") or 0)
+        sz_disk = int(st_s.get("sizeOnDisk") or 0)
+        if (ep_files > 0 or sz_disk > 0) and not confirm:
+            pid = _record_pending("sonarr", arr_id, title, f"series_has_files:{ep_files}")
+            return {
+                "deleted": False,
+                "confirmation_required": True,
+                "pending_id": pid,
+                "arr_source": "sonarr",
+                "arr_id": arr_id,
+                "title": title,
+                "episode_file_count": ep_files,
+            }
+        del_flag = "true" if (delete_files or (confirm and ep_files > 0)) else "false"
+        _arr_http_json(
+            f"{s_url}/api/v3/series/{arr_id}?deleteFiles={del_flag}",
+            s_key,
+            "DELETE",
+        )
+        _mark_resolved("sonarr", arr_id, "confirmed_deleted" if confirm else "deleted")
+        return {"deleted": True, "arr_source": "sonarr", "arr_id": arr_id, "title": title, "delete_files": del_flag == "true"}
+
+    return {"deleted": False, "reason": "missing_ids_or_media_type"}
+
+def confirm_pending_seerr_delete(
+    pending_id: int,
+    *,
+    action: str = "confirm",
+    delete_files: bool = True,
+    settings: Optional[RuntimeSettings] = None,
+    db_path: Optional[str] = None,
+) -> dict[str, Any]:
+    path = db_path or _seerr_delete_db_path()
+    now = _dt.now(_tz.utc).isoformat()
+    con = _sqlite3.connect(path)
+    con.row_factory = _sqlite3.Row
+    try:
+        _ensure_seerr_delete_table(con)
+        row = con.execute("SELECT * FROM seerr_pending_deletes WHERE id=?", (pending_id,)).fetchone()
+        if not row:
+            return {"ok": False, "reason": "not_found", "pending_id": pending_id}
+        rec = dict(row)
+        if action == "cancel":
+            con.execute(
+                "UPDATE seerr_pending_deletes SET status='cancelled', resolved_at=? WHERE id=?",
+                (now, pending_id),
+            )
+            con.commit()
+            return {"ok": True, "pending_id": pending_id, "status": "cancelled"}
+    finally:
+        con.close()
+
+    res = check_or_delete_arr_for_seerr_removal(
+        rec["media_type"],
+        tmdb_id=rec["tmdb_id"],
+        tvdb_id=rec["tvdb_id"],
+        confirm=True,
+        delete_files=delete_files,
+        pending_id=pending_id,
+        settings=settings,
+        db_path=path,
+    )
+    return {"ok": bool(res.get("deleted")), "pending_id": pending_id, "result": res}
+
+
+import os as _os
+import threading as _threading
+import urllib.request as _urllib_request
+
+import logging as _logging
+logger = _logging.getLogger('media_medic.seerr_sync')
+_SEERR_POLLER_LOCK = _threading.Lock()
+_SEERR_POLLER_STARTED = False
+
+def _ensure_seerr_sync_tables(con: _sqlite3.Connection) -> None:
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS seerr_request_snapshot (
+            req_key TEXT PRIMARY KEY,
+            media_type TEXT,
+            tmdb_id INTEGER,
+            tvdb_id INTEGER,
+            updated_at TEXT
+        )
+    """)
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS seerr_sync_config (
+            k TEXT PRIMARY KEY,
+            v TEXT
+        )
+    """)
+    con.commit()
+
+def set_seerr_sync_config(api_key: str, seerr_url: str = "http://seerr:5055", db_path: Optional[str] = None) -> None:
+    path = db_path or _seerr_delete_db_path()
+    con = _sqlite3.connect(path)
+    try:
+        _ensure_seerr_sync_tables(con)
+        con.execute("INSERT OR REPLACE INTO seerr_sync_config (k, v) VALUES ('api_key', ?)", (api_key.strip(),))
+        con.execute("INSERT OR REPLACE INTO seerr_sync_config (k, v) VALUES ('seerr_url', ?)", (seerr_url.rstrip('/'),))
+        con.commit()
+    finally:
+        con.close()
+
+def _get_seerr_sync_config(con: _sqlite3.Connection) -> tuple[str, str]:
+    rows = dict(con.execute("SELECT k, v FROM seerr_sync_config").fetchall())
+    url = (_os.environ.get("SEERR_URL") or rows.get("seerr_url") or "http://seerr:5055").rstrip("/")
+    key = (_os.environ.get("SEERR_API_KEY") or rows.get("api_key") or "").strip()
+    return url, key
+
+def record_seerr_request_in_snapshot(payload: dict[str, Any], db_path: Optional[str] = None) -> None:
+    ev = str(payload.get("notification_type") or payload.get("eventType") or payload.get("event") or "").strip().upper()
+    if ev not in {"MEDIA_PENDING", "MEDIA_APPROVED", "MEDIA_AUTO_APPROVED"}:
+        return
+    media = payload.get("media") if isinstance(payload.get("media"), dict) else {}
+    req_obj = payload.get("request") if isinstance(payload.get("request"), dict) else {}
+    mtype = str(media.get("media_type") or payload.get("media_type") or "").strip().lower()
+    raw_tmdb = str(media.get("tmdbId") or payload.get("tmdbId") or "").strip()
+    raw_tvdb = str(media.get("tvdbId") or payload.get("tvdbId") or "").strip()
+    raw_rid = str(req_obj.get("request_id") or payload.get("request_id") or "").strip()
+    tmdb_id = int(raw_tmdb) if raw_tmdb.isdigit() else None
+    tvdb_id = int(raw_tvdb) if raw_tvdb.isdigit() else None
+    if not mtype or not (tmdb_id or tvdb_id) or not raw_rid.isdigit():
+        return
+    req_key = f"{mtype}:{tmdb_id or tvdb_id}:{int(raw_rid)}"
+    path = db_path or _seerr_delete_db_path()
+    now = _dt.now(_tz.utc).isoformat()
+    con = _sqlite3.connect(path)
+    try:
+        _ensure_seerr_sync_tables(con)
+        con.execute(
+            "INSERT OR REPLACE INTO seerr_request_snapshot VALUES (?,?,?,?,?)",
+            (req_key, mtype, tmdb_id, tvdb_id, now),
+        )
+        con.execute("INSERT OR REPLACE INTO seerr_sync_config (k, v) VALUES ('seeded', '1')")
+        con.commit()
+    finally:
+        con.close()
+
+def sync_seerr_request_deletions(db_path: Optional[str] = None) -> dict[str, Any]:
+    path = db_path or _seerr_delete_db_path()
+    con = _sqlite3.connect(path)
+    try:
+        _ensure_seerr_sync_tables(con)
+        seerr_url, api_key = _get_seerr_sync_config(con)
+        if not api_key:
+            return {"ok": False, "reason": "seerr_api_key_not_configured"}
+
+        req = _urllib_request.Request(
+            f"{seerr_url}/api/v1/request?take=500&skip=0",
+            headers={"X-Api-Key": api_key},
+        )
+        with _urllib_request.urlopen(req, timeout=15) as resp:
+            data = _json.loads(resp.read().decode("utf-8"))
+
+        current: dict[str, dict[str, Any]] = {}
+        active_media: set[tuple[str, Any]] = set()
+        for r in data.get("results") or []:
+            media = r.get("media") or {}
+            mtype = str(media.get("mediaType") or r.get("type") or "").strip().lower()
+            tmdb = media.get("tmdbId")
+            tvdb = media.get("tvdbId")
+            mid = tmdb or tvdb
+            if not mtype or not mid:
+                continue
+            key = f"{mtype}:{mid}:{r.get('id')}"
+            current[key] = {"media_type": mtype, "tmdb_id": tmdb, "tvdb_id": tvdb, "request_id": r.get("id")}
+            active_media.add((mtype, mid))
+
+        prev = {
+            row[0]: {"media_type": row[1], "tmdb_id": row[2], "tvdb_id": row[3]}
+            for row in con.execute("SELECT req_key, media_type, tmdb_id, tvdb_id FROM seerr_request_snapshot")
+        }
+        seeded_row = con.execute("SELECT v FROM seerr_sync_config WHERE k='seeded'").fetchone()
+        already_seeded = bool(seeded_row and seeded_row[0] == "1") or bool(prev)
+        now = _dt.now(_tz.utc).isoformat()
+
+        results = []
+        if already_seeded:
+            cfg = get_settings()
+            removed = [v for k, v in prev.items() if k not in current]
+            for item in removed:
+                mid = item["tmdb_id"] or item["tvdb_id"]
+                if (item["media_type"], mid) in active_media:
+                    results.append({"item": item, "result": {"deleted": False, "reason": "other_request_still_active"}})
+                    continue
+                res = check_or_delete_arr_for_seerr_removal(
+                    item["media_type"],
+                    tmdb_id=item["tmdb_id"],
+                    tvdb_id=item["tvdb_id"],
+                    confirm=False,
+                    settings=cfg,
+                    db_path=path,
+                )
+                logger.info("seerr_delete_poller_removed %s -> %s", item, res)
+                results.append({"item": item, "result": res})
+
+        con.execute("DELETE FROM seerr_request_snapshot")
+        for k, v in current.items():
+            con.execute(
+                "INSERT OR REPLACE INTO seerr_request_snapshot VALUES (?,?,?,?,?)",
+                (k, v["media_type"], v["tmdb_id"], v["tvdb_id"], now),
+            )
+        con.execute("INSERT OR REPLACE INTO seerr_sync_config (k, v) VALUES ('seeded', '1')")
+        con.commit()
+        return {"ok": True, "tracked": len(current), "removed_actions": results}
+    finally:
+        con.close()
+
+def start_seerr_delete_poller(interval_sec: int = 15) -> None:
+    global _SEERR_POLLER_STARTED
+    with _SEERR_POLLER_LOCK:
+        if _SEERR_POLLER_STARTED:
+            return
+        _SEERR_POLLER_STARTED = True
+
+    def _loop() -> None:
+        time.sleep(5)
+        while True:
+            try:
+                sync_seerr_request_deletions()
+            except Exception as exc:
+                logger.warning("seerr_delete_poller_error %s", exc)
+            time.sleep(interval_sec)
+
+    t = _threading.Thread(target=_loop, name="seerr-delete-poller", daemon=True)
+    t.start()
+    logger.info("seerr_delete_poller_started interval_sec=%s", interval_sec)
