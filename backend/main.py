@@ -191,6 +191,12 @@ _db_journal_mode: str = "wal"
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    try:
+        from .notifications import start_telegram_callback_poller
+        _tg_t = start_telegram_callback_poller(db_path=get_db_path())
+        print(f'[media-medic] telegram callback poller task={_tg_t}', flush=True)
+    except Exception as _tg_exc:
+        print(f'[media-medic] telegram callback poller failed: {_tg_exc}', flush=True)
     global _db_journal_mode
     _db_journal_mode = init_db()
     _load_persisted_runtime_settings(get_db_path())
@@ -2390,3 +2396,5 @@ def _start_seerr_delete_poller_on_startup():
     except Exception as exc:
         import logging
         logging.getLogger("uvicorn.error").warning("seerr_delete_poller_startup_failed: %s", exc)
+
+
